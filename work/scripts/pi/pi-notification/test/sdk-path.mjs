@@ -1,12 +1,8 @@
 /**
  * Host resolution helper shared by the regression scripts.
  *
- * A script must run both from the repository (`node test/host-lifecycle.mjs`) and with an explicit
- * path (`node test/host-lifecycle.mjs <pi-coding-agent/dist/index.js>`), and the SDK it resolves
- * must be the same one the `pi` on PATH actually uses.
- *
- * Resolution order: argv[2], PI_SDK, the directory of the `pi` executable, the managed release,
- * then the global npm root.
+ * Pin an SDK with argv[2] or PI_SDK, or select a launcher with PI_BIN / PATH.
+ * An unrelated managed or global SDK is never substituted for a selected launcher.
  */
 
 import "./fixtures/isolate-keyring.cjs";
@@ -18,7 +14,7 @@ import { pathToFileURL } from "node:url";
 
 const PACKAGE_NAME = "@earendil-works/pi-coding-agent";
 const SDK_RELATIVE_ENTRY = path.join("node_modules", PACKAGE_NAME, "dist", "index.js");
-const CLI_RELATIVE_ENTRY = path.join("node_modules", PACKAGE_NAME, "dist", "bundle", "cli.js");
+const CLI_RELATIVE_ENTRY = path.join("bundle", "cli.js");
 
 /** Normalises an MSYS-style path such as `/d/Nodejs` to `D:\Nodejs` on Windows. */
 function normalizeDir(candidate) {
@@ -38,14 +34,18 @@ function isFile(candidate) {
 
 /** Locates `pi` on PATH (`pi.cmd` on Windows). */
 export function resolvePiBin(env = process.env) {
-  if (env.PI_BIN) return env.PI_BIN;
+  if (env.PI_BIN) {
+    const bin = path.resolve(normalizeDir(env.PI_BIN));
+    if (!isFile(bin)) throw new Error(`显式指定的 PI_BIN 不存在: ${bin}`);
+    return bin;
+  }
   const names = process.platform === "win32" ? ["pi.cmd", "pi.exe", "pi"] : ["pi"];
   for (const rawDir of (env.PATH ?? "").split(path.delimiter)) {
     if (!rawDir) continue;
     const dir = normalizeDir(rawDir);
     for (const name of names) {
       const candidate = path.join(dir, name);
-      if (isFile(candidate)) return candidate;
+      if (isFile(candidate)) return path.resolve(candidate);
     }
   }
   return undefined;
@@ -53,26 +53,31 @@ export function resolvePiBin(env = process.env) {
 
 function resolveCandidate(candidate) {
   if (!candidate) return undefined;
-  const normalized = normalizeDir(candidate);
+  const normalized = path.resolve(normalizeDir(candidate));
   try {
-    if (fs.statSync(normalized).isDirectory()) {
+    const stat = fs.statSync(normalized);
+    if (stat.isFile()) return normalized;
+    if (stat.isDirectory()) {
       const entry = path.join(normalized, "dist", "index.js");
       return isFile(entry) ? entry : undefined;
     }
   } catch {
-    // Not a path: keep treating it as a package name.
-  }
-  if (isFile(normalized)) return normalized;
-  // Bare package name, for example "@earendil-works/pi-coding-agent".
-  if (!normalized.includes("/") && !normalized.includes("\\")) {
-    const entry = path.join(process.cwd(), "node_modules", normalized, "dist", "index.js");
-    if (isFile(entry)) return entry;
+    return undefined;
   }
   return undefined;
 }
 
-function resolveManagedSdkEntry(env) {
-  const root = env.PI_MANAGED_INSTALL_ROOT || path.join(os.homedir(), ".pi", "agent", "install");
+function ownsManagedLauncher(root, piBin) {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, "managed-install.json"), "utf8"));
+    return manifest.kind === "pi-managed-install" && manifest.layout === "releases-v1" &&
+      fs.realpathSync(manifest.entrypoint.path) === fs.realpathSync(piBin);
+  } catch {
+    return false;
+  }
+}
+
+function resolveManagedSdkEntry(root) {
   const current = path.join(root, "current-version");
   if (!isFile(current)) return undefined;
   const version = fs.readFileSync(current, "utf8").trim();
@@ -89,31 +94,42 @@ function globalNpmRoot(env) {
   }
 }
 
-/**
- * Absolute ESM entry of `@earendil-works/pi-coding-agent`.
- * @param {{ argv?: string[], env?: NodeJS.ProcessEnv }} [options]
- */
-export function resolveSdkEntry({ argv = process.argv, env = process.env } = {}) {
+function resolveHost({ argv = process.argv, env = process.env } = {}) {
   const explicit = argv[2] || env.PI_SDK;
   if (explicit) {
-    const resolved = resolveCandidate(explicit);
-    if (!resolved) throw new Error(`显式指定的 PI_SDK 不存在: ${explicit}`);
-    return resolved;
+    if (env.PI_BIN) throw new Error("请只指定 PI_SDK（或 SDK 路径参数）和 PI_BIN 中的一种宿主。");
+    const sdkEntry = resolveCandidate(explicit);
+    if (!sdkEntry) throw new Error(`显式指定的 PI_SDK 不存在: ${explicit}`);
+    return { sdkEntry, explicitSdk: true };
   }
+
   const piBin = resolvePiBin(env);
   const adjacent = piBin && resolveCandidate(path.join(path.dirname(piBin), SDK_RELATIVE_ENTRY));
-  if (adjacent) return adjacent;
-  const managed = resolveManagedSdkEntry(env);
-  if (managed) return managed;
-  const npmRoot = globalNpmRoot(env);
-  const globalEntry = npmRoot && resolveCandidate(path.join(npmRoot, PACKAGE_NAME, "dist", "index.js"));
-  if (globalEntry) return globalEntry;
+  if (adjacent) return { piBin, sdkEntry: adjacent };
+  const root = path.resolve(normalizeDir(env.PI_MANAGED_INSTALL_ROOT || path.join(os.homedir(), ".pi", "agent", "install")));
+  if (!piBin || ownsManagedLauncher(root, piBin)) {
+    const managed = resolveManagedSdkEntry(root);
+    if (managed) return { piBin, sdkEntry: managed };
+  }
+  if (piBin) return { piBin };
 
-  throw new Error(
-    "无法定位 @earendil-works/pi-coding-agent。"
-    + "请显式传入：node test/host-lifecycle.mjs <.../pi-coding-agent/dist/index.js>，"
-    + "或设置 PI_SDK / PI_BIN 环境变量。",
-  );
+  const npmRoot = globalNpmRoot(env);
+  return { sdkEntry: npmRoot && resolveCandidate(path.join(npmRoot, PACKAGE_NAME, "dist", "index.js")) };
+}
+
+/** Absolute ESM entry of `@earendil-works/pi-coding-agent`. */
+export function resolveSdkEntry(options) {
+  const { sdkEntry, piBin } = resolveHost(options);
+  if (sdkEntry) return sdkEntry;
+  const detail = piBin ? `无法确认 ${piBin} 对应的 SDK；不会改用其他安装。` : "无法定位 @earendil-works/pi-coding-agent。";
+  throw new Error(`${detail} 请取消 PI_BIN 设置并通过 PI_SDK 或脚本参数指定目标安装的 dist/index.js。`);
+}
+
+export function readSdkVersion(sdkEntry) {
+  const manifest = path.join(path.dirname(sdkEntry), "..", "package.json");
+  const { version } = JSON.parse(fs.readFileSync(manifest, "utf8"));
+  if (typeof version !== "string" || !version) throw new Error(`SDK 缺少版本号: ${manifest}`);
+  return version;
 }
 
 /**
@@ -126,37 +142,25 @@ export function resolveSdkEntry({ argv = process.argv, env = process.env } = {})
  *    into several positional arguments. Pi would then treat it as several user messages and
  *    really run the agent again, producing one notification too many;
  *  - passing argv directly also avoids MSYS rewriting `/cmd` as a path.
- * The shim is only a fallback for when the bundle entry does not exist.
+ * Use the selected executable when no corresponding bundle is available.
  */
-export function resolvePiLaunch({ env = process.env } = {}) {
-  if (env.PI_SDK) {
-    const sdkEntry = resolveCandidate(env.PI_SDK);
-    if (!sdkEntry) throw new Error(`显式指定的 PI_SDK 不存在: ${env.PI_SDK}`);
-    const cliEntry = path.join(path.dirname(sdkEntry), "bundle", "cli.js");
-    if (!isFile(cliEntry)) throw new Error(`指定 SDK 缺少同版本 CLI: ${cliEntry}`);
-    return { launcher: "node+bundle", piBin: resolvePiBin(env) ?? cliEntry,
-      command: process.execPath, args: [cliEntry], shell: false };
-  }
-  const piBin = resolvePiBin(env);
-  const adjacent = piBin && path.join(path.dirname(piBin), CLI_RELATIVE_ENTRY);
-  const managed = !env.PI_BIN && (!adjacent || !isFile(adjacent)) ? resolveManagedSdkEntry(env) : undefined;
-  const cliEntry = managed ? path.join(path.dirname(managed), "bundle", "cli.js") : adjacent;
-  if (cliEntry && isFile(cliEntry)) {
-    return {
-      launcher: "node+bundle",
-      piBin: piBin ?? cliEntry,
-      command: process.execPath,
-      args: [cliEntry],
-      shell: false,
-    };
+export function resolvePiLaunch(options) {
+  const { sdkEntry, piBin, explicitSdk } = resolveHost(options);
+  if (sdkEntry) {
+    const cliEntry = path.join(path.dirname(sdkEntry), CLI_RELATIVE_ENTRY);
+    if (isFile(cliEntry)) {
+      return { launcher: "node+bundle", sdkEntry, cliEntry, command: process.execPath, args: [cliEntry], shell: false };
+    }
+    if (explicitSdk || !piBin) throw new Error(`选定 SDK 缺少同安装的 CLI: ${cliEntry}`);
   }
   if (!piBin) return undefined;
   return {
-    launcher: "shim",
-    piBin,
+    launcher: "executable",
+    sdkEntry,
+    cliEntry: piBin,
     command: piBin,
     args: [],
-    shell: process.platform === "win32",
+    shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(piBin),
   };
 }
 

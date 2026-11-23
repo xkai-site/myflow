@@ -30,7 +30,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolvePiLaunch } from "./sdk-path.mjs";
+import { readSdkVersion, resolvePiLaunch } from "./sdk-path.mjs";
 
 const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
 const PLUGIN_ENTRY = path.join(PLUGIN_DIR, "extensions", "index.ts");
@@ -157,7 +157,16 @@ function assertCleanExit(label, run) {
   assert.deepEqual(pluginErrors, [], `${label}: 插件自身记录了错误`);
 }
 
-console.log(`S1.5 真实 CLI 冒烟（pi = ${piLaunch.piBin}，launcher = ${piLaunch.launcher}）`);
+console.log(`S1.5 真实 CLI 冒烟（launcher = ${piLaunch.launcher}）`);
+const sdkVersion = piLaunch.sdkEntry && readSdkVersion(piLaunch.sdkEntry);
+console.log(sdkVersion ? `Pi SDK ${sdkVersion}: ${piLaunch.sdkEntry}` : "未关联 Pi SDK（仅验证 CLI）");
+console.log(`Pi CLI 入口: ${piLaunch.cliEntry}`);
+const versionRun = runPi({ label: "version", args: ["--version"] });
+assertCleanExit("--version", versionRun);
+const cliVersion = versionRun.stdout.trim();
+assert.ok(cliVersion, "Pi --version 未返回版本号");
+console.log(`Pi CLI 版本: ${cliVersion}`);
+if (sdkVersion) assert.equal(cliVersion, sdkVersion, "Pi CLI 与 SDK 版本不一致");
 
 await step("G 纯 /probe-cmd：可加载、零 agent 生命周期、零投递", async () => {
   const run = runPi({

@@ -32,7 +32,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { resolveSdkEntry, sdkUrl } from "./sdk-path.mjs";
+import { readSdkVersion, resolveSdkEntry, sdkUrl } from "./sdk-path.mjs";
 
 const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
 const PLUGIN_ENTRY = path.join(PLUGIN_DIR, "extensions", "index.ts");
@@ -106,7 +106,9 @@ function nextOscNotifications() {
 
 setStdoutTTY(true);
 
-const sdk = await import(sdkUrl(resolveSdkEntry()));
+const sdkEntry = resolveSdkEntry();
+console.log(`Pi SDK ${readSdkVersion(sdkEntry)}: ${sdkEntry}`);
+const sdk = await import(sdkUrl(sdkEntry));
 const configModule = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "config.ts")).href);
 
 // ---------------------------------------------------------------------------

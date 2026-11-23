@@ -349,7 +349,9 @@ npm test          # 全部专项
 npm run test:api  # 单个专项，其余见 package.json
 ```
 
-测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.1 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.6.0 宽度工具；UI 与宿主测试使用本机 Pi 1.6.0 SDK/CLI 及其依赖。可将 PowerShell 的 `$env:PI_SDK` 设为实际 `pi-coding-agent/dist/index.js` 绝对路径；也可在 `test:host` 后通过 `--` 传入 SDK 路径。`test/sdk-path.mjs` 支持自动定位 Pi 托管安装的当前版本；Git Bash 运行宿主测试时另设 `MSYS_NO_PATHCONV=1`。
+测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.1 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.6.0 宽度工具；UI 与宿主测试使用本机 Pi 1.6.0 SDK/CLI 及其依赖。
+
+验收时建议将 PowerShell 的 `$env:PI_SDK` 设为目标安装的 `pi-coding-agent/dist/index.js` 绝对路径，SDK 测试与 CLI 冒烟就会使用同一安装；也可在单个脚本后通过 `--` 传入 SDK 路径。`PI_BIN` 用于选择启动器，不与 `PI_SDK` 或 SDK 路径参数同时指定。如果 PATH 或 `PI_BIN` 选中的启动器没有可确认归属的 SDK，CLI 测试直接用该启动器，SDK 测试则报错，不会转用另一份托管安装。日志记录实际执行的 SDK、CLI 入口及版本。Git Bash 运行宿主测试时另设 `MSYS_NO_PATHCONV=1`。
 
 | npm 脚本 | 用途 |
 | --- | --- |
@@ -360,6 +362,7 @@ npm run test:api  # 单个专项，其余见 package.json
 | `test:registry` / `test:lifecycle` | 渠道注册、日志清洗、运行状态 |
 | `test:terminal` / `test:service` | 本机通知、合并、冷却、队列与取消 |
 | `test:webhook` / `test:api` / `test:email` | 签名、消息序列、回环 HTTP 与模拟邮件 |
+| `test:sdk-path` | 临时多安装布局：确认不串用其他安装的 SDK/CLI |
 | `test:ui` / `test:host` / `test:cli` | 真实组件、会话与进程加载；需要 SDK/CLI |
 
 测试使用临时目录、假模型/SMTP/凭据库与回环 HTTP，不修改真实用户配置、不读真实授权码，也不发送真实邮件或系统通知。宿主和 CLI 测试预加载 `test/fixtures/isolate-keyring.cjs`，子进程继承隔离；凭据核心测试直接注入内存存储，原生适配测试注入假的 keyring binding。Windows/macOS/Linux 的契约和能力差异是模拟验证，不替代在各平台系统凭据服务上的人工验收。真实终端显示与邮件到箱需另行获得许可后人工验证。
