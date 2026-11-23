@@ -25,6 +25,21 @@ try {
  const {itemOptions}=await jiti.import('../src/tui-options.ts');
  const {generateAndSave,createRuntimeImagesModels}=await jiti.import('../src/runtime.ts');
  const config=await readTestConfig();
+ await t.test('Pi Token Plan Team CN registry auth works with the new chat gateway without changing the image endpoint', async()=>{
+  const {ModelRegistry,ModelRuntime}=await import(sdk);
+  const {getAccountStatus,resolveImageAuth}=await jiti.import('../src/credentials.ts');
+  const runtime=await ModelRuntime.create({authPath:path.join(dir,'pi-auth.json'),modelsPath:null,
+   modelsStorePath:path.join(dir,'models-store.json'),allowModelNetwork:false,refreshOnCreate:false});
+  const registry=new ModelRegistry(runtime);
+  const provider=config.providers.find(provider=>provider.id==='qwen');
+  const id=provider.auth.fallbackProviderId;
+  await runtime.setRuntimeApiKey(id,'offline-qwen-key');
+  assert.equal(registry.getProvider(id).baseUrl,'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1');
+  assert.equal((await getAccountStatus(provider,dir,registry,{})).configured,true);
+  const auth=await resolveImageAuth(provider,dir,registry,{});
+  assert.equal(auth.apiKey,'offline-qwen-key');
+  assert.equal(auth.baseUrl,'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1');
+ });
  // Exercise the actual enabled catalog; do not force model flags to make tests pass.
  const enabledModels=config.models.filter(model=>model.enabled!==false);
  const bytes=Buffer.from([137,80,78,71,13,10,26,10]);

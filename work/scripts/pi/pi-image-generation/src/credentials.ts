@@ -63,16 +63,19 @@ export async function resolveImageAuth(provider: ImageProviderConfig, agentDir: 
 export function requireImageEndpoint(value: string, adapter: ImageAdapter): string {
 	let url: URL;
 	try { url = new URL(value); } catch { throw new Error("Invalid image service endpoint"); }
+	const endpointPath = url.pathname.replace(/\/+$/, "");
 	const expectedHost = adapter === "openai-codex-images" ? "chatgpt.com" : "token-plan.cn-beijing.maas.aliyuncs.com";
-	if (url.protocol !== "https:" || url.hostname !== expectedHost || url.port || url.username || url.password || url.search || url.hash) {
+	// Pi 1.6 uses a new chat gateway. Accept that registry URL without moving image traffic to it.
+	const qwenChatGateway = adapter === "ali-wan-images" &&
+		url.hostname === "token-plan.maas.qianwenaiapi.com" && endpointPath === "/compatible-mode/v1";
+	if (url.protocol !== "https:" || (url.hostname !== expectedHost && !qwenChatGateway) || url.port || url.username || url.password || url.search || url.hash) {
 		throw new Error("Image credentials may only be sent to the supported official HTTPS service endpoint");
 	}
-	// Paths are adapter-owned; the registry may expose the chat-compatible URL.
 	if (adapter === "openai-codex-images") {
-		if (!["/backend-api", "/backend-api/codex"].includes(url.pathname.replace(/\/+$/, ""))) throw new Error("Unsupported Codex endpoint path");
+		if (!["/backend-api", "/backend-api/codex"].includes(endpointPath)) throw new Error("Unsupported Codex endpoint path");
 		return "https://chatgpt.com/backend-api/codex";
 	}
-	if (!["", "/api/v1", "/compatible-mode/v1"].includes(url.pathname.replace(/\/+$/, ""))) throw new Error("Unsupported Token Plan CN endpoint path");
+	if (!["", "/api/v1", "/compatible-mode/v1"].includes(endpointPath)) throw new Error("Unsupported Token Plan CN endpoint path");
 	return QWEN_BASE_URL;
 }
 

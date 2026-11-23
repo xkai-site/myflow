@@ -48,12 +48,6 @@ test("registers one synchronous tool_result handler and one edit renderer resolv
   assert.ok(!(enhanceEditFailure(event()) instanceof Promise));
 });
 
-test("loads on hosts without renderer resolution and still handles results", () => {
-  const registrations: unknown[][] = [];
-  install({ on: (...args: unknown[]) => { registrations.push(args); return () => {}; } } as unknown as ExtensionAPI);
-  assert.deepEqual(registrations, [["tool_result", enhanceEditFailure]]);
-});
-
 test("resolves only edit, keeping its shell, call renderer and returned component", () => {
   const seen: unknown[] = [];
   const base = renderers(seen);

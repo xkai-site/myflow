@@ -9,7 +9,7 @@ import { resolveSdk, siblingEntry } from "./sdk.mjs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const sdk = resolveSdk();
 const sdkVersion = JSON.parse(readFileSync(path.join(path.dirname(sdk), "..", "package.json"), "utf8")).version;
-if (sdkVersion !== "1.5.0") throw new Error(`Typecheck requires Pi 1.5.0 SDK, got ${sdkVersion}`);
+if (sdkVersion !== "1.6.0") throw new Error(`Typecheck requires Pi 1.6.0 SDK, got ${sdkVersion}`);
 const temporary = mkdtempSync(path.join(tmpdir(), "pi-edit-fallback-types-"));
 try {
   const config = path.join(temporary, "tsconfig.json");

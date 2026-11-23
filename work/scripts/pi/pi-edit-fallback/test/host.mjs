@@ -37,7 +37,7 @@ try {
   const ai = await import(pathToFileURL(path.resolve(path.dirname(sdkEntry), "../../pi-ai/dist/index.js")).href);
   const hostPackage = JSON.parse(readFileSync(path.join(path.dirname(sdkEntry), "..", "package.json"), "utf8"));
   console.log(`Host: Pi ${hostPackage.version}, ${process.version}, ${process.platform}`);
-  assert.equal(hostPackage.version, "1.5.0", "Host regression tests require the exact Pi 1.5.0 SDK");
+  assert.equal(hostPackage.version, "1.6.0", "Host regression tests require the exact Pi 1.6.0 SDK");
 
   if (existsSync(installed)) {
     assert.equal(readFileSync(installed, "utf8"), readFileSync(source, "utf8"));
@@ -180,6 +180,7 @@ try {
   assert.equal(countHints(result), 0);
   assert.ok(result.details.diff);
   assert.ok(result.details.patch);
+  const successfulEdit = result;
   assert.equal(readFileSync(target, "utf8"), original.replace("header", "updated header"));
   console.log("PASS real native edit success: no hint, normal result/diff preserved");
 
@@ -196,21 +197,21 @@ try {
   assert.equal(toolResultSeenByModel(result.toolCallId ?? "").split("Edit recovery:").length - 1, 1);
   console.log("PASS the model request carries the hint exactly once");
 
-  // Pi 1.5.0's real resolver chain must preserve native output at multiple TUI widths.
+  // Use Pi's real renderer chain, including native success diffs and error previews.
   const renderersEntry = path.join(path.dirname(sdkEntry), "core", "tools", "renderers", "index.js");
-  assert.ok(existsSync(renderersEntry), "Pi 1.5.0 must expose built-in renderers");
-  assert.equal(typeof sdk.ToolExecutionComponent, "function", "Pi 1.5.0 must export ToolExecutionComponent");
+  assert.ok(existsSync(renderersEntry), "Pi 1.6.0 must expose built-in renderers");
+  assert.equal(typeof sdk.ToolExecutionComponent, "function", "Pi 1.6.0 must export ToolExecutionComponent");
   const { withBuiltInRenderers } = await import(pathToFileURL(renderersEntry).href);
   sdk.initTheme("dark", false);
   const resolved = session.extensionRunner.resolveToolRenderers("edit", () => withBuiltInRenderers("edit", session.getToolDefinition("edit")));
   const native = withBuiltInRenderers("edit", session.getToolDefinition("edit"));
   assert.ok(resolved?.renderResult && native?.renderResult);
   const strip = (line) => line.replace(/\x1b\[[0-9;]*m/g, "");
-  const drawEdit = (content, definition, width, expanded) => {
+  const drawEdit = (edit, toolResult, definition, width, expanded) => {
     const component = new sdk.ToolExecutionComponent(
       "edit",
       "render-check",
-      { path: "sample.txt", edits: [{ oldText: "value=old", newText: "value=new" }] },
+      { path: "sample.txt", edits: [edit] },
       { outputPad: 1 },
       definition,
       { requestRender() {} },
@@ -218,21 +219,32 @@ try {
     );
     component.setExpanded(expanded);
     component.setArgsComplete();
-    component.updateResult({ content, details: undefined, isError: true }, false);
-    return component.render(width).map(strip).join("\n");
+    component.updateResult(toolResult, false);
+    const frame = component.render(width);
+    const text = frame.map(strip).join("\n");
+    assert.equal(component.render(width).map(strip).join("\n"), text, "Repeated rendering must not alter the frame");
+    assert.equal(frame.map(strip).join("\n"), text, "Subsequent renders must not modify previously returned lines");
+    return text;
   };
   const rawContent = result.content.filter((block) => !(block.type === "text" && block.text === EDIT_RECOVERY));
   assert.equal(result.content.length - rawContent.length, 1, "Fixture must have one added hint");
+  const ambiguous = { oldText: "value=old", newText: "value=new" };
+  const successful = { oldText: "header", newText: "updated header" };
+  // Use persisted-format details, as the TUI does when replaying an edit after resume.
+  const savedResult = JSON.parse(JSON.stringify(successfulEdit));
   for (const width of [40, 70, 110]) {
     for (const expanded of [false, true]) {
-      const drawn = drawEdit(result.content, resolved, width, expanded);
-      const baselineDrawn = drawEdit(rawContent, native, width, expanded);
-      assert.equal(drawn, baselineDrawn, `Pi 1.5 native TUI layout diverged at width=${width}, expanded=${expanded}`);
-      assert.ok(!drawn.includes("Edit recovery:") && !drawn.includes("Patch safety:"));
+      const drawn = drawEdit(ambiguous, result, resolved, width, expanded);
+      const baselineDrawn = drawEdit(ambiguous, { ...result, content: rawContent }, native, width, expanded);
+      assert.equal(drawn, baselineDrawn, `Native error layout diverged at width=${width}, expanded=${expanded}`);
+      assert.doesNotMatch(drawn, /Edit recovery:|Patch safety:/);
+      const diff = drawEdit(successful, savedResult, resolved, width, expanded);
+      assert.equal(diff, drawEdit(successful, savedResult, native, width, expanded));
+      assert.match(diff, /updated header/);
     }
   }
   assert.match(textOf(result), /Edit recovery:/, "the model-facing result retains the hint");
-  console.log("PASS Pi 1.5.0 real renderer chain: native TUI output at 40/70/110 columns, collapsed/expanded");
+  console.log("PASS Pi 1.6.0 real renderer chain: stable native error and diff output at 40/70/110 columns, collapsed/expanded");
   const bashRenderers = session.extensionRunner.resolveToolRenderers("bash", () => withBuiltInRenderers("bash", session.getToolDefinition("bash")));
   assert.ok(bashRenderers?.renderResult, "Unrelated bash renderer must remain available");
 
@@ -271,7 +283,7 @@ try {
   }
   console.log("PASS other native edit failures are byte-identical to native diagnostics");
 
-  // Exercise the real chained runner, including the Pi 1.4 structuredContent drop rule.
+  // Exercise the real chained runner, including the structuredContent drop rule.
   const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
   const synthetic = {
     type: "tool_result", toolName: "edit", toolCallId: "structured", parentToolCallId: "parent",

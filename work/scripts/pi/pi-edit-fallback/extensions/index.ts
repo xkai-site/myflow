@@ -85,6 +85,5 @@ export const resolveEditRenderers: ToolRendererResolver = (toolName, next) =>
 
 export default function piEditFallback(pi: ExtensionAPI): void {
   pi.on("tool_result", enhanceEditFailure);
-  // Hosts without renderer resolution still deliver the hint to the model.
-  pi.registerToolRenderer?.(resolveEditRenderers);
+  pi.registerToolRenderer(resolveEditRenderers);
 }

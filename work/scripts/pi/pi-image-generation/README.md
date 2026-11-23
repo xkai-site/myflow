@@ -6,7 +6,7 @@
 
 ## 安装与加载
 
-需要 **Pi ≥ 0.99.0、Node.js ≥ 22.19.0**。在本插件目录执行：
+以 **Pi 1.6.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行：
 
 ```powershell
 npm install --ignore-scripts --legacy-peer-deps
@@ -40,7 +40,7 @@ pi install .
 - 专用 Key 是用户级**明文**文件：`<getAgentDir()>/pi-image-generation/auth.json`，通常为 `~/.pi/agent/pi-image-generation/auth.json`，支持 `PI_CODING_AGENT_DIR`。Windows 依赖用户目录 ACL，不要提交或分享。
 - 设置支持查看来源、替换及删除专用 Key；删除不影响 provider 凭据。保存只验证本地写入，不发送付费验证请求。
 - 非 TUI 不能秘密输入：先在 TUI 保存，或通过安全启动环境注入；不要把 Key 放入命令、提示词或会话。
-- 服务端点为 `https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation`。
+- 可复用 Pi 1.6.0 的 `qwen-token-plan-cn`（Team CN）凭据。其聊天网关已迁移至 `token-plan.maas.qianwenaiapi.com`，但本插件的图片请求仍发送到 `https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation`。
 
 认证仅允许适配器支持的官方 HTTPS 端点，不支持自定义认证主机；认证请求和图片下载均不自动跟随重定向。
 
@@ -155,7 +155,7 @@ npm run test:host
 ```
 
 普通测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE、取消/忙碌/迟到响应，以及原生 TUI、历史链接与预览降级。
-宿主测试需要完整的已安装 Pi SDK 及依赖；`test/sdk.mjs` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。
+宿主测试使用完整的已安装 Pi 1.6.0 SDK 及依赖；`test/sdk.mjs` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。
 
 模型顺序兼容检查（若环境变量原已设置，执行后恢复原值）：
 

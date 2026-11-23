@@ -1,6 +1,6 @@
 # pi-notification
 
-Pi 通知扩展，要求 **Pi ≥ 1.1.0**。
+Pi 通知扩展，以 **Pi 1.6.0** 为兼容基线。
 
 - **人类通知**：运行结束、工具失败、压缩失败或等待输入时，发送本机、Webhook 或邮件提醒。
 - **消息 API**：独立的只读 HTTP 推送，供 Dashboard 和自动化接收结构化事件与状态快照，默认关闭。
@@ -10,7 +10,7 @@ Pi 通知扩展，要求 **Pi ≥ 1.1.0**。
 在本插件目录执行 PowerShell：
 
 ```powershell
-npm ci --legacy-peer-deps --ignore-scripts
+npm ci --omit=dev --legacy-peer-deps --ignore-scripts
 pi install .
 
 # 或只在本次运行加载
@@ -349,7 +349,7 @@ npm test          # 全部专项
 npm run test:api  # 单个专项，其余见 package.json
 ```
 
-测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.1 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 宽度工具；完整测试另需本机 Pi SDK/CLI 及其依赖。可将 PowerShell 的 `$env:PI_SDK` 设为实际 `pi-coding-agent/dist/index.js` 绝对路径；也可在 `test:host` 后通过 `--` 传入 SDK 路径。自动定位逻辑位于本插件 `test/sdk-path.mjs`，Git Bash 运行宿主测试时另设 `MSYS_NO_PATHCONV=1`。
+测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.1 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.6.0 宽度工具；UI 与宿主测试使用本机 Pi 1.6.0 SDK/CLI 及其依赖。可将 PowerShell 的 `$env:PI_SDK` 设为实际 `pi-coding-agent/dist/index.js` 绝对路径；也可在 `test:host` 后通过 `--` 传入 SDK 路径。`test/sdk-path.mjs` 支持自动定位 Pi 托管安装的当前版本；Git Bash 运行宿主测试时另设 `MSYS_NO_PATHCONV=1`。
 
 | npm 脚本 | 用途 |
 | --- | --- |

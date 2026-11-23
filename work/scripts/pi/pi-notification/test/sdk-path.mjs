@@ -5,13 +5,14 @@
  * path (`node test/host-lifecycle.mjs <pi-coding-agent/dist/index.js>`), and the SDK it resolves
  * must be the same one the `pi` on PATH actually uses.
  *
- * Resolution order: argv[2], then PI_SDK, then the directory of the `pi` executable, then the
- * global npm root.
+ * Resolution order: argv[2], PI_SDK, the directory of the `pi` executable, the managed release,
+ * then the global npm root.
  */
 
 import "./fixtures/isolate-keyring.cjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -70,6 +71,14 @@ function resolveCandidate(candidate) {
   return undefined;
 }
 
+function resolveManagedSdkEntry(env) {
+  const root = env.PI_MANAGED_INSTALL_ROOT || path.join(os.homedir(), ".pi", "agent", "install");
+  const current = path.join(root, "current-version");
+  if (!isFile(current)) return undefined;
+  const version = fs.readFileSync(current, "utf8").trim();
+  return resolveCandidate(path.join(root, "releases", version, SDK_RELATIVE_ENTRY));
+}
+
 function globalNpmRoot(env) {
   try {
     const npm = process.platform === "win32" ? "npm.cmd" : "npm";
@@ -91,16 +100,14 @@ export function resolveSdkEntry({ argv = process.argv, env = process.env } = {})
     if (!resolved) throw new Error(`显式指定的 PI_SDK 不存在: ${explicit}`);
     return resolved;
   }
-  const candidates = [];
   const piBin = resolvePiBin(env);
-  if (piBin) candidates.push(path.join(path.dirname(piBin), SDK_RELATIVE_ENTRY));
+  const adjacent = piBin && resolveCandidate(path.join(path.dirname(piBin), SDK_RELATIVE_ENTRY));
+  if (adjacent) return adjacent;
+  const managed = resolveManagedSdkEntry(env);
+  if (managed) return managed;
   const npmRoot = globalNpmRoot(env);
-  if (npmRoot) candidates.push(path.join(npmRoot, PACKAGE_NAME, "dist", "index.js"));
-
-  for (const candidate of candidates) {
-    const resolved = resolveCandidate(candidate);
-    if (resolved) return resolved;
-  }
+  const globalEntry = npmRoot && resolveCandidate(path.join(npmRoot, PACKAGE_NAME, "dist", "index.js"));
+  if (globalEntry) return globalEntry;
 
   throw new Error(
     "无法定位 @earendil-works/pi-coding-agent。"
@@ -112,8 +119,7 @@ export function resolveSdkEntry({ argv = process.argv, env = process.env } = {})
 /**
  * Resolves how to actually start `pi`.
  *
- * `pi` and `pi.cmd` are only shims; what they exec is
- * `<pi dir>/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js`.
+ * `pi` and `pi.cmd` may be shims. Use the adjacent bundle or the managed release bundle.
  *
  * `node <cli.js>` is deliberately preferred over running the shim through a shell:
  *  - `spawn(..., {shell:true})` goes through cmd.exe, where a prompt containing spaces is split
@@ -132,17 +138,19 @@ export function resolvePiLaunch({ env = process.env } = {}) {
       command: process.execPath, args: [cliEntry], shell: false };
   }
   const piBin = resolvePiBin(env);
-  if (!piBin) return undefined;
-  const cliEntry = path.join(path.dirname(piBin), CLI_RELATIVE_ENTRY);
-  if (isFile(cliEntry)) {
+  const adjacent = piBin && path.join(path.dirname(piBin), CLI_RELATIVE_ENTRY);
+  const managed = !env.PI_BIN && (!adjacent || !isFile(adjacent)) ? resolveManagedSdkEntry(env) : undefined;
+  const cliEntry = managed ? path.join(path.dirname(managed), "bundle", "cli.js") : adjacent;
+  if (cliEntry && isFile(cliEntry)) {
     return {
       launcher: "node+bundle",
-      piBin,
+      piBin: piBin ?? cliEntry,
       command: process.execPath,
       args: [cliEntry],
       shell: false,
     };
   }
+  if (!piBin) return undefined;
   return {
     launcher: "shim",
     piBin,

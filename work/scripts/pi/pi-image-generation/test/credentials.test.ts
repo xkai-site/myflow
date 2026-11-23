@@ -48,6 +48,11 @@ test('OpenAI resolves fresh each request and never creates image credential file
 });
 test('official endpoint boundary and explicit secret redaction',()=>{
  for(const url of ['http://chatgpt.com/backend-api','https://evil.test/backend-api','https://user:pass@chatgpt.com/backend-api','https://chatgpt.com/backend-api?token=x']) assert.throws(()=>requireImageEndpoint(url,'openai-codex-images'));
+ const gateway = 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1';
+ assert.throws(()=>requireImageEndpoint(gateway,'openai-codex-images'));
+ for(const url of [gateway+'?key=x',gateway.replace('https:','http:'),gateway.replace('.com/','.com.evil.test/'),gateway.replace('/compatible-mode/v1','/unrelated')]) {
+  assert.throws(()=>requireImageEndpoint(url,'ali-wan-images'));
+ }
  assert.equal(sanitizeError('upstream echoed opaque-secret',['opaque-secret']),'upstream echoed [redacted]');
 });
 test('secret state supports split paste, rejects controls, cancels and never exposes value in state labels',()=>{

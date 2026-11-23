@@ -157,7 +157,7 @@ export class NotifySettingsComponent {
   }
   private summary: NotifySettingsSummary = { savedDefaults: 0, changed: 0 };
   private cachedWidth?: number;
-  private cachedLines?: string[];
+  private cachedLines?: readonly string[];
   /** Content column of the last render; input handling clamps paging against it. */
   private contentWidth = MAX_CONTENT_WIDTH;
   private closed = false;
@@ -609,7 +609,7 @@ export class NotifySettingsComponent {
   // Rendering
   // -------------------------------------------------------------------------
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     if (this.cachedLines && this.cachedWidth === width) return this.cachedLines;
     // Never wider than the caller's width; the cap only shortens wide terminals. A non-positive
     // width yields a single empty row so the row-width contract still holds.
