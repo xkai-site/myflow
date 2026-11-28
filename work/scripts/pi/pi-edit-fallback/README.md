@@ -4,7 +4,7 @@ Pi 的 edit 错误恢复提示扩展。当原生 `edit` 因 `oldText` 匹配多�
 
 ## 安装与加载
 
-以 **Pi 1.6.0** 为兼容基线。扩展无额外运行时 npm 依赖，宿主直接加载 TypeScript。在本插件目录执行 PowerShell：
+以 **Pi 1.7.0** 为兼容基线。扩展无额外运行时 npm 依赖，宿主直接加载 TypeScript。在本插件目录执行 PowerShell：
 
 ```powershell
 pi install .
@@ -54,9 +54,9 @@ npm run test:host
 npm run typecheck
 ```
 
-单元测试由 Node 直接运行。宿主测试和类型检查要求 **Pi SDK 1.6.0**（版本不符时失败，而不是静默跳过）；宿主测试还需要 Git 和原生 bash 所需的 shell；`PI_SDK` 指向 SDK 的 `dist/index.js`。类型检查另需预先准备 TypeScript，`PI_TSC` 指向 `typescript/bin/tsc`。两项环境变量均可在 PowerShell 中通过 `$env:PI_SDK` / `$env:PI_TSC` 设置为实际绝对路径；`test/sdk.mjs` 也会尝试定位 Pi 托管安装及本插件可解析的 SDK。
+单元测试由 Node 直接运行。宿主测试和类型检查要求 **Pi SDK 1.7.0**（版本不符时失败，而不是静默跳过）；宿主测试还需要 Git 和原生 bash 所需的 shell；`PI_SDK` 指向 SDK 的 `dist/index.js`。类型检查另需预先准备 TypeScript，`PI_TSC` 指向 `typescript/bin/tsc`。两项环境变量均可在 PowerShell 中通过 `$env:PI_SDK` / `$env:PI_TSC` 设置为实际绝对路径；`test/sdk.mjs` 也会尝试定位 Pi 托管安装及本插件可解析的 SDK。
 
-宿主测试检查真实 edit 与 bash、结果元数据、幂等性、工具声明及 System Prompt，并在临时 agent 中运行 CLI install/list/remove 与 SDK reload。它通过 Pi 1.6.0 的实际扩展渲染解析链（`extensionRunner.resolveToolRenderers` + `withBuiltInRenderers`）驱动 `ToolExecutionComponent`，对比原生错误与历史成功结果的 diff 渲染，检查多种宽度、展开状态和重复渲染，并确认模型仍收到提示。缺失渲染依赖时测试会失败，不再静默跳过。`PI_EDIT_FALLBACK_INSTALLED` 可指定已安装入口进行一致性核对；缺少个人副本时跳过这项可选核对，隔离安装测试照常执行。
+宿主测试检查真实 edit 与 bash、结果元数据、幂等性、工具声明及 System Prompt，并在临时 agent 中运行 CLI install/list/remove 与 SDK reload。它通过 Pi 1.7.0 的实际扩展渲染解析链（`extensionRunner.resolveToolRenderers` + `withBuiltInRenderers`）驱动 `ToolExecutionComponent`，对比原生错误与历史成功结果的 diff 渲染，检查多种宽度、展开状态和重复渲染，并确认模型仍收到提示。缺失渲染依赖时测试会失败，不再静默跳过。`PI_EDIT_FALLBACK_INSTALLED` 可指定已安装入口进行一致性核对；缺少个人副本时跳过这项可选核对，隔离安装测试照常执行。
 
 准备好 SDK 与 TypeScript 后，可将本次离线结果写到独立报告路径：
 

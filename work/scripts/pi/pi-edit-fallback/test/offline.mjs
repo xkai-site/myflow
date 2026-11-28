@@ -50,7 +50,7 @@ try {
     APPDATA: path.join(temporary, "appdata"), LOCALAPPDATA: path.join(temporary, "localappdata"),
     PI_CODING_AGENT_DIR: path.join(temporary, "agent"),
     PI_CODING_AGENT_SESSION_DIR: path.join(temporary, "sessions"),
-    PI_SDK: sdk, PI_TSC: compiler, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0",
+    PI_SDK: sdk, PI_TSC: compiler, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1",
     PI_OFFLINE_ATTEMPTS: attempts,
     NODE_OPTIONS: `--require ${JSON.stringify(path.join(clean, "test", "offline-guard.cjs"))}`,
     npm_config_cache: path.join(temporary, "npm-cache"), npm_config_offline: "true",

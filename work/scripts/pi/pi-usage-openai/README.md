@@ -4,7 +4,7 @@ Pi 扩展：使用现有 Codex ChatGPT 登录查询 ChatGPT / Codex 订阅用量
 
 ## 安装
 
-以 **Pi 1.6.0** 为兼容基线。在本插件目录运行 PowerShell：
+以 **Pi 1.7.0** 为兼容基线。在本插件目录运行 PowerShell：
 
 ```powershell
 pi install .

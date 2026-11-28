@@ -8,7 +8,7 @@
 
 ## 安装与首次调用
 
-以 **Pi 1.6.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行 PowerShell：
+以 **Pi 1.7.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行 PowerShell：
 
 ```powershell
 pi install .
@@ -145,7 +145,7 @@ npm run test:host
 npm test
 ```
 
-`test:unit` 使用模拟请求，并执行 `test/sdk.test.mjs` 的 SDK 定位回归；`test:host` 使用完整的已安装 Pi 1.6.0 SDK 及其依赖，检查 TUI/RPC 结果与历史链接的渲染。`npm test` 依次执行两者。本插件运行时通过 Pi 加载，无额外运行时 npm 依赖。
+`test:unit` 使用模拟请求，并执行 `test/sdk.test.mjs` 的 SDK 定位回归；`test:host` 使用完整的已安装 Pi 1.7.0 SDK 及其依赖，检查 TUI/RPC 结果与历史链接的渲染。`npm test` 依次执行两者。本插件运行时通过 Pi 加载，无额外运行时 npm 依赖。
 
 `test/sdk.mjs` 按命令行第二个参数 → `PI_SDK` → 本插件可解析的包 → Pi 托管安装 → PATH 定位 SDK。参数可为 `dist/index.js` 的绝对路径或 `file://` URL；其它安装方式可用 PowerShell 的 `$env:PI_SDK` 指定实际入口。全部测试与辅助文件位于本插件的 `test/`，复制本插件目录后即可独立测试。
 

@@ -6,7 +6,7 @@
 
 ## 安装与加载
 
-以 **Pi 1.6.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行：
+以 **Pi 1.7.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行：
 
 ```powershell
 npm install --ignore-scripts --legacy-peer-deps
@@ -155,7 +155,7 @@ npm run test:host
 ```
 
 普通测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE、取消/忙碌/迟到响应，以及原生 TUI、历史链接与预览降级。
-宿主测试使用完整的已安装 Pi 1.6.0 SDK 及依赖；`test/sdk.mjs` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。
+宿主测试使用完整的已安装 Pi 1.7.0 SDK 及依赖；`test/sdk.mjs` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。
 
 模型顺序兼容检查（若环境变量原已设置，执行后恢复原值）：
 

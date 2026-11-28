@@ -65,12 +65,16 @@ function assistantMessage(model, overrides) {
   // PROBE_DELAY_MS, so several hosts in one process can each supply their own values (the module is
   // loaded only once).
   const costUsd = Number(process.env.PROBE_COST_USD ?? 0) || 0;
+  const reasoning = process.env.PROBE_REASONING_STATE;
   // The input token count is also what `ctx.getContextUsage()` reports, scaled against
   // model.contextWindow=100000.
   const inputTokens = Number(process.env.PROBE_CONTEXT_TOKENS ?? 1) || 1;
   return {
     role: "assistant",
-    content: [{ type: "text", text: assistantText() }],
+    content: [
+      ...(reasoning ? [{ type: "thinking", thinking: "", thinkingSignature: reasoning }] : []),
+      { type: "text", text: assistantText() },
+    ],
     api: model.api,
     provider: model.provider,
     model: model.id,
@@ -80,7 +84,8 @@ function assistantMessage(model, overrides) {
       cacheRead: 0,
       cacheWrite: 0,
       totalTokens: inputTokens + 1,
-      cost: { input: costUsd, output: 0, cacheRead: 0, cacheWrite: 0, total: costUsd },
+      cost: { input: reasoning ? 0 : costUsd, output: 0, cacheRead: 0, cacheWrite: 0, total: costUsd,
+        ...(reasoning ? { totalFromProvider: true } : {}) },
     },
     stopReason: "stop",
     timestamp: Date.now(),
@@ -129,9 +134,10 @@ function buildStream(model, mode, toolTurn?: number) {
     const message = assistantMessage(model, {});
     const pending = { ...message, content: [], stopReason: "pending" };
     stream.push({ type: "start", partial: pending });
-    stream.push({ type: "text_start", contentIndex: 0, partial: pending });
-    stream.push({ type: "text_delta", contentIndex: 0, delta: assistantText(), partial: message });
-    stream.push({ type: "text_end", contentIndex: 0, content: assistantText(), partial: message });
+    const textIndex = message.content.length - 1;
+    stream.push({ type: "text_start", contentIndex: textIndex, partial: pending });
+    stream.push({ type: "text_delta", contentIndex: textIndex, delta: assistantText(), partial: message });
+    stream.push({ type: "text_end", contentIndex: textIndex, content: assistantText(), partial: message });
     stream.push({ type: "done", reason: "stop", message });
   });
   return stream;

@@ -1,6 +1,7 @@
 // Real Pi SDK/tool pipeline, entirely offline; responses are deterministic fixtures, not LLM calls.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -37,7 +38,7 @@ try {
   const ai = await import(pathToFileURL(path.resolve(path.dirname(sdkEntry), "../../pi-ai/dist/index.js")).href);
   const hostPackage = JSON.parse(readFileSync(path.join(path.dirname(sdkEntry), "..", "package.json"), "utf8"));
   console.log(`Host: Pi ${hostPackage.version}, ${process.version}, ${process.platform}`);
-  assert.equal(hostPackage.version, "1.6.0", "Host regression tests require the exact Pi 1.6.0 SDK");
+  assert.equal(hostPackage.version, "1.7.0", "Host regression tests require the exact Pi 1.7.0 SDK");
 
   if (existsSync(installed)) {
     assert.equal(readFileSync(installed, "utf8"), readFileSync(source, "utf8"));
@@ -199,32 +200,40 @@ try {
 
   // Use Pi's real renderer chain, including native success diffs and error previews.
   const renderersEntry = path.join(path.dirname(sdkEntry), "core", "tools", "renderers", "index.js");
-  assert.ok(existsSync(renderersEntry), "Pi 1.6.0 must expose built-in renderers");
-  assert.equal(typeof sdk.ToolExecutionComponent, "function", "Pi 1.6.0 must export ToolExecutionComponent");
+  assert.ok(existsSync(renderersEntry), "Pi 1.7.0 must expose built-in renderers");
+  assert.equal(typeof sdk.ToolExecutionComponent, "function", "Pi 1.7.0 must export ToolExecutionComponent");
   const { withBuiltInRenderers } = await import(pathToFileURL(renderersEntry).href);
   sdk.initTheme("dark", false);
   const resolved = session.extensionRunner.resolveToolRenderers("edit", () => withBuiltInRenderers("edit", session.getToolDefinition("edit")));
   const native = withBuiltInRenderers("edit", session.getToolDefinition("edit"));
   assert.ok(resolved?.renderResult && native?.renderResult);
   const strip = (line) => line.replace(/\x1b\[[0-9;]*m/g, "");
-  const drawEdit = (edit, toolResult, definition, width, expanded) => {
+  const drawEdit = async (edit, toolResult, definition, width, expanded) => {
+    const renderRequests = new EventEmitter();
     const component = new sdk.ToolExecutionComponent(
       "edit",
       "render-check",
       { path: "sample.txt", edits: [edit] },
       { outputPad: 1 },
       definition,
-      { requestRender() {} },
+      { requestRender: () => renderRequests.emit("render") },
       cwd,
     );
     component.setExpanded(expanded);
     component.setArgsComplete();
     component.updateResult(toolResult, false);
-    const frame = component.render(width);
-    const text = frame.map(strip).join("\n");
-    assert.equal(component.render(width).map(strip).join("\n"), text, "Repeated rendering must not alter the frame");
-    assert.equal(frame.map(strip).join("\n"), text, "Subsequent renders must not modify previously returned lines");
-    return text;
+    const snapshot = () => {
+      const frame = component.render(width);
+      const text = frame.map(strip).join("\n");
+      assert.equal(component.render(width).map(strip).join("\n"), text, "Repeated rendering must not alter the frame");
+      assert.equal(frame.map(strip).join("\n"), text, "Subsequent renders must not modify previously returned lines");
+      return text;
+    };
+    const initial = snapshot();
+    if (!toolResult.isError) return [initial];
+    // The native preview reads the file asynchronously and invalidates the settled result.
+    await once(renderRequests, "render", { signal: AbortSignal.timeout(5000) });
+    return [initial, snapshot()];
   };
   const rawContent = result.content.filter((block) => !(block.type === "text" && block.text === EDIT_RECOVERY));
   assert.equal(result.content.length - rawContent.length, 1, "Fixture must have one added hint");
@@ -234,17 +243,20 @@ try {
   const savedResult = JSON.parse(JSON.stringify(successfulEdit));
   for (const width of [40, 70, 110]) {
     for (const expanded of [false, true]) {
-      const drawn = drawEdit(ambiguous, result, resolved, width, expanded);
-      const baselineDrawn = drawEdit(ambiguous, { ...result, content: rawContent }, native, width, expanded);
-      assert.equal(drawn, baselineDrawn, `Native error layout diverged at width=${width}, expanded=${expanded}`);
-      assert.doesNotMatch(drawn, /Edit recovery:|Patch safety:/);
-      const diff = drawEdit(successful, savedResult, resolved, width, expanded);
-      assert.equal(diff, drawEdit(successful, savedResult, native, width, expanded));
-      assert.match(diff, /updated header/);
+      const drawn = await drawEdit(ambiguous, result, resolved, width, expanded);
+      const baselineDrawn = await drawEdit(ambiguous, { ...result, content: rawContent }, native, width, expanded);
+      assert.deepEqual(drawn, baselineDrawn, `Native error layout diverged at width=${width}, expanded=${expanded}`);
+      for (const frame of drawn) {
+        assert.equal([...frame.matchAll(/Found 2 occurrences/g)].length, 1);
+        assert.doesNotMatch(frame, /Edit recovery:|Patch safety:/);
+      }
+      const diff = await drawEdit(successful, savedResult, resolved, width, expanded);
+      assert.deepEqual(diff, await drawEdit(successful, savedResult, native, width, expanded));
+      assert.match(diff[0], /updated header/);
     }
   }
   assert.match(textOf(result), /Edit recovery:/, "the model-facing result retains the hint");
-  console.log("PASS Pi 1.6.0 real renderer chain: stable native error and diff output at 40/70/110 columns, collapsed/expanded");
+  console.log("PASS Pi 1.7.0 real renderer chain: stable native error and diff output at 40/70/110 columns, collapsed/expanded");
   const bashRenderers = session.extensionRunner.resolveToolRenderers("bash", () => withBuiltInRenderers("bash", session.getToolDefinition("bash")));
   assert.ok(bashRenderers?.renderResult, "Unrelated bash renderer must remain available");
 

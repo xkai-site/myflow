@@ -1,6 +1,6 @@
 # pi-notification
 
-Pi 通知扩展，以 **Pi 1.6.0** 为兼容基线。
+Pi 通知扩展，以 **Pi 1.7.0** 为兼容基线。
 
 - **人类通知**：运行结束、工具失败、压缩失败或等待输入时，发送本机、Webhook 或邮件提醒。
 - **消息 API**：独立的只读 HTTP 推送，供 Dashboard 和自动化接收结构化事件与状态快照，默认关闭。
@@ -47,6 +47,8 @@ pi -e ./extensions/index.ts
 测试会忽略重要程度、免打扰和频率限制，但**不绕过**强制静默、通知总开关、渠道开关或可用性检查；不会修改开关、路由或配置。
 
 非 TUI 下 `/notify` 只打印状态，不打开设置或写盘；print/json 模式通过 stderr 回显，保持 stdout 干净。`--no-notify` 或 `PI_NOTIFY_DISABLE=1` 强制停止通知和消息 API 的所有外发，不改配置文件。
+
+**终端自动恢复（OSC 7577）**：Pi 1.7.0 生成的恢复命令不会保留插件自定义的 `--no-notify`，也不应依赖恢复进程继承 `PI_NOTIFY_DISABLE=1`。自动恢复是一次新启动：若未重新提供静默参数或环境变量，通知和消息 API 可能按配置重新外发。需要静默时，请手动恢复并显式传入 `--no-notify`，或使用将通知与消息 API 均关闭的专用 Profile。
 
 ## 配置
 
@@ -349,7 +351,7 @@ npm test          # 全部专项
 npm run test:api  # 单个专项，其余见 package.json
 ```
 
-测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.1 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.6.0 宽度工具；UI 与宿主测试使用本机 Pi 1.6.0 SDK/CLI 及其依赖。
+测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.1 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.7.0 宽度工具；UI 与宿主测试使用本机 Pi 1.7.0 SDK/CLI 及其依赖。
 
 验收时建议将 PowerShell 的 `$env:PI_SDK` 设为目标安装的 `pi-coding-agent/dist/index.js` 绝对路径，SDK 测试与 CLI 冒烟就会使用同一安装；也可在单个脚本后通过 `--` 传入 SDK 路径。`PI_BIN` 用于选择启动器，不与 `PI_SDK` 或 SDK 路径参数同时指定。如果 PATH 或 `PI_BIN` 选中的启动器没有可确认归属的 SDK，CLI 测试直接用该启动器，SDK 测试则报错，不会转用另一份托管安装。日志记录实际执行的 SDK、CLI 入口及版本。Git Bash 运行宿主测试时另设 `MSYS_NO_PATHCONV=1`。
 

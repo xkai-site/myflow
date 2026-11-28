@@ -47,7 +47,7 @@
     "nodemailer": "^7.0.13"
   },
   "devDependencies": {
-    "@earendil-works/pi-tui": "1.6.0",
+    "@earendil-works/pi-tui": "1.7.0",
     "@types/nodemailer": "^7.0.12"
   }
 }
