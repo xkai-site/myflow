@@ -8,6 +8,15 @@
 
 ## 安装与首次调用
 
+远程机器使用 Pi 原生 Git 包，首次安装和后续更新分别执行：
+
+```sh
+pi install git:github.com/xkai-site/pi-video-generation
+pi update git:github.com/xkai-site/pi-video-generation
+```
+
+安装或更新后重启 Pi 或执行 `/reload`。开发机可改用以下本地方式，不要同时加载两份。
+
 以 **Pi 1.7.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行 PowerShell：
 
 ```powershell
