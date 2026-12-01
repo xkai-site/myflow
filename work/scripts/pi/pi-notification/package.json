@@ -1,6 +1,6 @@
 {
   "name": "pi-notification",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Pi extension: settled-run notifications and read-only HTTP message API",
   "type": "module",
   "license": "MIT",

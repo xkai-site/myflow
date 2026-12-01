@@ -1,6 +1,6 @@
 {
   "name": "pi-image-generation",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pi /image extension using configured image providers, including OpenAI Codex and Qwen Token Plan",
   "type": "module",
   "license": "MIT",

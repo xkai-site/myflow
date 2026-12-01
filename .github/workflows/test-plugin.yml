@@ -46,7 +46,7 @@ jobs:
 
       - name: Install locked plugin dependencies
         if: hashFiles(format('work/scripts/pi/{0}/package-lock.json', inputs.plugin)) != ''
-        run: npm ci --legacy-peer-deps --ignore-scripts --replace-registry-host=always --no-audit --no-fund
+        run: npm ci --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund
 
       - name: Run plugin tests
         if: inputs.plugin != 'pi-edit-fallback'
