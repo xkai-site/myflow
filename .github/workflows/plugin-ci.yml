@@ -1,0 +1,54 @@
+name: Plugin CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      plugins: ${{ steps.select.outputs.plugins }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: select
+        name: Select changed plugins
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # HEAD is the tested merge commit on a PR. An unavailable push base
+          # (first push or rewritten history) requires testing all plugins.
+          all=false
+          if ! git cat-file -e "$BASE^{commit}" || ! git diff --quiet "$BASE" HEAD -- .github/workflows; then
+            all=true
+          fi
+
+          plugins=()
+          for manifest in work/scripts/pi/*/package.json; do
+            dir=${manifest%/package.json}
+            if [[ "$all" == true ]] || ! git diff --quiet "$BASE" HEAD -- "$dir"; then
+              plugins+=("${dir##*/}")
+            fi
+          done
+          matrix=$(jq -cn --args '$ARGS.positional' "${plugins[@]}")
+          echo "plugins=$matrix" | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.plugins != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.changes.outputs.plugins) }}
+    uses: ./.github/workflows/test-plugin.yml
+    with:
+      plugin: ${{ matrix.plugin }}

@@ -1,0 +1,77 @@
+name: Release one plugin
+run-name: Release ${{ inputs.plugin }} from ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: Plugin to release (version comes from its package.json)
+        type: choice
+        required: true
+        options:
+          - pi-usage-openai
+          - pi-edit-fallback
+          - pi-image-generation
+          - pi-notification
+          - pi-video-generation
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.plugin }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/test-plugin.yml
+    with:
+      plugin: ${{ inputs.plugin }}
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: plugin-release
+    env:
+      PLUGIN: ${{ inputs.plugin }}
+      DIST_URL: https://github.com/${{ github.repository_owner }}/${{ inputs.plugin }}.git
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare tested subtree and version
+        id: release
+        shell: bash
+        run: |
+          [[ "$PLUGIN" =~ ^pi-([a-z0-9]+-)*[a-z0-9]+$ ]]
+          dir="work/scripts/pi/$PLUGIN"
+          version=$(jq -er --arg name "$PLUGIN" 'select(.name == $name) | .version' "$dir/package.json")
+          number='(0|[1-9][0-9]*)'
+          if ! [[ "$version" =~ ^$number\.$number\.$number$ ]]; then
+            echo "::error::Expected a stable X.Y.Z version, got $version"
+            exit 1
+          fi
+          tag="v$version"
+          latest=$(git ls-remote --sort=-v:refname --tags --refs "$DIST_URL" 'v*' | awk -F/ 'NR == 1 {print $NF}')
+          if [[ -n "$latest" ]] && ! printf '%s\n' "$latest" "$tag" | sort -VuC; then
+            echo "::error::$tag must be newer than $latest in $PLUGIN"
+            exit 1
+          fi
+          split=$(git subtree split --prefix="$dir" "$GITHUB_SHA")
+          echo "split=$split" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Push main and version tag together
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PLUGIN_DIST_TOKEN }}
+          SPLIT: ${{ steps.release.outputs.split }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          : "${GH_TOKEN:?Configure PLUGIN_DIST_TOKEN in the plugin-release environment}"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --atomic "$DIST_URL" \
+            "$SPLIT:refs/heads/main" "$SPLIT:refs/tags/$TAG"
+          echo "Released **$PLUGIN $TAG**: MyFlow \`$GITHUB_SHA\` → package \`$SPLIT\`" >> "$GITHUB_STEP_SUMMARY"

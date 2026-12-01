@@ -12,6 +12,8 @@
 - [pi-notification](work/scripts/pi/pi-notification/README.md)
 - [pi-edit-fallback](work/scripts/pi/pi-edit-fallback/README.md)
 
+本机继续使用各插件 README 中的加载方式。远程机器从同名公开 Git 仓库安装已发布版本；安装、更新、版本固定及维护者的 CI/CD 操作见[插件 Git 分发指南](wiki/tech/pi-plugin-release.md)。
+
 ## 维护资料
 
 [插件开发与维护](wiki/tech/pi-extension-development.md)说明共用目录结构、职责边界与验证原则，不维护具体插件清单。功能、安装、配置、凭据及测试说明维护在各插件目录中；每次整理或验证的记录放在 [`work/tasks/`](work/tasks/)。
