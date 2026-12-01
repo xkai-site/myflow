@@ -30,9 +30,9 @@ MyFlow 的普通 `GITHUB_TOKEN` 只读本仓库，不能用于跨仓库推送。
 
 当前只有发布作业的推送步骤引用此 Secret；测试和远程消费者无需它。发布作业沿用仅允许 `main` 部署的 `plugin-release` Environment。该限制保护部署作业，不把 Repository secret 限定为环境专用；请审查工作流变更。轮换时只需更换仓库中的 Secret。
 
-## 远程机器与首个试点
+## 远程机器安装与更新
 
-待试点仓库有首个标签后，在独立机器或干净的 Pi Profile 中执行（Pi 1.7.0）；不要在已加载同一本地插件的 Profile 中再安装一份：
+五个插件的[首发验收记录](../../work/tasks/pi-git-distribution/README.md)列出了实际发布版本与加载结果。以 `pi-usage-openai` 为例，在远程机器或干净的 Pi Profile 中执行（Pi 1.7.0）；不要在已加载同一本地插件的 Profile 中再安装一份：
 
 ```sh
 pi install git:github.com/xkai-site/pi-usage-openai
@@ -47,4 +47,4 @@ pi update git:github.com/xkai-site/pi-usage-openai
 
 核对安装目录的 `git rev-parse HEAD` 与新标签指向同一提交，重启或 `/reload` 后再核对命令仍已注册。只有两个不同版本之间的更新才算完成更新验收。批量更新已安装包用 `pi update --extensions`，裸 `pi update` 更新的是 Pi 自身。
 
-需要固定版本（或回退）时，可在干净 Profile 安装 `pi install git:github.com/xkai-site/pi-usage-openai@v0.1.0`；已跟踪默认分支的 Profile 可先 `pi remove git:github.com/xkai-site/pi-usage-openai` 再安装固定版本。固定标签不会自动升级到下一版。其他插件在试点通过后沿用同一流程，替换仓库名并检查对应命令或扩展行为。
+需要固定版本（或回退）时，可在干净 Profile 安装 `pi install git:github.com/xkai-site/pi-usage-openai@v0.1.0`；已跟踪默认分支的 Profile 可先 `pi remove git:github.com/xkai-site/pi-usage-openai` 再安装固定版本。固定标签不会自动升级到下一版。其他插件沿用同一流程，替换仓库名并检查对应命令或扩展行为。
