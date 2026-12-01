@@ -18,9 +18,9 @@
 
 ## 一次性授权
 
-MyFlow 的普通 `GITHUB_TOKEN` 只读本仓库，不能用于跨仓库推送。创建 **fine-grained personal access token**，资源所有者选 `xkai-site`，设置有效期：
+MyFlow 的普通 `GITHUB_TOKEN` 只读本仓库，不能用于跨仓库推送。复用现有的 **fine-grained personal access token**；首次配置时选择资源所有者 `xkai-site` 并设置有效期：
 
-- Repository access 选 **Only select repositories**。只选五个插件分发仓库，不选 MyFlow。授权范围不改变发布顺序：先验收试点，再发布其余插件。
+- Repository access 选 **Only select repositories**。只授权受管理的插件分发仓库，不选 MyFlow。接入新插件时，把对应的分发仓库加入现有 Token 的选定范围。
 - Repository permissions 只需 **Contents: Read and write**；**Metadata: Read-only** 随附。无需 Actions、Workflows、Administration、Packages 或账号级权限。
 - 在 **MyFlow → Settings → Secrets and variables → Actions** 设置 Repository secret **`MYFLOW_RELEASE_TOKEN`**。也可在自己的终端运行以下命令，按提示粘贴，不要把 Token 写在命令行或聊天中：
 

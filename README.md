@@ -4,7 +4,7 @@
 
 ## 插件
 
-每个插件目录包含自身的源码、配置、依赖声明、测试、使用说明和 MIT 许可证。选择所需插件后，按它的 README 在该目录内安装和操作。
+插件源码统一维护在 [`work/scripts/pi/`](work/scripts/pi/) 下。插件 CI/CD 与独立 Git 分发只管理该目录的直接插件子目录；其他脚本、Skill 和任务资料不作为插件发布。选择所需插件后，按它的 README 安装和操作。
 
 - [pi-usage-openai](work/scripts/pi/pi-usage-openai/README.md)
 - [pi-image-generation](work/scripts/pi/pi-image-generation/README.md)
@@ -13,6 +13,8 @@
 - [pi-edit-fallback](work/scripts/pi/pi-edit-fallback/README.md)
 
 本机继续使用各插件 README 中的加载方式。远程机器从同名公开 Git 仓库安装已发布版本；安装、更新、版本固定及维护者的 CI/CD 操作见[插件 Git 分发指南](wiki/tech/pi-plugin-release.md)。
+
+新增插件沿用同一机制完成注册、测试、版本管理和发布。Agent 使用项目 Skill [MyFlow 插件接入与发布](.agents/skills/myflow-plugin-release/SKILL.md)；在已信任的 MyFlow 项目中也可通过 `/skill:myflow-plugin-release` 调用。
 
 ## 维护资料
 
