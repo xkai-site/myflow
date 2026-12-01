@@ -20,15 +20,15 @@
 
 MyFlow 的普通 `GITHUB_TOKEN` 只读本仓库，不能用于跨仓库推送。创建 **fine-grained personal access token**，资源所有者选 `xkai-site`，设置有效期：
 
-- Repository access 选 **Only select repositories**。试点只选 `pi-usage-openai`；完整链路通过后再增加其他四个分发仓库。不要选 MyFlow。
+- Repository access 选 **Only select repositories**。只选五个插件分发仓库，不选 MyFlow。授权范围不改变发布顺序：先验收试点，再发布其余插件。
 - Repository permissions 只需 **Contents: Read and write**；**Metadata: Read-only** 随附。无需 Actions、Workflows、Administration、Packages 或账号级权限。
-- 在 **MyFlow → Settings → Environments → plugin-release** 设置 Environment secret **`PLUGIN_DIST_TOKEN`**。该环境只允许 `main` 分支部署。也可在自己的终端运行以下命令，按提示粘贴，不要把 Token 写在命令行或聊天中：
+- 在 **MyFlow → Settings → Secrets and variables → Actions** 设置 Repository secret **`MYFLOW_RELEASE_TOKEN`**。也可在自己的终端运行以下命令，按提示粘贴，不要把 Token 写在命令行或聊天中：
 
   ```sh
-  gh secret set PLUGIN_DIST_TOKEN -R xkai-site/myflow --env plugin-release
+  gh secret set MYFLOW_RELEASE_TOKEN -R xkai-site/myflow
   ```
 
-测试和远程消费者都无需此 Secret。若轮换或过期，仅更换此环境中的 Secret。
+当前只有发布作业的推送步骤引用此 Secret；测试和远程消费者无需它。发布作业沿用仅允许 `main` 部署的 `plugin-release` Environment。该限制保护部署作业，不把 Repository secret 限定为环境专用；请审查工作流变更。轮换时只需更换仓库中的 Secret。
 
 ## 远程机器与首个试点
 
