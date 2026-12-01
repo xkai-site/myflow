@@ -1,6 +1,6 @@
 {
   "name": "pi-usage-openai",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pi extension to query current OpenAI/Codex account usage",
   "type": "module",
   "license": "MIT",

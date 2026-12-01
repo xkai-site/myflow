@@ -4,7 +4,14 @@ Pi 扩展：使用现有 Codex ChatGPT 登录查询 ChatGPT / Codex 订阅用量
 
 ## 安装
 
-以 **Pi 1.7.0** 为兼容基线。在本插件目录运行 PowerShell：
+以 **Pi 1.7.0** 为兼容基线。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
+
+```sh
+pi install git:github.com/xkai-site/pi-usage-openai
+pi update git:github.com/xkai-site/pi-usage-openai
+```
+
+默认跟随分发仓库的 `main`；需要固定版本时，在安装来源末尾加标签（如 `@v0.1.0`）。安装或更新后重启 Pi 或执行 `/reload`。开发机保留原有本地方式即可，无需重复安装 Git 包。在本插件目录运行 PowerShell：
 
 ```powershell
 pi install .
