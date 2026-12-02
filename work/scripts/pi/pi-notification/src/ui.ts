@@ -27,10 +27,10 @@ import {
   type SettingItem,
   type SettingValue,
 } from "./settings.ts";
-import { channelRules, emailMissing, emailSetup, pendingSettings, settingsTestTarget, type SaveScope } from "./ui-model.ts";
+import { channelRules, emailNeedsSetup, emailSetup, pendingSettings, settingsTestTarget, type SaveScope } from "./ui-model.ts";
 import { builtinDefaultValue, hasUserDefault, providerDefinitionSource, userDefaultValue } from "./settings-state.ts";
-import { channelState, controlStatus, emailReadiness } from "./channels.ts";
-import { QQ_MAIL_URL, SECURE_INJECTION_HELP, credentialModeLabel, type CredentialMode, type CredentialStatus } from "./mail/credentials.ts";
+import { channelState, controlStatus } from "./channels.ts";
+import { QQ_MAIL_URL, QQ_AUTH_HELP_URL, SECURE_INJECTION_HELP, credentialModeLabel, type CredentialMode } from "./mail/credentials.ts";
 import type { ActionResult, ItemValue, SettingsHost } from "./settings-actions.ts";
 import { candidateIsCurrent, candidateIsDefault, initialCandidateFocus, settingCandidates, type Candidate } from "./ui-candidates.ts";
 import { emailTestKey, SettingsTestRun } from "./ui-test.ts";
@@ -64,14 +64,20 @@ const DEFAULT_SUFFIX_MIN_WIDTH = 24;
 /** Trailing marker of a row that opens another page. */
 const OPEN_MARK = " ›";
 
-const ACTION_LABELS: Record<"saveAll" | "saveEmail" | "test" | "emailTest" | "credentialSave" | "credentialDelete" | "credentialStorage" | "status" | "reload" | "search" | "preview" | "help", string> = {
+const ACTION_LABELS = {
   saveAll: "保存为默认设置",
   saveEmail: "保存为默认设置",
   test: "发送测试通知",
-  emailTest: "发送邮箱测试",
-  credentialSave: "保存授权码到本机凭据库",
+  emailTest: "发送测试邮件",
+  emailConnect: "连接 QQ 邮箱",
+  emailUpdate: "更新授权码",
+  emailDisconnect: "断开连接",
+  emailAdvanced: "高级设置",
+  credentialManage: "管理本机授权码副本",
+  credentialSave: "保存本机授权码副本",
   credentialDelete: "删除本机授权码副本",
-  credentialStorage: "凭据存储方式",
+  credentialStorage: "切换凭据存储方式",
+  credentialInfo: "凭据说明与诊断",
   status: "状态与诊断",
   reload: "重新读取配置",
   search: "搜索设置",
@@ -89,7 +95,6 @@ type MenuRow =
   /** One row that opens the parameters a disabled feature collapsed. */
   | { key: string; kind: "subgroup"; category: SettingCategory }
   | { key: string; kind: "emailConfig"; label: string; summary: string }
-  | { key: string; kind: "qqLink"; label: string }
   /** Read-only information row on the status page. */
   | { key: string; kind: "text"; text: string }
   | { key: string; kind: "action"; action: keyof typeof ACTION_LABELS };
@@ -109,12 +114,19 @@ type Confirmation =
   | { kind: "followDefault" }
   | { kind: "restoreBuiltin" };
 
+type Connection = {
+  title: string;
+  plan: { kind: "direct"; save(value: string): ActionResult }
+    | { kind: "confirm-file"; path: string; save(value: string): ActionResult };
+};
+
 type View =
   | MenuPage
   | { kind: "detail"; itemId: string; focus: number }
-  | { kind: "input"; itemId: string; error?: string; editor: Input }
-  | { kind: "secret"; prompt: SecretPrompt; mode?: CredentialMode }
-  | { kind: "secretConfirm"; focus: number; mode?: CredentialMode }
+  | { kind: "input"; itemId: string; error?: string; editor: Input; connection?: Connection }
+  | { kind: "secret"; prompt: SecretPrompt; connection: Connection; sender?: string }
+  | { kind: "secretFile"; prompt: SecretPrompt; save(value: string): ActionResult; path: string; sender?: string; focus: number }
+  | { kind: "secretConfirm"; focus: number; mode?: CredentialMode; disconnect: boolean }
   | { kind: "secretStorage"; focus: number }
   /** Read-only, pageable full field details; `a`/`d` run the restore actions. */
   | { kind: "help"; itemId: string; offset: number }
@@ -215,7 +227,7 @@ export class NotifySettingsComponent {
     this.testRun.stop();
     // Drop navigation references and scrub the credential-only buffer on custom UI teardown.
     this.history = [];
-    if (this.view.kind === "secret") { this.view.prompt.clear(); this.view = this.buildEmailPage(); }
+    if (this.view.kind === "secret" || this.view.kind === "secretFile") this.view.prompt.clear();
     this.saveReview = undefined;
     this.invalidate();
   }
@@ -351,15 +363,42 @@ export class NotifySettingsComponent {
   private hasCredential(): boolean { return this.host.credentialState().state === "configured"; }
 
   private buildEmailPage(): MenuPage {
-    const rows: MenuRow[] = this.items.filter((item) => item.id === "provider:email" || (item.providerId === "email" && item.group === "邮箱"))
-      .map((item) => ({ key: `item:${item.id}`, kind: "field" as const, item, label: item.label }));
-    if (this.host.credentialStorage) rows.push({ key: "action:credential-storage", kind: "action", action: "credentialStorage" });
-    rows.push({ key: "action:credential-save", kind: "action", action: "credentialSave" });
-    rows.push({ key: "action:email-test", kind: "action", action: "emailTest" });
+    const credential = this.host.credentialState();
+    const setup = emailSetup(this.host.config(), credential);
+    const rows: MenuRow[] = [];
+    const addField = (id: string) => {
+      const item = this.itemById(id);
+      if (item) rows.push({ key: `item:${id}`, kind: "field", item, label: item.label });
+    };
+    if (credential.state === "configured") addField("provider:email:from");
+    addField("provider:email");
+    if (credential.state === "configured") {
+      addField("provider:email:to");
+      rows.push({ key: "action:emailTest", kind: "action", action: "emailTest" });
+      if (credential.source !== "environment") {
+        rows.push({ key: "action:emailUpdate", kind: "action", action: "emailUpdate" });
+        rows.push({ key: "action:emailDisconnect", kind: "action", action: "emailDisconnect" });
+      }
+    } else if (setup.next === "connect") rows.push({ key: "action:emailConnect", kind: "action", action: "emailConnect" });
     if (this.pending("email").length) rows.push({ key: "action:save-email", kind: "action", action: "saveEmail" });
-    rows.push({ key: "qq:settings", kind: "qqLink", label: "获取授权码：QQ 邮箱设置 ↗" });
-    rows.push({ key: "action:credential-delete", kind: "action", action: "credentialDelete" });
-    return { kind: "menu", id: "email-config", title: "邮箱通知", rows, focus: 0 };
+    rows.push({ key: "action:emailAdvanced", kind: "action", action: "emailAdvanced" });
+    const target = setup.next === "connect" ? "action:emailConnect" : setup.next === "enable" ? "item:provider:email"
+      : setup.next ? `item:provider:email:${setup.next}` : credential.state === "configured" ? "action:emailTest" : "action:emailAdvanced";
+    return { kind: "menu", id: "email-config", title: "邮箱通知", rows, focus: Math.max(0, rows.findIndex((row) => row.key === target)) };
+  }
+
+  private buildEmailAdvancedPage(local = false): MenuPage {
+    const credential = local ? this.host.localCredentialState() : this.host.credentialState();
+    const rows: MenuRow[] = [];
+    if (credential.source === "environment") {
+      rows.push({ key: "action:credentialManage", kind: "action", action: "credentialManage" });
+    } else {
+      if (this.currentCredentialMode()) rows.push({ key: "action:credentialStorage", kind: "action", action: "credentialStorage" });
+      if (local) rows.push({ key: "action:credentialSave", kind: "action", action: "credentialSave" });
+      if (credential.state === "configured") rows.push({ key: "action:credentialDelete", kind: "action", action: "credentialDelete" });
+    }
+    rows.push({ key: "action:credentialInfo", kind: "action", action: "credentialInfo" });
+    return { kind: "menu", id: local ? "email-local" : "email-advanced", title: local ? "邮箱 · 本机授权码副本" : "邮箱 · 高级设置", rows, focus: 0 };
   }
 
   /** Read-only status page: one actionable row (reload) plus the host's status lines as text rows. */
@@ -386,6 +425,7 @@ export class NotifySettingsComponent {
     if (page.id === "home") rebuilt = this.buildHomePage();
     else if (page.id === "status") rebuilt = this.buildStatusPage();
     else if (page.id === "email-config") rebuilt = this.buildEmailPage();
+    else if (page.id === "email-advanced" || page.id === "email-local") rebuilt = this.buildEmailAdvancedPage(page.id === "email-local");
     else if (page.id.startsWith("category:")) {
       const category = SETTING_CATEGORIES.find((candidate) => `category:${candidate.id}` === page.id);
       rebuilt = category ? this.buildCategoryPage(category) : this.buildHomePage();
@@ -398,7 +438,8 @@ export class NotifySettingsComponent {
     }
     if (this.feedback) rebuilt.rows.push({ key: "feedback", kind: "feedback" });
     const index = focusedKey === undefined ? -1 : rebuilt.rows.findIndex((row) => row.key === focusedKey);
-    rebuilt.focus = index >= 0 ? index : Math.min(page.focus, Math.max(0, rebuilt.rows.length - 1));
+    if (index >= 0) rebuilt.focus = index;
+    else if (!page.id.startsWith("email-")) rebuilt.focus = Math.min(page.focus, Math.max(0, rebuilt.rows.length - 1));
     return rebuilt;
   }
 
@@ -457,8 +498,7 @@ export class NotifySettingsComponent {
         return;
       }
       if (view.id === "email-config" && row.item.providerOptionPath) {
-        const value = this.value(row.item);
-        this.push({ kind: "input", itemId: row.item.id, editor: textInput(Array.isArray(value) ? value.join(", ") : String(value ?? "")) });
+        this.openAddressInput(row.item);
       } else this.push({ kind: "detail", itemId: row.item.id, focus: this.initialDetailFocus(row.item) });
       return;
     }
@@ -478,12 +518,6 @@ export class NotifySettingsComponent {
       this.push(this.buildEmailPage());
       return;
     }
-    if (row.kind === "qqLink") {
-      this.push({ kind: "preview", title: "获取 QQ 邮箱授权码", lines: [QQ_MAIL_URL, "可复制此官方网址到任意设备的浏览器。", "在「设置 → 帐户」开启 SMTP，生成授权码，不是登录密码。"], offset: 0 });
-      const context = this.context;
-      void Promise.resolve(this.host.openQqSettings()).then((result) => { if (!this.closed && context === this.context) this.report(result); });
-      return;
-    }
     if (row.kind === "text") return;
     if (row.action === "saveAll" || row.action === "saveEmail") {
       this.openSaveReview(row.action === "saveAll" ? "all" : "email");
@@ -493,16 +527,20 @@ export class NotifySettingsComponent {
       this.push({ kind: "secretStorage", focus: 0 });
       return;
     }
-    if (row.action === "credentialSave" || row.action === "credentialDelete") {
-      const storage = this.host.credentialStorage?.();
-      const issue = storage && "issue" in storage ? storage.issue : this.host.credentialManagementIssue();
-      if (issue) {
-        this.report({ ok: false, message: issue.message, feedback: { kind: "blocked", next: "email" } });
-        return;
-      }
-      const mode = storage && "mode" in storage ? storage.mode : undefined;
-      if (row.action === "credentialSave") this.push({ kind: "secret", prompt: new SecretPrompt(), mode });
-      else this.push({ kind: "secretConfirm", focus: 0, mode });
+    if (row.action === "emailConnect" || row.action === "emailUpdate") {
+      this.openConnection(row.action === "emailConnect");
+      return;
+    }
+    if (row.action === "emailAdvanced" || row.action === "credentialManage") {
+      this.push(this.buildEmailAdvancedPage(row.action === "credentialManage"));
+      return;
+    }
+    if (row.action === "credentialInfo") {
+      this.openCredentialInfo(view.id === "email-local");
+      return;
+    }
+    if (row.action === "emailDisconnect" || row.action === "credentialSave" || row.action === "credentialDelete") {
+      this.openLocalCredentialAction(row.action);
       return;
     }
     if (row.action === "emailTest") {
@@ -533,6 +571,55 @@ export class NotifySettingsComponent {
     this.startTest();
   }
 
+  private openAddressInput(item: SettingItem, connection?: Connection): void {
+    const value = this.value(item);
+    this.push({ kind: "input", itemId: item.id, editor: textInput(Array.isArray(value) ? value.join(", ") : String(value ?? "")), connection });
+  }
+
+  private openConnection(first: boolean): void {
+    const plan = this.host.prepareCredentialSave();
+    if (plan.kind === "blocked") {
+      this.report({ ok: false, message: plan.issue.message });
+      return;
+    }
+    const connection = { title: first ? "连接 QQ 邮箱" : "更新授权码", plan };
+    const sender = this.itemById("provider:email:from");
+    if (first && sender && !this.value(sender)) this.openAddressInput(sender, connection);
+    else this.push({ kind: "secret", prompt: new SecretPrompt(), connection });
+  }
+
+  private openLocalCredentialAction(action: "emailDisconnect" | "credentialSave" | "credentialDelete"): void {
+    if (action === "emailDisconnect" && this.host.credentialState().source === "environment") {
+      this.report({ ok: false, message: "授权码由启动环境提供，请在启动环境中管理后重启 Pi。" });
+      return;
+    }
+    const storage = this.host.credentialStorage?.();
+    const issue = storage && "issue" in storage ? storage.issue : this.host.credentialManagementIssue();
+    if (issue) {
+      this.report({ ok: false, message: issue.message });
+      return;
+    }
+    const mode = storage && "mode" in storage ? storage.mode : undefined;
+    if (action === "credentialSave") {
+      this.push({ kind: "secret", prompt: new SecretPrompt(), connection: {
+        title: ACTION_LABELS.credentialSave, plan: { kind: "direct", save: (value) => this.host.saveCredential(value, mode) },
+      } });
+    } else this.push({ kind: "secretConfirm", focus: 0, mode, disconnect: action === "emailDisconnect" });
+  }
+
+  private openCredentialInfo(local: boolean): void {
+    const credential = local ? this.host.localCredentialState() : this.host.credentialState();
+    const lines = [credential.message];
+    if (credential.issue) lines.push(`原因：${credential.issue.code}；阶段：${credential.issue.stage}`);
+    if (credential.source === "environment" || local) lines.push("本机副本不覆盖启动环境中的授权码。请在启动环境中更新后重启 Pi。");
+    else if (!credential.issue) lines.push(SECURE_INJECTION_HELP);
+    if ((local || credential.source !== "environment") && this.host.credentialStorage) {
+      lines.push("切换存储方式不会复制、迁移或删除另一处的凭据。",
+        "本机文件不加密。同用户程序、root 或能读取磁盘和备份的人仍可能取得授权码。建议排除或加密备份。");
+    }
+    this.push({ kind: "preview", title: ACTION_LABELS.credentialInfo, lines, offset: 0 });
+  }
+
   private feedbackLabel(): string {
     if (this.feedback?.feedback?.next === "email") return "配置邮箱";
     if (this.feedback?.feedback?.next === "home") return "返回通知设置";
@@ -542,7 +629,16 @@ export class NotifySettingsComponent {
   private openFeedback(): void {
     const result = this.feedback;
     if (!result) return;
-    if (result.feedback?.next === "email") { this.push(this.buildEmailPage()); return; }
+    if (result.feedback?.next === "email") {
+      const page = this.buildEmailPage();
+      if (this.view.kind === "menu" && this.view.id === page.id) {
+        this.clearFeedback();
+        this.view = page;
+        this.invalidate();
+        this.requestRender();
+      } else this.push(page);
+      return;
+    }
     if (result.feedback?.next === "home") { this.push(this.buildHomePage()); return; }
     this.push({ kind: "preview", title: "操作详情", offset: 0,
       lines: [result.message, ...(result.feedback?.details ?? []),
@@ -568,21 +664,16 @@ export class NotifySettingsComponent {
       return;
     }
     if (plan.kind === "email") {
+      const page = this.buildEmailPage();
       if (this.view.kind === "menu" && this.view.id === "email-config") {
-        if (plan.field === "credential") {
-          const status = this.host.credentialState();
-          if (status.state !== "missing") {
-            this.report({ ok: false, message: status.message, feedback: { kind: "blocked", next: "email" } });
-            return;
-          }
+        this.view = page;
+        const next = page.rows[page.focus];
+        if ((next?.kind === "field" && next.item.providerOptionPath) || (next?.kind === "action" && next.action === "emailConnect")) this.openFocusedRow();
+        else {
+          this.invalidate();
+          this.requestRender();
         }
-        const target = plan.field === "credential" ? "action:credential-save" : `item:provider:email:${plan.field}`;
-        const index = this.view.rows.findIndex((row) => row.key === target);
-        if (index >= 0) { this.view.focus = index; this.openFocusedRow(); }
-      } else {
-        this.push(this.buildEmailPage());
-        this.report({ ok: false, message: "请先完成邮箱地址与授权码配置。", feedback: { kind: "blocked", next: "email" } });
-      }
+      } else this.push(page);
       return;
     }
     if (!plan.addUnified) {
@@ -669,14 +760,27 @@ export class NotifySettingsComponent {
       if (this.pending().length) lines.push(...wrapTextWithAnsi(this.theme.fg("dim", "当前对话有未保存修改"), width));
     }
     if (this.view.id === "email-config") {
-      const credential: CredentialStatus = this.host.credentialState();
-      const currentTest = this.emailTestKey === this.emailStateKey(credential) ? this.emailTestLabel : undefined;
-      const setup = emailSetup(config, credential, currentTest);
-      lines.push(...wrapTextWithAnsi(emailReadiness(config, credential).label, width));
-      lines.push(...wrapTextWithAnsi(`当前授权码：${credential.message}`, width));
-      for (const text of [setup.conditions, ...(setup.next ? [`下一步：${setup.next}`] : [])]) lines.push(...wrapTextWithAnsi(this.theme.fg("muted", text), width));
-      const testTone = currentTest && this.feedback?.feedback?.kind === "delivery" && !this.feedback.ok ? "error" : "muted";
-      lines.push(...wrapTextWithAnsi(this.theme.fg(testTone, `测试：${setup.test}`), width));
+      const credential = this.host.credentialState();
+      const setup = emailSetup(config, credential);
+      lines.push(...wrapTextWithAnsi(this.theme.bold(setup.label), width));
+      if (setup.hint) lines.push(...wrapTextWithAnsi(this.theme.fg("muted", setup.hint), width));
+      if (credential.state === "configured") {
+        if (credential.source === "environment") lines.push(...wrapTextWithAnsi("授权码须在启动环境中更新，之后重启 Pi。", width));
+        const currentTest = this.emailTestKey === this.emailStateKey(credential) ? this.emailTestLabel : undefined;
+        const testTone = currentTest && this.feedback?.feedback?.kind === "delivery" && !this.feedback.ok ? "error" : "muted";
+        lines.push(...wrapTextWithAnsi(this.theme.fg(testTone, `测试：${currentTest ?? "未测试"}`), width));
+      }
+    }
+    if (this.view.id === "email-advanced" || this.view.id === "email-local") {
+      const local = this.view.id === "email-local";
+      const credential = local ? this.host.localCredentialState() : this.host.credentialState();
+      if (credential.source === "environment") return wrapTextWithAnsi(
+        credential.state === "configured" ? "当前授权码由启动环境提供；本机副本不覆盖注入值。" : "启动环境授权码无效；本机副本不能替代注入值。", width);
+      const storage = this.host.credentialStorage?.();
+      const mode = storage && "mode" in storage ? storage.mode : undefined;
+      lines.push(...wrapTextWithAnsi(`凭据存储  ${mode ? credentialModeLabel[mode] : storage ? "不可用" : credentialModeLabel.system}`, width));
+      if (storage && "mode" in storage && storage.mode === "file" && storage.filePath) lines.push(...wrapTextWithAnsi(storage.filePath, width));
+      if (local) lines.push(...wrapTextWithAnsi(`本机副本：${credential.message}`, width));
     }
     return lines;
   }
@@ -702,7 +806,8 @@ export class NotifySettingsComponent {
   private footerHints(): string[] {
     const view = this.view;
     if (view.kind === "input") return ["Enter 应用   Esc 取消"];
-    if (view.kind === "secret") return ["Enter 保存   Esc 取消"];
+    if (view.kind === "secret") return ["Enter 确认   Esc 取消"];
+    if (view.kind === "secretFile") return ["↑↓ 选择   Enter 确认   Esc 返回"];
     if (view.kind === "secretConfirm" || view.kind === "secretStorage" || view.kind === "confirm") return ["↑↓ 选择   Enter 确认   Esc 取消"];
     if (view.kind === "search") return ["输入以筛选   ↑↓ 选择   Enter 打开   Esc 返回"];
     return [];
@@ -731,12 +836,13 @@ export class NotifySettingsComponent {
     if (view.kind === "menu") return view.title;
     if (view.kind === "search") return "搜索设置";
     if (view.kind === "preview") return view.title ?? "通知预览";
-    if (view.kind === "secret") return "QQ 邮箱授权码";
-    if (view.kind === "secretConfirm") return "移除邮箱授权码";
+    if (view.kind === "secret") return view.connection.title;
+    if (view.kind === "secretFile") return "保存邮箱凭据";
+    if (view.kind === "secretConfirm") return view.disconnect ? "断开连接" : ACTION_LABELS.credentialDelete;
     if (view.kind === "secretStorage") return "凭据存储方式";
     const item = this.itemById(view.itemId);
     if (!item) return "通知";
-    if (view.kind === "input") return `${item.providerOptionPath ? "填写" : "修改"}${item.label}`;
+    if (view.kind === "input") return view.connection?.title ?? `${item.providerOptionPath ? "填写" : "修改"}${item.label}`;
     if (view.kind === "help") return `设置详情：${item.label}`;
     if (view.kind === "confirm") return `${view.action.kind === "followDefault" ? "使用默认设置" : view.action.kind === "restoreBuiltin" ? "恢复内置默认" : "确认应用"}：${item.label}`;
     return item.label;
@@ -848,14 +954,18 @@ export class NotifySettingsComponent {
     if (this.view.kind === "detail") return this.detailLines(width);
     if (this.view.kind === "input") return this.inputLines(width);
     if (this.view.kind === "secret") return this.secretLines(width);
+    if (this.view.kind === "secretFile") return this.secretFileLines(width);
     if (this.view.kind === "secretConfirm") return this.secretConfirmLines(width);
     if (this.view.kind === "secretStorage") {
-      const mode = this.currentCredentialMode();
+      const storage = this.host.credentialStorage?.();
+      const mode = storage && "mode" in storage ? storage.mode : undefined;
+      const path = storage && "mode" in storage ? storage.filePath : undefined;
       const choices = ["取消", `使用${credentialModeLabel.system}${mode === "system" ? "（当前）" : ""}`,
-        `${mode === "file" ? "继续使用" : "确认使用"}${credentialModeLabel.file}${mode === "file" ? "（当前）" : ""}`];
+        `使用${credentialModeLabel.file}${mode === "file" ? "（当前）" : ""}`];
       return [
-        ...wrapTextWithAnsi("存储方式对当前系统用户的所有 Pi 生效，不复制或删除另一处的凭据。", width),
-        ...wrapTextWithAnsi("本机文件只限当前用户访问，但不加密。同用户程序、root 或能读取磁盘和备份的人仍可能取得授权码。", width),
+        ...wrapTextWithAnsi("切换对当前系统用户的所有 Pi 生效；不复制或删除另一处的凭据。", width),
+        ...wrapTextWithAnsi("本机文件不加密。同用户程序、root 或能读取磁盘和备份的人仍可能取得授权码。", width),
+        ...(path ? wrapTextWithAnsi(path, width) : []),
         ...menuList(choices, this.view.focus, width, choices.length, this.theme),
       ];
     }
@@ -981,8 +1091,35 @@ export class NotifySettingsComponent {
   private secretLines(width: number): string[] {
     const view = this.view;
     if (view.kind !== "secret") return [];
-    const destination = view.mode === "file" ? wrapTextWithAnsi(`存储方式：${credentialModeLabel.file}`, width) : [];
-    return [...destination, ...view.prompt.render(width, this.hasFocus)];
+    const sender = this.itemById("provider:email:from");
+    const address = view.sender ?? (sender && this.value(sender));
+    return [
+      ...this.connectionLinks(width),
+      ...(address ? wrapTextWithAnsi(`发件 QQ 邮箱  ${address}`, width) : []),
+      "授权码",
+      ...view.prompt.render(width, this.hasFocus),
+    ];
+  }
+
+  private connectionLinks(width: number): string[] {
+    return ["请在 QQ 邮箱中生成授权码（发送凭据，不是登录密码）。", `${QQ_MAIL_URL} ↗  Ctrl+O`,
+      "设置 → 账号与安全 → 安全设置 → 生成授权码", "查看官方获取指引 ↗  Ctrl+G", QQ_AUTH_HELP_URL]
+      .flatMap((line) => wrapTextWithAnsi(line, width));
+  }
+
+  private wrappedChoices(choices: string[], focus: number, width: number): string[] {
+    const parts = choices.map((choice) => wrapTextWithAnsi(choice, Math.max(1, width - 4)));
+    const heads = menuList(parts.map(([first]) => first), focus, width, choices.length, this.theme);
+    return heads.flatMap((head, index) => [head, ...parts[index].slice(1).map((part) => `  ${part}`)]);
+  }
+
+  private secretFileLines(width: number): string[] {
+    const view = this.view;
+    if (view.kind !== "secretFile") return [];
+    return [
+      ...wrapTextWithAnsi("当前环境没有可用的系统凭据库，授权码将以未加密文件保存。", width),
+      ...this.wrappedChoices([`保存到 ${view.path}`, "取消"], view.focus, width),
+    ];
   }
 
   private currentCredentialMode(): CredentialMode | undefined {
@@ -993,9 +1130,9 @@ export class NotifySettingsComponent {
   private secretConfirmLines(width: number): string[] {
     const view = this.view;
     if (view.kind !== "secretConfirm") return [];
-    return [...wrapTextWithAnsi("删除当前系统用户保存的本插件授权码，影响所有对话。", width),
-      ...wrapTextWithAnsi("只删除本机副本，不改变当前环境注入，不修改开关或路由，也不撤销 QQ 授权。", width),
-      ...menuList(["取消", "确认移除"], view.focus, width, 2, this.theme)];
+    return [...wrapTextWithAnsi("删除当前存储中的授权码，影响当前系统用户的所有 Pi 对话。", width),
+      ...wrapTextWithAnsi(`不撤销 QQ 端授权，不修改开关或路由。${view.disconnect ? "" : "启动环境注入不变。"}`, width),
+      ...menuList(["取消", view.disconnect ? "确认断开" : "确认删除"], view.focus, width, 2, this.theme)];
   }
 
   private inputLines(width: number): string[] {
@@ -1003,6 +1140,8 @@ export class NotifySettingsComponent {
     if (view.kind !== "input") return [];
     const item = this.itemById(view.itemId);
     if (!item) return [];
+    if (view.connection) return [...this.connectionLinks(width), ...wrapTextWithAnsi(`${item.label}（确认后粘贴授权码）`, width),
+      ...this.editor().render(width), ...(view.error ? wrapTextWithAnsi(this.theme.fg("error", view.error), width) : [])];
     const lines: string[] = [];
     // Field name and the unit/range are rendered as their own wrapped rows, never as a single
     // truncatable title, so the constraint stays reachable at any width.
@@ -1029,8 +1168,8 @@ export class NotifySettingsComponent {
   /** Marker of a row that opens another page, appended after the label. */
   private openMark(row: MenuRow): string {
     if (row.kind === "category" || row.kind === "rule" || row.kind === "subgroup" || row.kind === "emailConfig") return OPEN_MARK;
-    if (row.kind === "feedback" || (row.kind === "action" && ["status", "saveAll", "saveEmail", "credentialSave", "credentialStorage", "help"].includes(row.action))) return OPEN_MARK;
-    if (row.kind === "channel" && this.value(row.item) !== true && row.item.providerId === "email" && emailMissing(this.host.config(), this.hasCredential())) return OPEN_MARK;
+    if (row.kind === "feedback" || (row.kind === "action" && ["status", "saveAll", "saveEmail", "emailConnect", "emailUpdate", "emailAdvanced", "credentialManage", "credentialSave", "credentialStorage", "credentialInfo", "help"].includes(row.action))) return OPEN_MARK;
+    if (row.kind === "channel" && this.value(row.item) !== true && row.item.providerId === "email" && emailNeedsSetup(this.host.config(), this.hasCredential())) return OPEN_MARK;
     if (row.kind === "field" && row.item.kind !== "boolean") return OPEN_MARK;
     return "";
   }
@@ -1047,15 +1186,8 @@ export class NotifySettingsComponent {
     const mark = this.openMark(row);
     if (row.kind === "action") {
       const scope = row.action === "saveAll" ? "all" : row.action === "saveEmail" ? "email" : undefined;
-      const mode = row.action === "credentialStorage" ? this.currentCredentialMode() : undefined;
-      const label = row.action === "credentialStorage" ? `${ACTION_LABELS.credentialStorage}  ${mode ? credentialModeLabel[mode] : "不可用"}`
-        : row.action === "credentialSave" && this.currentCredentialMode() === "file" ? "保存授权码到本机文件"
-        : scope ? `${ACTION_LABELS[row.action]}  ${this.pending(scope).length} 项更改` : ACTION_LABELS[row.action];
+      const label = scope ? `${ACTION_LABELS[row.action]}  ${this.pending(scope).length} 项更改` : ACTION_LABELS[row.action];
       return truncateToWidth(`${focus}${label}${mark}`, width);
-    }
-    if (row.kind === "qqLink") {
-      const label = truncateToWidth(row.label, Math.max(0, width - 2));
-      return `${focus}${label}`;
     }
     if (row.kind === "text") {
       return truncateToWidth(`${focus}${row.text}`, width);
@@ -1145,7 +1277,12 @@ export class NotifySettingsComponent {
       return;
     }
     if (this.view.kind === "secret") {
+      if (!this.view.prompt.receivingPaste && this.handleConnectionLink(data)) return;
       this.handleSecretInput(data);
+      return;
+    }
+    if (this.view.kind === "secretFile") {
+      this.handleSecretFileInput(data);
       return;
     }
     if (this.view.kind === "secretConfirm") {
@@ -1157,6 +1294,7 @@ export class NotifySettingsComponent {
       return;
     }
     if (this.view.kind === "input") {
+      if (this.view.connection && this.handleConnectionLink(data)) return;
       this.handleInputView(data);
       return;
     }
@@ -1417,17 +1555,65 @@ export class NotifySettingsComponent {
     this.handlePagedInput(data);
   }
 
+  private handleConnectionLink(data: string): boolean {
+    const help = matchesKey(data, Key.ctrl("g"));
+    if (!help && !matchesKey(data, Key.ctrl("o"))) return false;
+    const context = this.context;
+    void Promise.resolve(this.host.openQqSettings(help ? "help" : undefined)).then((result) => {
+      if (!this.closed && context === this.context) this.report({ ...result, feedback: { kind: "recoverable" } });
+    });
+    return true;
+  }
+
   private handleSecretInput(data: string): void {
-    if (this.view.kind !== "secret") return;
-    const event = this.view.prompt.handleInput(data, this.keybindings);
+    const view = this.view;
+    if (view.kind !== "secret") return;
+    const event = view.prompt.handleInput(data, this.keybindings);
     if (event.cancelled) { this.pop(); return; }
-    if (event.submitted !== undefined) {
-      const result = this.host.saveCredential(event.submitted, this.view.mode);
+    if (event.submitted) {
+      const plan = view.connection.plan;
+      if (plan.kind === "direct") {
+        this.completeConnection(view.prompt.submit(plan.save), view.sender);
+        return;
+      }
+      // Do not keep a second reference in navigation history; the value stays inside SecretPrompt.
+      this.clearFeedback();
+      this.view = { kind: "secretFile", prompt: view.prompt, save: plan.save, path: plan.path, sender: view.sender, focus: 1 };
+    }
+    this.invalidate(); this.requestRender();
+  }
+
+  private handleSecretFileInput(data: string): void {
+    const view = this.view;
+    if (view.kind !== "secretFile") return;
+    if (this.keybindings.matches(data, "tui.select.cancel")) {
+      view.prompt.clear();
       this.pop();
-      this.report(result);
+      return;
+    }
+    if (this.keybindings.matches(data, "tui.select.up")) view.focus = 0;
+    else if (this.keybindings.matches(data, "tui.select.down")) view.focus = 1;
+    else if (this.keybindings.matches(data, "tui.select.confirm")) {
+      if (view.focus === 0) this.completeConnection(view.prompt.submit(view.save), view.sender);
+      else {
+        view.prompt.clear();
+        this.pop();
+      }
       return;
     }
     this.invalidate(); this.requestRender();
+  }
+
+  private completeConnection(result: ActionResult, sender?: string): void {
+    this.pop();
+    const item = this.itemById("provider:email:from");
+    if (result.ok && sender && item) {
+      const address = this.host.setValue(item, sender);
+      if (address.ok) this.summary.changed++;
+      else result = { ...address, message: `授权码已保存，但发件邮箱未应用。${address.message}` };
+    }
+    if (result.ok && this.view.kind === "menu" && this.view.id === "email-config") this.view = this.buildEmailPage();
+    this.report(result);
   }
 
   private handleSecretConfirmInput(data: string): void {
@@ -1438,11 +1624,13 @@ export class NotifySettingsComponent {
     else if (this.keybindings.matches(data, "tui.select.down")) view.focus = 1;
     else if (this.keybindings.matches(data, "tui.select.confirm")) {
       const confirmed = view.focus === 1;
-      this.pop();
       if (confirmed) {
-        const result = this.host.deleteCredential(view.mode);
+        const result = view.disconnect && this.host.credentialState().source === "environment"
+          ? { ok: false, message: "授权码由启动环境提供，请在启动环境中管理后重启 Pi。" }
+          : this.host.deleteCredential(view.mode);
+        this.pop();
         this.report(result);
-      }
+      } else this.pop();
       return;
     }
     this.invalidate(); this.requestRender();
@@ -1485,8 +1673,20 @@ export class NotifySettingsComponent {
         this.requestRender();
         return;
       }
+      if (view.connection) {
+        this.clearFeedback();
+        this.view = { kind: "secret", prompt: new SecretPrompt(), connection: view.connection, sender: String(parsed.value) };
+        this.invalidate();
+        this.requestRender();
+        return;
+      }
+      const parent = this.history.at(-1);
+      const next = parent?.kind === "menu" && parent.id === "email-config"
+        ? emailSetup(this.host.config(), this.host.credentialState()).next : undefined;
       this.pop();
-      this.commit(item, parsed.value, false);
+      const result = this.commit(item, parsed.value, false);
+      if (result.ok && next && item.providerOptionPath === next) this.view = this.buildEmailPage();
+      this.invalidate();
       this.requestRender();
       return;
     }
@@ -1498,13 +1698,14 @@ export class NotifySettingsComponent {
   }
 
   /** Enter: submits the value; collection kinds are turned into an array by the callers. */
-  private commit(item: SettingItem, value: ItemValue, viaSave: boolean): void {
+  private commit(item: SettingItem, value: ItemValue, viaSave: boolean): ActionResult {
     const result = viaSave ? this.host.saveDefault(item) : this.host.setValue(item, value);
     if (result.ok) {
       if (viaSave) this.summary.savedDefaults += 1;
       else this.summary.changed += 1;
     }
     this.report(result);
+    return result;
   }
 
   /**
@@ -1532,7 +1733,7 @@ export class NotifySettingsComponent {
     items: string[];
     message?: { text: string; tone: Tone };
   } {
-    const focus = this.view.kind === "menu" || this.view.kind === "detail" || this.view.kind === "search" || this.view.kind === "confirm"
+    const focus = "focus" in this.view
       ? this.view.focus
       : this.view.kind === "help" || this.view.kind === "preview"
         ? this.view.offset

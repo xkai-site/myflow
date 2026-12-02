@@ -1371,10 +1371,8 @@ await step("J13g 真实 Pi 宿主复用凭据核心，缺码/写入失败/重新
   try {
     const before = fs.readFileSync(host.userConfigPath, "utf8");
     await drive([...email, K.enter]);
-    assert.match(driver.lastLines.join(""), /未配置授权码|设置 QQ 邮箱授权码/);
-    // Linux has the storage selector before the masked input; none of these steps changes the backend.
-    const toCredential = Array(process.platform === "linux" ? 4 : 3).fill(K.down);
-    const failed = await drive([...email, K.enter, ...toCredential, K.enter, "fake-host-private-code", K.enter]);
+    assert.match(driver.lastLines.join(""), /QQ 邮箱未连接.*连接 QQ 邮箱/);
+    const failed = await drive([...email, K.enter, K.enter, "fake-host-private-code", K.enter]);
     assert.match(driver.lastLines.join(""), /保存.*失败/);
     assert.doesNotMatch(JSON.stringify(driver.renders) + JSON.stringify(failed.plugin), /fake-host-private-code/);
     assert.equal(fs.readFileSync(host.userConfigPath, "utf8"), before);

@@ -3,14 +3,14 @@ import { defaultConfig, mergeConfig } from "./config.ts";
 import { buildSettingItems, RULE_INFOS, type SettingItem } from "./settings.ts";
 import { emailRequirement, rulesUsingChannel } from "./channels.ts";
 import { resolveChannels } from "./rules.ts";
-import type { CredentialStatus } from "./mail/credentials.ts";
+import { QQ_AUTH_ENV, type CredentialStatus } from "./mail/credentials.ts";
 import type { NotificationConfig } from "./types.ts";
 
 export type SaveScope = "all" | "email";
 
 /** Resolve the current operation context once, without changing gates or routing. */
 export function settingsTestTarget(config: NotificationConfig, item?: SettingItem, pageId?: string): { channels: string[]; emailOnly: boolean } {
-  const channelId = pageId === "email-config" ? "email" : pageId === "home" ? item?.providerId : undefined;
+  const channelId = pageId?.startsWith("email-") ? "email" : pageId === "home" ? item?.providerId : undefined;
   const ruleKey = item?.rule?.key ?? RULE_INFOS.find((rule) => pageId === `rule:${rule.key}`)?.key;
   return {
     channels: channelId ? [channelId] : ruleKey ? resolveChannels(config, config.rules[ruleKey]) : [...config.channels],
@@ -35,11 +35,9 @@ export function pendingSettings(config: NotificationConfig, raw: unknown, overri
   });
 }
 
-export function emailMissing(config: NotificationConfig, hasCredential: boolean): string | undefined {
-  const email = config.providers.find((provider) => provider.id === "email");
-  if (email && email.type !== "email") return undefined;
-  const missing = emailRequirement(email, hasCredential);
-  return missing === "from" ? "填写发件 QQ 邮箱" : missing === "to" ? "填写收件邮箱" : missing === "credential" ? "设置 QQ 邮箱授权码" : undefined;
+export function emailNeedsSetup(config: NotificationConfig, hasCredential: boolean): boolean {
+  const email = config.providers.find((provider) => provider.id === "email" && provider.type === "email");
+  return !!email && emailRequirement(email, hasCredential) !== undefined;
 }
 
 /** Includes disabled rules: re-enabling a channel must not silently change their future routing. */
@@ -48,12 +46,21 @@ export function channelRules(config: NotificationConfig, id: string): string[] {
   return RULE_INFOS.filter((rule) => used.includes(rule.key)).map((rule) => rule.label);
 }
 
-export function emailSetup(config: NotificationConfig, credential: CredentialStatus, testLabel?: string) {
-  const hasCredential = credential.state === "configured";
-  const missing = emailMissing(config, hasCredential);
+export function emailSetup(config: NotificationConfig, credential: CredentialStatus): {
+  label: string;
+  next?: "connect" | "from" | "to" | "enable";
+  hint?: string;
+} {
+  if (credential.state !== "configured") {
+    if (credential.source === "environment") return { label: "启动环境授权码无效", hint: `请修正 ${QQ_AUTH_ENV} 后重启 Pi。` };
+    return credential.state === "missing" || credential.issue?.code === "service_unavailable"
+      ? { label: "QQ 邮箱未连接", next: "connect" }
+      : { label: "本机授权码不可用", next: "connect", hint: "查看高级设置中的凭据说明与诊断。" };
+  }
   const email = config.providers.find((provider) => provider.id === "email" && provider.type === "email");
-  const next = emailRequirement(email, hasCredential) === "credential" && credential.state !== "missing"
-    ? credential.source === "environment" ? "修正启动环境中的授权码并重启 Pi" : "处理本机凭据问题，或从启动环境注入"
-    : missing;
-  return { conditions: missing ? "配置未完成" : "本地配置已就绪", next, test: testLabel ?? "未测试" };
+  const missing = emailRequirement(email, true);
+  const label = credential.source === "environment" ? "已配置 · 由启动环境提供" : missing ? "QQ 邮箱已连接" : "已配置";
+  if (missing === "from") return { label, next: "from", hint: "下一步：填写发件 QQ 邮箱" };
+  if (missing === "to") return { label, next: "to", hint: "下一步：填写收件邮箱" };
+  return { label, next: email?.enabled ? undefined : "enable" };
 }

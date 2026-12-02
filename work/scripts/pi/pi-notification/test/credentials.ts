@@ -1,7 +1,7 @@
 /** Offline credential contracts. No SDK, native binding, SMTP, DNS or user configuration. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { createQqCredentials, QQ_AUTH_ENV, type CredentialResult, type CredentialStore } from "../src/mail/credentials.ts";
+import { createQqCredentials, CredentialStoreError, QQ_AUTH_ENV, type CredentialResult, type CredentialStore } from "../src/mail/credentials.ts";
 import { systemCredentialStore, QQ_VAULT_SERVICE, QQ_VAULT_ACCOUNT } from "../src/infrastructure/keyring.ts";
 import { emailReadiness } from "../src/channels.ts";
 import { defaultConfig } from "../src/config.ts";
@@ -94,6 +94,42 @@ step("No system service/native module: explicit unavailable result, safe injecti
   }
   unavailable = false;
   assert.equal(core.save("fake-recovered").ok, true, "service availability can recover without restart");
+});
+step("Connection plans never recommend a file for ambiguous preflight or write failures", () => {
+  let readError: unknown, writeError: unknown, fileOffers = 0, systemWrites = 0;
+  const system: CredentialStore = {
+    check() {},
+    get() { if (readError) throw readError; return undefined; },
+    set() { systemWrites++; throw writeError; },
+    delete() { assert.fail("unexpected delete"); },
+  };
+  let injected: string | undefined;
+  const core = createQqCredentials(system, () => injected, {
+    current: () => ({ mode: "system", store: system }),
+    select: () => assert.fail("unexpected selection"),
+    prepareFileSave() { fileOffers++; assert.fail("file confirmation should not be recommended"); },
+  });
+  for (const code of ["native_load_failed", "locked", "access_denied", "unknown"] as const) {
+    readError = new CredentialStoreError(code);
+    const plan = core.prepareSave();
+    assert.equal(plan.kind, "blocked");
+    assert.equal(plan.issue.code, code);
+  }
+  readError = undefined;
+  const plan = core.prepareSave();
+  assert.equal(plan.kind, "direct");
+  writeError = new CredentialStoreError("service_unavailable");
+  assert.equal(failureIssue(plan.save("fixture-no-fallback")).stage, "write");
+  assert.equal(systemWrites, 1);
+  for (const [value, issue] of [["valid-injection", "environment_override"], ["invalid injection", "invalid_environment"]]) {
+    injected = value;
+    const blocked = core.prepareSave();
+    assert.equal(blocked.kind, "blocked");
+    assert.equal(blocked.issue.code, issue);
+    assert.equal(failureIssue(plan.save("fixture-no-fallback")).code, issue);
+  }
+  assert.equal(systemWrites, 1);
+  assert.equal(fileOffers, 0);
 });
 step("Explicit environment wins; deleting/updating vault never mutates injection and never reads the vault for delivery", () => {
   const fake = memory();

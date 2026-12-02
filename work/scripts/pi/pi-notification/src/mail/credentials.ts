@@ -1,6 +1,7 @@
 /** Harness- and OS-independent QQ SMTP credential operations. No persistence defaults or UI API. */
 export const QQ_AUTH_ENV = "PI_NOTIFY_QQ_SMTP_AUTH_CODE";
 export const QQ_MAIL_URL = "https://mail.qq.com/";
+export const QQ_AUTH_HELP_URL = "https://help.mail.qq.com/detail/106/985";
 export const SECURE_INJECTION_HELP = `无本机凭据库也可在启动 Pi 前通过 ${QQ_AUTH_ENV} 注入授权码。`;
 
 /** check only prepares the store. It does not prove the entry is unlocked or writable. */
@@ -15,6 +16,9 @@ export type CredentialMode = "system" | "file";
 export interface CredentialSelection {
   current(): { mode: CredentialMode; store: CredentialStore };
   select(mode: CredentialMode): void;
+  filePath?(): string;
+  /** Captures the system selection; the returned operation rechecks it before writing. */
+  prepareFileSave?(): { path: string; write(value: string): void };
 }
 
 export const credentialModeLabel: Record<CredentialMode, string> = {
@@ -23,7 +27,7 @@ export const credentialModeLabel: Record<CredentialMode, string> = {
 };
 
 type StoreFailure = "native_load_failed" | "service_unavailable" | "locked" | "access_denied" | "unknown"
-  | "unsafe_path" | "invalid_file" | "file_access_denied" | "file_io_failed" | "store_changed";
+  | "unsafe_path" | "invalid_file" | "file_access_denied" | "file_io_failed" | "store_changed" | "store_busy" | "verification_failed";
 type StoreOperation = "prepare" | "read" | "write" | "delete" | "verify" | "select";
 
 const storeErrorTag = Symbol.for("pi-notification.credential-store-error");
@@ -36,9 +40,9 @@ export class CredentialStoreError extends Error {
     return error instanceof Error && storeErrorTag in error;
   }
   readonly code: StoreFailure;
-  readonly stage?: "load" | "connect";
+  readonly stage?: "load" | "connect" | StoreOperation;
 
-  constructor(code: StoreFailure, stage?: "load" | "connect") {
+  constructor(code: StoreFailure, stage?: CredentialStoreError["stage"]) {
     super(code);
     this.code = code;
     this.stage = stage;
@@ -46,7 +50,7 @@ export class CredentialStoreError extends Error {
 }
 
 export interface CredentialIssue {
-  code: StoreFailure | "missing" | "invalid_environment" | "invalid_input" | "verification_failed";
+  code: StoreFailure | "missing" | "invalid_environment" | "invalid_input" | "environment_override";
   stage: StoreOperation | "load" | "connect" | "environment";
   message: string;
 }
@@ -58,11 +62,17 @@ export interface CredentialStatus {
   issue?: CredentialIssue;
 }
 export type CredentialResult = { ok: true; message: string } | { ok: false; message: string; issue: CredentialIssue };
+export type CredentialSavePlan = { kind: "blocked"; issue: CredentialIssue }
+  | { kind: "direct"; save(value: string): CredentialResult }
+  | { kind: "confirm-file"; path: string; save(value: string): CredentialResult };
+
 export interface QqCredentials {
   status(): CredentialStatus;
+  localStatus(): CredentialStatus;
+  prepareSave(): CredentialSavePlan;
   /** Only the mail transport should request the value. Never serialize the result. */
   read(): { value: string; status: CredentialStatus } | { value?: undefined; status: CredentialStatus; issue: CredentialIssue };
-  storage?(): { mode: CredentialMode } | { issue: CredentialIssue };
+  storage?(): { mode: CredentialMode; filePath?: string } | { issue: CredentialIssue };
   selectStorage?(mode: CredentialMode): CredentialResult;
   managementIssue(): CredentialIssue | undefined;
   save(value: string, expectedMode?: CredentialMode): CredentialResult;
@@ -86,12 +96,15 @@ const failureLabel: Record<StoreFailure, string> = {
   file_access_denied: "无法访问本机凭据文件，请检查当前系统用户的权限",
   file_io_failed: "本机凭据文件读写失败，请检查文件系统和可用空间",
   store_changed: "其他 Pi 实例已更改凭据存储方式，请重新打开此操作",
+  store_busy: "本机凭据存储正在修改；若持续出现，请检查凭据目录中的 .store-lock",
+  verification_failed: "回读不一致，请检查当前凭据状态",
 };
-function storeIssue(error: unknown, operation: StoreOperation): CredentialIssue {
+function storeIssue(error: unknown, operation: StoreOperation, includeInjectionHelp = true): CredentialIssue {
   const failure = CredentialStoreError.is(error) ? error : undefined;
   const code = failure?.code ?? "unknown";
   const stage = failure?.stage ?? operation;
-  return { code, stage, message: `${operationLabel[operation]}：${failureLabel[code]}。${SECURE_INJECTION_HELP}` };
+  const label = stage === "load" || stage === "connect" ? operationLabel[operation] : operationLabel[stage];
+  return { code, stage, message: `${label}：${failureLabel[code]}。${includeInjectionHelp ? SECURE_INJECTION_HELP : ""}` };
 }
 
 export function createQqCredentials(
@@ -103,7 +116,7 @@ export function createQqCredentials(
   const current = () => selection?.current() ?? { mode: "system" as const, store: system };
   const failure = (issue: CredentialIssue): CredentialResult => ({ ok: false, message: issue.message, issue });
   const injectionNote = () => environment()?.trim() ? "当前启动环境中的授权码不变，需在注入来源管理并重启 Pi。" : "";
-  const read: QqCredentials["read"] = () => {
+  const readEnvironment = (): ReturnType<QqCredentials["read"]> | undefined => {
     const injected = environment();
     // Neither a valid nor a malformed explicit override should touch the system vault.
     if (injected?.trim()) {
@@ -113,6 +126,8 @@ export function createQqCredentials(
         message: `环境注入授权码无效，需为 1–128 位且不含空格或控制字符。请修正 ${QQ_AUTH_ENV} 后重启 Pi。` };
       return { issue, status: { source: "environment", state: "read-failed", revision, message: issue.message, issue } };
     }
+  };
+  const readLocal: QqCredentials["read"] = () => {
     let source: "vault" | "file" = "vault";
     try {
       const { mode, store } = current();
@@ -127,6 +142,14 @@ export function createQqCredentials(
       const readFailed = issue.code === "unknown" || issue.code === "invalid_file" || issue.code === "file_io_failed";
       return { issue, status: { source, state: readFailed ? "read-failed" : "unavailable", revision, message: issue.message, issue } };
     }
+  };
+
+  const read: QqCredentials["read"] = () => readEnvironment() ?? readLocal();
+  const invalidInput: CredentialIssue = { code: "invalid_input", stage: "write", message: "请输入 1–128 位不含空格或控制字符的 QQ 邮箱授权码。" };
+  const injectionBlock = (): CredentialIssue | undefined => {
+    const injected = readEnvironment();
+    return injected && (injected.status.issue ?? { code: "environment_override", stage: "environment",
+      message: "授权码由启动环境提供，请在启动环境中更新后重启 Pi。" });
   };
 
   function change(operation: "write" | "delete", value: string | undefined, expectedMode?: CredentialMode): CredentialResult {
@@ -150,12 +173,61 @@ export function createQqCredentials(
     return { ok: true, message: message + injectionNote() };
   }
 
+  function saveConfirmedFile(store: CredentialStore, write: (value: string) => void, value: string): CredentialResult {
+    const injected = injectionBlock();
+    if (injected) return failure(injected);
+    if (!validCode(value)) return failure(invalidInput);
+    // Recovering service or a different preflight error invalidates the recommendation.
+    try {
+      store.get();
+      return failure({ code: "store_changed", stage: "prepare", message: "系统凭据库已可用，请重新连接 QQ 邮箱。" });
+    } catch (error) {
+      const issue = storeIssue(error, "prepare");
+      if (issue.code !== "service_unavailable") return failure(issue);
+    }
+    revision++;
+    try {
+      write(value);
+      return { ok: true, message: "授权码已保存到本机文件，供当前系统用户的所有对话使用。" };
+    } catch (error) {
+      const issue = storeIssue(error, "write", false);
+      let state: string;
+      try { state = `当前选择：${credentialModeLabel[current().mode]}。`; }
+      catch { state = "无法确认当前选用的存储。"; }
+      return failure({ ...issue, message: `${issue.message} ${state}未能确认保存结果，请在高级设置检查本机凭据。` });
+    }
+  }
+
+  function prepareSave(): CredentialSavePlan {
+    const injected = injectionBlock();
+    if (injected) return { kind: "blocked", issue: injected };
+    let target: ReturnType<typeof current>;
+    try { target = current(); }
+    catch (error) { return { kind: "blocked", issue: storeIssue(error, "prepare") }; }
+    try { target.store.get(); }
+    catch (error) {
+      const issue = storeIssue(error, "prepare");
+      if (issue.code !== "service_unavailable" || target.mode !== "system" || !selection?.prepareFileSave) return { kind: "blocked", issue };
+      try {
+        const file = selection.prepareFileSave();
+        return { kind: "confirm-file", path: file.path, save: (value) => saveConfirmedFile(target.store, file.write, value) };
+      } catch (error) { return { kind: "blocked", issue: storeIssue(error, "prepare") }; }
+    }
+    return { kind: "direct", save(value) {
+      const injected = injectionBlock();
+      if (injected) return failure(injected);
+      return validCode(value) ? change("write", value, target.mode) : failure(invalidInput);
+    } };
+  }
+
   return {
     read,
     status: () => read().status,
+    localStatus: () => readLocal().status,
+    prepareSave,
     ...(selection ? {
       storage() {
-        try { return { mode: current().mode }; }
+        try { return { mode: current().mode, ...(selection.filePath ? { filePath: selection.filePath() } : {}) }; }
         catch (error) { return { issue: storeIssue(error, "prepare") }; }
       },
       selectStorage(mode: CredentialMode): CredentialResult {
@@ -172,7 +244,7 @@ export function createQqCredentials(
       catch (error) { return storeIssue(error, "prepare"); }
     },
     save(value, expectedMode) {
-      if (!validCode(value)) return failure({ code: "invalid_input", stage: "write", message: "请输入 1–128 位不含空格或控制字符的 QQ 邮箱授权码。" });
+      if (!validCode(value)) return failure(invalidInput);
       return change("write", value, expectedMode);
     },
     delete: (expectedMode) => change("delete", undefined, expectedMode),

@@ -1,6 +1,6 @@
 /** Linux-only user store. The account HOME comes from the OS, not from a Pi profile or its environment. */
 import { randomUUID } from "node:crypto";
-import { constants, closeSync, fsyncSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { constants, closeSync, fsyncSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { CredentialStoreError, validCode, type CredentialSelection, type CredentialStore } from "../mail/credentials.ts";
@@ -9,13 +9,13 @@ function hasCode(error: unknown, code: string): boolean {
   return !!error && typeof error === "object" && "code" in error && error.code === code;
 }
 
-function fileOperation<T>(operation: () => T): T {
+function fileOperation<T>(operation: () => T, stage?: CredentialStoreError["stage"]): T {
   try { return operation(); }
   catch (error) {
-    if (CredentialStoreError.is(error)) throw error;
-    if (hasCode(error, "ELOOP") || hasCode(error, "ENOTDIR")) throw new CredentialStoreError("unsafe_path");
-    if (hasCode(error, "EACCES") || hasCode(error, "EPERM")) throw new CredentialStoreError("file_access_denied");
-    throw new CredentialStoreError("file_io_failed");
+    if (CredentialStoreError.is(error)) throw error.stage || !stage ? error : new CredentialStoreError(error.code, stage);
+    if (hasCode(error, "ELOOP") || hasCode(error, "ENOTDIR")) throw new CredentialStoreError("unsafe_path", stage);
+    if (hasCode(error, "EACCES") || hasCode(error, "EPERM")) throw new CredentialStoreError("file_access_denied", stage);
+    throw new CredentialStoreError("file_io_failed", stage);
   }
 }
 
@@ -76,12 +76,16 @@ function replaceFile(path: string, value: string): void {
 
 /** The selector is separate so absence of the credential never re-enables a different backend. */
 export function linuxCredentialSelection(system: CredentialStore, account: () => { uid: number; homedir: string } = userInfo): CredentialSelection {
-  function locate(create: boolean) {
+  function accountLocation() {
     const { uid, homedir } = account();
     if (!isAbsolute(homedir)) throw new CredentialStoreError("unsafe_path");
     const home = resolve(homedir);
+    return { uid, home, dir: join(home, ".local", "share", "pi-notification", "credentials") };
+  }
+
+  function locate(create: boolean) {
+    const { uid, home, dir } = accountLocation();
     const root = parse(home).root;
-    const dir = join(home, ".local", "share", "pi-notification", "credentials");
     let current = root;
     for (const part of dir.slice(root.length).split("/")) {
       current = join(current, part);
@@ -114,6 +118,21 @@ export function linuxCredentialSelection(system: CredentialStore, account: () =>
     return value;
   }
 
+  /** Serialize writes and selection changes, not reads. A left-behind lock fails closed. */
+  function withStoreLock<T>(dir: string, operation: () => T): T {
+    const path = join(dir, ".store-lock");
+    try { mkdirSync(path, { mode: 0o700 }); }
+    catch (error) { if (hasCode(error, "EEXIST")) throw new CredentialStoreError("store_busy"); throw error; }
+    try { return operation(); }
+    finally { fileOperation(() => rmdirSync(path), "verify"); }
+  }
+
+  function writeCode(dir: string, uid: number, value: string): void {
+    if (!validCode(value)) throw new CredentialStoreError("invalid_file");
+    fileValue(dir, uid); // Do not replace a file we refuse to trust.
+    replaceFile(join(dir, "qq-smtp"), value);
+  }
+
   const file: CredentialStore = {
     check() { this.get(); },
     get: () => fileOperation(() => {
@@ -121,32 +140,46 @@ export function linuxCredentialSelection(system: CredentialStore, account: () =>
       return location && fileValue(location.dir, location.uid);
     }),
     set: (value) => fileOperation(() => {
-      if (!validCode(value)) throw new CredentialStoreError("invalid_file");
       const { uid, dir } = locate(true)!;
-      fileValue(dir, uid); // Do not replace a file we refuse to trust.
-      replaceFile(join(dir, "qq-smtp"), value);
+      withStoreLock(dir, () => {
+        if (modeAt(dir, uid) !== "file") throw new CredentialStoreError("store_changed");
+        writeCode(dir, uid, value);
+      });
     }),
     delete: () => fileOperation(() => {
       const location = locate(false);
-      if (!location || fileValue(location.dir, location.uid) === undefined) return;
-      try { unlinkSync(join(location.dir, "qq-smtp")); }
-      catch (error) { if (!hasCode(error, "ENOENT")) throw error; }
-      syncDirectory(location.dir);
+      if (!location) throw new CredentialStoreError("store_changed");
+      const { dir, uid } = location;
+      withStoreLock(dir, () => {
+        if (modeAt(dir, uid) !== "file") throw new CredentialStoreError("store_changed");
+        if (fileValue(dir, uid) === undefined) return;
+        unlinkSync(join(dir, "qq-smtp"));
+        syncDirectory(dir);
+      });
     }),
   };
 
   function modeAt(dir: string, uid: number) {
-    const value = readBounded(join(dir, "store"), uid, 6);
+    const path = join(dir, "store");
+    let value = readBounded(path, uid, 6);
     if (value === undefined) {
-      // No selector is the legacy default only when there is no file backend data either.
-      if (inspect(join(dir, "qq-smtp"))) throw new CredentialStoreError("invalid_file");
-      return "system";
+      // If a first connection raced this read, its system marker precedes the credential.
+      if (!inspect(join(dir, "qq-smtp"))) return "system";
+      value = readBounded(path, uid, 6);
     }
     if (value === "system") return "system";
     if (value === "file") return "file";
     throw new CredentialStoreError("invalid_file");
   }
+  function selectorVersion(dir: string): string | undefined {
+    try {
+      const stat = lstatSync(join(dir, "store"), { bigint: true });
+      return `${stat.ino}:${stat.ctimeNs}`;
+    } catch (error) { if (!hasCode(error, "ENOENT")) throw error; }
+  }
+
   return {
+    filePath: () => join(accountLocation().dir, "qq-smtp"),
     current: () => fileOperation(() => {
       const location = locate(false);
       const mode = location ? modeAt(location.dir, location.uid) : "system";
@@ -154,7 +187,40 @@ export function linuxCredentialSelection(system: CredentialStore, account: () =>
     }),
     select: (mode) => fileOperation(() => {
       const { dir, uid } = locate(true)!;
-      if (modeAt(dir, uid) !== mode) replaceFile(join(dir, "store"), mode);
+      withStoreLock(dir, () => {
+        if (modeAt(dir, uid) !== mode || selectorVersion(dir) === undefined) replaceFile(join(dir, "store"), mode);
+      });
+    }),
+    prepareFileSave: () => fileOperation(() => {
+      const location = locate(false);
+      const { dir } = accountLocation();
+      const version = location && selectorVersion(dir);
+      if (location && modeAt(dir, location.uid) !== "system") throw new CredentialStoreError("store_changed");
+      return {
+        path: join(dir, "qq-smtp"),
+        write: (value) => fileOperation(() => {
+          const target = locate(true)!;
+          if (target.dir !== dir) throw new CredentialStoreError("store_changed");
+          withStoreLock(dir, () => {
+            const marker = join(dir, "store");
+            fileOperation(() => {
+              if (modeAt(dir, target.uid) !== "system" || selectorVersion(dir) !== version) throw new CredentialStoreError("store_changed");
+              // Keep readers on the system vault during the write, even without a legacy marker.
+              if (version === undefined) replaceFile(marker, "system");
+            }, "select");
+            fileOperation(() => writeCode(dir, target.uid, value), "write");
+            fileOperation(() => {
+              if (fileValue(dir, target.uid) !== value) throw new CredentialStoreError("verification_failed");
+            }, "verify");
+            // Publish only a verified copy. Never roll the selector back on an uncertain result.
+            fileOperation(() => replaceFile(marker, "file"), "select");
+            fileOperation(() => {
+              if (modeAt(dir, target.uid) !== "file") throw new CredentialStoreError("store_changed");
+              if (fileValue(dir, target.uid) !== value) throw new CredentialStoreError("verification_failed");
+            }, "verify");
+          });
+        }, "select"),
+      };
     }),
   };
 }

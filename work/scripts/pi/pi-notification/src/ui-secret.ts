@@ -9,15 +9,16 @@ export class SecretPrompt {
   #paste = "";
   #pasting = false;
   #error?: string;
+
+  get receivingPaste(): boolean { return this.#pasting || this.#pending.length > 0; }
+
   clear(): void { this.#value = ""; this.#pending = ""; this.#paste = ""; this.#pasting = false; this.#error = undefined; }
-  handleInput(data: string, keys: SettingsKeybindings): { cancelled?: boolean; submitted?: string } {
+  handleInput(data: string, keys: SettingsKeybindings): { cancelled?: boolean; submitted?: boolean } {
     if (keys.matches(data, "tui.select.cancel")) { this.clear(); return { cancelled: true }; }
-    const receiving = this.#pasting || this.#pending.length > 0;
+    const receiving = this.receivingPaste;
     if (!receiving && (keys.matches(data, "tui.select.confirm") || data === "\n")) {
       if (this.#error || !this.#value) { this.#error ??= "请输入 1–128 位 QQ 邮箱授权码"; return {}; }
-      const submitted = this.#value;
-      this.clear();
-      return { submitted };
+      return { submitted: true };
     }
     if (!receiving && (matchesKey(data, Key.backspace) || data === "\x7f" || data === "\b")) {
       this.#value = this.#value.slice(0, -1); this.#error = undefined; return {};
@@ -41,6 +42,10 @@ export class SecretPrompt {
     }
     return {};
   }
+  submit<T>(save: (value: string) => T): T {
+    try { return save(this.#value); }
+    finally { this.clear(); }
+  }
   private consume(text: string): void {
     if (this.#pasting) this.#paste = this.#paste.length + text.length > 144 ? "\0" : this.#paste + text;
     else this.add(text);
@@ -52,8 +57,7 @@ export class SecretPrompt {
   }
   render(width: number, focused: boolean): string[] {
     return [
-      ...wrapTextWithAnsi("QQ 邮箱生成的专用发送凭据，不是登录密码。", width),
-      ...wrapTextWithAnsi("只保存到本机凭据库。若当前由启动环境提供，继续使用环境中的授权码。", width),
+      ...(!this.#value ? wrapTextWithAnsi("粘贴授权码…", width) : []),
       `› ${"●".repeat(Math.min(this.#value.length, Math.max(0, width - 3)))}${focused ? CURSOR_MARKER : ""}${renderFakeCursor(" ")}`,
       ...(this.#error ? wrapTextWithAnsi(this.#error, width) : []),
     ];

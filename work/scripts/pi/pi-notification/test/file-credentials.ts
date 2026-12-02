@@ -1,7 +1,8 @@
 /** Linux filesystem and multiprocess contract; never uses the account's actual credential directory. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +40,7 @@ if (worker === "worker") {
   if (operation === "rotate") assert.ok(credentials.save(b, "file").ok);
   else if (operation === "delete") assert.ok(credentials.delete("file").ok);
   else if (operation === "read") assert.ok(credentials.read().value === a);
+  else if (operation === "select-file" || operation === "select-system") assert.ok(choose(operation === "select-file" ? "file" : "system").ok);
   else if (operation === "stress-read") {
     for (let i = 0; i < 180; i++) {
       const result = credentials.read();
@@ -46,10 +48,18 @@ if (worker === "worker") {
       if (result.value === undefined) assert.equal(result.status.issue?.code, "missing");
     }
   } else {
-    for (let i = 0; i < 55; i++) {
+    const delay = new Int32Array(new SharedArrayBuffer(4));
+    let completed = 0, verified = 0;
+    const deadline = Date.now() + 15_000;
+    while (completed < 55 && Date.now() < deadline) {
       const result = operation === "stress-delete" ? credentials.delete("file") : credentials.save(operation === "stress-a" ? a : b, "file");
+      if (!result.ok && result.issue.code === "store_busy") { Atomics.wait(delay, 0, 0, 2); continue; }
       if (!result.ok) assert.equal(result.issue.code, "verification_failed");
+      else verified++;
+      completed++;
     }
+    assert.equal(completed, 55);
+    assert.ok(verified > 0);
   }
   process.exit(0);
 }
@@ -62,27 +72,92 @@ function child(command: string): Promise<void> {
   });
 }
 
+function confirmedPlan() {
+  const plan = credentials.prepareSave();
+  assert.equal(plan.kind, "confirm-file");
+  assert.equal(plan.path, file);
+  return plan;
+}
+
+function failFileWrite(target: "credential" | "selector" | "after-selector", run: () => CredentialResult) {
+  const { renameSync, fsyncSync } = fs;
+  const ioError = () => Object.assign(new Error("private native detail"), { code: "EIO" });
+  fs.renameSync = (from, to) => {
+    const selectingFile = to === marker && readFileSync(from, "ascii") === "file";
+    if ((target === "credential" && to === file) || (target === "selector" && selectingFile)) throw ioError();
+    renameSync(from, to);
+  };
+  if (target === "after-selector") fs.fsyncSync = (fd) => {
+    if (fs.fstatSync(fd).isDirectory() && readFileSync(marker, "ascii") === "file") throw ioError();
+    fsyncSync(fd);
+  };
+  syncBuiltinESMExports();
+  try { return run(); }
+  finally { fs.renameSync = renameSync; fs.fsyncSync = fsyncSync; syncBuiltinESMExports(); }
+}
+
 try {
-  assert.deepEqual(storage(), { mode: "system" });
+  assert.deepEqual(storage(), { mode: "system", filePath: file });
   assert.ok(credentials.read().value === systemValue);
   systemAvailable = false;
   assert.equal(credentials.managementIssue()?.code, "service_unavailable");
   assert.equal(credentials.save(a).ok, false);
   assert.equal(existsSync(dir), false);
 
-  assert.ok(choose("file").ok);
+  const cancelled = confirmedPlan();
+  assert.equal(existsSync(dir), false, "planning and cancelling aren't persistent operations");
+  systemAvailable = true;
+  assert.equal(issueCode(cancelled.save(a)), "store_changed", "recovered service invalidates the recommendation");
+  assert.equal(existsSync(dir), false);
+  systemAvailable = false;
+  assert.ok(confirmedPlan().save(a).ok, "first confirmation publishes a file result starting with no marker or directory");
+  assert.equal(readFileSync(marker, "ascii"), "file");
+  await child("read");
+  rmSync(dir, { recursive: true });
+  const stale = confirmedPlan();
+  await child("select-file");
+  assert.equal(issueCode(stale.save(a)), "store_changed");
+  assert.deepEqual(storage(), { mode: "file", filePath: file });
+  await child("select-system");
+  assert.equal(issueCode(stale.save(a)), "store_changed", "system → file → system still invalidates the confirmation");
+  assert.equal(existsSync(file), false);
+
+  const failedWrite = failFileWrite("credential", () => confirmedPlan().save(a));
+  assert.ok(!failedWrite.ok && failedWrite.issue.stage === "write");
+  assert.match(failedWrite.message, /当前选择：系统凭据库.*未能确认/);
+  assert.equal(existsSync(file), false);
+  assert.deepEqual(readdirSync(dir), ["store"]);
+
+  const failedSelect = failFileWrite("selector", () => confirmedPlan().save(a));
+  assert.ok(!failedSelect.ok && failedSelect.issue.stage === "select");
+  assert.match(failedSelect.message, /当前选择：系统凭据库.*未能确认/);
+  assert.ok(readFileSync(file, "ascii") === a, "a verified inactive copy may remain");
+  assert.equal(credentials.read().value, undefined, "never fall back to the inactive copy");
+  assert.doesNotMatch(JSON.stringify(failedSelect), /private native detail|fixture-a-only/);
+
+  const uncertainSelect = failFileWrite("after-selector", () => confirmedPlan().save(a));
+  assert.ok(!uncertainSelect.ok && uncertainSelect.issue.stage === "select");
+  assert.match(uncertainSelect.message, /当前选择：本机文件.*未能确认/);
+  assert.ok(credentials.read().value === a, "do not claim rollback when the selector was actually replaced");
+  await child("select-system");
+  const ready = confirmedPlan();
+  mkdirSync(join(dir, ".store-lock"), { mode: 0o700 });
+  assert.equal(issueCode(ready.save(b)), "store_busy");
+  assert.equal(issueCode(choose("file")), "store_busy");
+  assert.ok(readFileSync(file, "ascii") === a);
+  rmSync(join(dir, ".store-lock"), { recursive: true });
+  assert.ok(ready.save(a).ok);
   assert.equal(mode(dir), 0o700);
   assert.equal(mode(marker), 0o600);
-  assert.equal(credentials.status().state, "missing");
-  assert.ok(credentials.save(a, "file").ok);
   assert.equal(mode(file), 0o600);
+  assert.equal(credentials.prepareSave().kind, "direct");
   await child("read");
   await child("rotate");
   assert.ok(credentials.read().value === b);
   await child("delete");
   systemAvailable = true;
   assert.equal(credentials.status().state, "missing");
-  assert.deepEqual(storage(), { mode: "file" });
+  assert.deepEqual(storage(), { mode: "file", filePath: file });
   assert.ok(credentials.delete("file").ok);
   assert.ok(choose("system").ok);
   assert.ok(credentials.read().value === systemValue);
@@ -148,7 +223,10 @@ try {
   rmSync(join(home, ".local"), { recursive: true });
   mkdirSync(join(home, "elsewhere"), { mode: 0o700 });
   symlinkSync(join(home, "elsewhere"), join(home, ".local"));
+  const unsafe = credentials.prepareSave();
+  assert.equal(unsafe.kind, "blocked");
+  assert.equal(unsafe.issue.code, "unsafe_path");
   assert.equal(issueCode(choose("file")), "unsafe_path");
   assert.deepEqual(readdirSync(join(home, "elsewhere")), []);
-  console.log("File credentials: Linux permissions, explicit selection, injection, corruption, no fallback and multiprocess updates passed");
+  console.log("File credentials: Linux permissions, confirmed save and failure stages, injection, corruption and multiprocess selection/updates passed");
 } finally { rmSync(home, { recursive: true, force: true }); }

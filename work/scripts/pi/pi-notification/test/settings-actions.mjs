@@ -12,7 +12,7 @@ import { applyOverlay, emptyOverlay } from "../src/settings-state.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "notify-actions-"));
 let serial = 0, passed = 0;
-function harness(raw, credentials = createQqCredentials({ check() {}, get: () => undefined, set() {}, delete() {} }, () => process.env[QQ_AUTH_ENV]), openUrl, runtimeGuard) {
+function harness(raw, credentials = createQqCredentials({ check() {}, get: () => undefined, set() {}, delete() {} }, () => process.env[QQ_AUTH_ENV]), openUrl, runtimeGuard, diagnosticService) {
   const dir = path.join(tmp, String(++serial));
   const file = userConfigPath(dir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -27,7 +27,10 @@ function harness(raw, credentials = createQqCredentials({ check() {}, get: () =>
     credentials, openUrl,
     config: current, configLoad: () => loadConfig({ agentDir: dir }), agentDir: () => dir, declared: () => declaration,
     log: { log() {}, record() {} }, sessionId: () => "test", isSilenced: () => silenced,
-    service: () => { throw new Error("Configuration operations must not access delivery service"); },
+    service: () => {
+      if (!diagnosticService) throw new Error("Configuration operations must not access delivery service");
+      return diagnosticService;
+    },
     reload() { declaration = structuredClone(declared()); }, overlay: () => overlay,
     setOverlay(next) { overlay = next; commits++; declaration = structuredClone(declared()); },
     userRaw: () => readUserConfigRaw(dir).raw,
@@ -37,14 +40,40 @@ function harness(raw, credentials = createQqCredentials({ check() {}, get: () =>
 }
 function step(name, run) { run(); passed++; console.log(`  ✓ ${name}`); }
 try {
-  for (const capability of [undefined, async () => true, async () => false, async () => { throw new Error("fake-url-private"); }]) {
-    const h = harness({}, undefined, capability);
-    const result = await h.host.openQqSettings();
-    assert.match(result.message, /https:\/\/mail\.qq\.com\//);
-    assert.doesNotMatch(JSON.stringify(result), /fake-url-private/);
+  for (const behavior of ["absent", "opens", "unavailable", "throws"]) {
+    const opened = [];
+    const h = harness({}, undefined, behavior === "absent" ? undefined : async (url) => {
+      opened.push(url);
+      if (behavior === "throws") throw new Error("fake-url-private");
+      return behavior === "opens";
+    });
+    const results = [await h.host.openQqSettings(), await h.host.openQqSettings("help")];
+    assert.deepEqual(opened, behavior === "absent" ? [] : ["https://mail.qq.com/", "https://help.mail.qq.com/detail/106/985"]);
+    for (const result of results) {
+      assert.equal(result.ok, behavior === "absent" || behavior === "opens");
+      assert.match(result.message, behavior === "opens" ? /已请求打开官方链接/ : /请复制页面上的官方链接/);
+      assert.doesNotMatch(JSON.stringify(result), /fake-url-private/);
+    }
     assert.equal(h.commits(), 0);
   }
-  passed++; console.log("  ✓ No browser, open-capable, unavailable and failed host adapters all expose the official URL without secrets");
+  passed++; console.log("  ✓ Optional host browser receives only the two official URLs; copy-only and failed hosts retain manual input");
+  step("Environment status and diagnostics never read a local selection unless explicitly requested", () => {
+    let injected;
+    const credentials = createQqCredentials({}, () => injected, {
+      current: () => assert.fail("must not inspect local selection"),
+      select: () => assert.fail("must not change local selection"),
+    });
+    const diagnosticService = { isQuietHours: () => false, snapshot: () => ({ byProvider: {} }) };
+    for (const [value, expected] of [["fixture-code", /由启动环境提供/], ["fixture invalid", /环境注入授权码无效/]]) {
+      injected = value;
+      const h = harness({}, credentials, undefined, undefined, diagnosticService);
+      const lines = h.host.statusLines().join("\n");
+      assert.match(lines, expected);
+      assert.doesNotMatch(lines, /fixture|凭据存储方式/);
+      assert.equal(h.host.prepareCredentialSave().kind, "blocked");
+      assert.equal(h.commits(), 0);
+    }
+  });
   step("Unused channel activation is one session transaction, with explicit unified-selection impact", () => {
     const h = harness({ channels: [], providers: [{ id: "terminal", type: "terminal", enabled: false }], rules: { runFailed: { channels: [] } } });
     const before = fs.readFileSync(h.file, "utf8"), rules = structuredClone(h.current().rules);

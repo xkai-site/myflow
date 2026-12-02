@@ -6,7 +6,7 @@ import { buildSettingItems } from "../src/settings.ts";
 import { candidateIsCurrent, candidateIsDefault, initialCandidateFocus, settingCandidates } from "../src/ui-candidates.ts";
 import { emailTestKey, SettingsTestRun } from "../src/ui-test.ts";
 import { channelState } from "../src/channels.ts";
-import { settingsTestTarget } from "../src/ui-model.ts";
+import { emailSetup, settingsTestTarget } from "../src/ui-model.ts";
 
 let passed = 0;
 function step(name, run) { run(); passed++; console.log(`  ✓ ${name}`); }
@@ -79,6 +79,24 @@ step("Disabled channels show only their switch state; enabled channels expose mi
     config.providers.find((p) => p.id === "terminal").enabled = enabled;
     assert.equal(channelState(config, "terminal", true, "fake"), enabled ? "开启（不可用）" : "关闭");
   }
+});
+step("Email setup focuses connection, missing address, channel or test according to current state", () => {
+  const config = defaultConfig();
+  const email = config.providers.find((provider) => provider.id === "email");
+  const local = { source: "vault", state: "configured", revision: 0, message: "ready" };
+  assert.equal(emailSetup(config, { ...local, state: "missing" }).next, "connect");
+  assert.deepEqual(emailSetup(config, local), { label: "QQ 邮箱已连接", next: "from", hint: "下一步：填写发件 QQ 邮箱" });
+  email.options.from = "sender@qq.com";
+  assert.equal(emailSetup(config, local).next, "to");
+  email.options.to = ["reader@example.com"];
+  assert.equal(emailSetup(config, local).next, "enable");
+  email.enabled = true;
+  assert.deepEqual(emailSetup(config, local), { label: "已配置", next: undefined });
+  const injected = { ...local, source: "environment" };
+  assert.equal(emailSetup(config, injected).label, "已配置 · 由启动环境提供");
+  const invalid = emailSetup(config, { ...injected, state: "read-failed" });
+  assert.equal(invalid.next, undefined);
+  assert.match(invalid.hint, /PI_NOTIFY_QQ_SMTP_AUTH_CODE 后重启 Pi/);
 });
 step("Test target resolution follows focused home channels, email page and rules, leaving config unchanged", () => {
   const config = mergeConfig(defaultConfig(), { channels: ["terminal", "email", "hook"], providers: [
