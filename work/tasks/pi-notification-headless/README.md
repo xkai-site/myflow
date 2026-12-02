@@ -1,6 +1,6 @@
 # pi-notification：Linux Headless 凭据验收
 
-基于 MyFlow `8497dc4` 的本次工作区改动，插件清单仍为 `0.2.1`。承接 [Pi 1.7.0 兼容性验收](../pi-1.7.0-compatibility/README.md)和 [Git 分发验收](../pi-git-distribution/README.md)。本轮不发布、不更新公开分发仓库，也不改图片和视频插件。
+基于 MyFlow `8497dc4` 的本次工作区改动，插件清单仍为 `0.2.1`。承接 [Pi 1.7.0 兼容性验收](../pi-1.7.0-compatibility/README.md)和 [Git 分发验收](../pi-git-distribution/README.md)。以下开发验收在正式发布前完成；发布验收见文末。未修改图片和视频插件。
 
 ## 交付边界
 
@@ -25,3 +25,9 @@ Node `24.22.1`、Pi SDK/CLI `1.7.0`。所有测试使用临时 Profile、假授�
 - 未运行 GitHub Actions 矩阵或 macOS 实机；Windows Credential Manager、macOS Keychain 及 Linux Secret Service 的真实存取删和解锁未操作。锁定、权限、无条目、写入和校验失败由模拟测试覆盖。原生绑定不总能传递细分原因，未知异常不会被猜成锁定。
 - Linux 验收是 WSL2 Headless，不含真实 SSH 重连、tmux 轮换、重启或 pass/GPG/systemd 部署生命周期；也不含真实 QQ 到箱。独立包验证使用本地分发夹具，不代表公开仓库发布或升级已验证。
 - 图片和视频的现有凭据存储及迁移分别安排后续任务。统一约定不引入共享实现。
+
+## v0.2.2 发布与消费端验收
+
+- 源提交 [`b37d3c0`](https://github.com/xkai-site/myflow/commit/b37d3c0f887d42f535a122fc4afe65a38fe08cd8) 已推送 MyFlow `main`。[变更 CI](https://github.com/xkai-site/myflow/actions/runs/46808971009) 全部通过；[独立发布](https://github.com/xkai-site/myflow/actions/runs/46809287800) 中 Windows、Ubuntu 和 macOS 复验均通过，发布作业成功。
+- 公开分发仓库 `main` 和 [`v0.2.2`](https://github.com/xkai-site/pi-notification/tree/v0.2.2) 均指向 [`fd04a1d`](https://github.com/xkai-site/pi-notification/commit/fd04a1dfab59897e836d02046277b9b87295a702)。
+- Windows x64、Pi 1.7.0、Node 24.22.1：两个临时 Profile 分别用 `pi update git:github.com/xkai-site/pi-notification` 从 v0.2.1（`32f9512`）更新，以及用 `pi install git:github.com/xkai-site/pi-notification` 全新安装。两者的 HEAD 和版本均与标签一致；重启到离线 RPC 后，`get_commands` 各返回唯一的 `/notify`，来源是对应 Profile 中的 Git 包入口。未发真实通知或访问用户凭据库。
