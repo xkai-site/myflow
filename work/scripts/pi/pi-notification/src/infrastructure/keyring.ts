@@ -28,7 +28,8 @@ function nativeFailure(error: unknown, stage?: "connect"): CredentialStoreError 
     || detail === "No DBus session or Secret Service provider found"
     || detail === "DBus error: The name org.freedesktop.secrets was not provided by any .service files"
     || /^DBus error: Failed to connect to socket .+: (?:No such file or directory|Connection refused)$/.test(detail)
-    || detail === "DBus error: Unable to autolaunch a dbus-daemon without a $DISPLAY for X11") {
+    || detail === "DBus error: Unable to autolaunch a dbus-daemon without a $DISPLAY for X11"
+    || detail === "DBus error: Using X11 for dbus-daemon autolaunch was disabled at compile time, set your DBUS_SESSION_BUS_ADDRESS instead") {
     return new CredentialStoreError("service_unavailable", stage);
   }
   return new CredentialStoreError("unknown", stage);

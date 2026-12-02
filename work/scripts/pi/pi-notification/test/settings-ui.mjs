@@ -115,7 +115,12 @@ function harness(raw, options = {}) {
       agentDir: () => dir, log: { log() {}, record() {} }, sessionId: () => "fake-ui", isSilenced: () => false,
       service() { throw new Error("Settings interactions must not access delivery service"); }, reload() {},
       overlay: () => overlay, setOverlay(next) { overlay = next; }, userRaw: host.userRaw });
-    for (const name of ["channelActivation", "enableChannel", "setValue", "saveDefault", "saveChanges", "followUserDefault", "restoreBuiltinDefault", "preview"]) host[name] = application[name];
+    for (const name of ["channelActivation", "enableChannel", "setValue", "saveDefault", "saveChanges", "followUserDefault", "restoreBuiltinDefault", "preview",
+      "credentialStorage", "selectCredentialStorage"]) host[name] = application[name];
+    if (application.credentialStorage) {
+      host.saveCredential = application.saveCredential;
+      host.deleteCredential = application.deleteCredential;
+    }
   }
   const bindings = { "tui.select.up": K.up, "tui.select.down": K.down, "tui.select.confirm": K.enter, "tui.select.cancel": K.esc, "tui.select.pageUp": "\x1b[5~", "tui.select.pageDown": "\x1b[6~" };
   const component = new NotifySettingsComponent({ host, theme: options.theme ?? { fg: (_, text) => text, bold: (text) => text },
@@ -586,6 +591,46 @@ try {
     const ready = h.host.config(); const p = ready.providers.find((p) => p.id === "email");
     Object.assign(p, { enabled: true, options: { from: "a@qq.com", to: ["b@example.com"] } }); ready.channels = ["email"];
     assert.equal(model.emailSetup(ready, { state: "configured" }, "发送失败").test, "发送失败");
+  });
+  await step("Linux 显式选择未加密文件，取消不改选择，打开的编辑器不跨后端写入", () => {
+    let mode = "system", saved, injected, selections = 0;
+    const system = { check() { assert.fail("system preflight is not required to select the file"); }, get() { return undefined; },
+      set() { assert.fail("attempted stale write to system"); }, delete() { assert.fail("attempted stale delete to system"); } };
+    const file = { check() {}, get: () => saved, set: (value) => { saved = value; }, delete: () => { saved = undefined; } };
+    const credentials = createQqCredentials(system, () => injected, {
+      current: () => ({ mode, store: mode === "file" ? file : system }), select: (value) => { mode = value; selections++; },
+    });
+    const h = harness(undefined, { credentials, realActions: true });
+    reception(h); row(h, "邮箱配置", true);
+    row(h, "凭据存储方式", true);
+    assert.match(h.frame().join(""), /不加密.*同用户程序、root.*磁盘和备份/);
+    h.press(K.enter); assert.equal(selections, 0);
+    row(h, "凭据存储方式", true);
+    h.press(K.down); h.press(K.down); h.press(K.enter);
+    assert.equal(mode, "file");
+    assert.equal(selections, 1);
+    row(h, "保存授权码到本机文件", true);
+    h.press("fake-only-file-input");
+    assert.doesNotMatch(JSON.stringify(h.frame()) + JSON.stringify(h.state()), /fake-only-file-input/);
+    mode = "system";
+    h.press(K.enter);
+    assert.match(h.frame().join(""), /已更改凭据存储方式/);
+    assert.equal(saved, undefined);
+    mode = "file";
+    h.press(K.down); h.press(K.up);
+    row(h, "保存授权码到本机文件", true);
+    h.press("fake-only-file-input"); h.press(K.enter);
+    assert.ok(saved === "fake-only-file-input");
+    injected = "different-injection";
+    h.press(K.down); h.press(K.up);
+    assert.match(h.frame().join(""), /由启动环境提供/);
+    assert.match(h.frame().join(""), /凭据存储方式.*本机文件（未加密）/);
+    row(h, "删除本机授权码副本", true);
+    assert.match(h.frame().join(""), /不改变当前环境注入/);
+    h.press(K.down); h.press(K.enter);
+    assert.equal(saved, undefined);
+    assert.equal(mode, "file");
+    assert.match(h.frame().join(""), /由启动环境提供/);
   });
   await step("获取授权码始终展示可复制的官方网址，宿主打开失败明确反馈", async () => {
     const h = harness(undefined, { vault: {} });

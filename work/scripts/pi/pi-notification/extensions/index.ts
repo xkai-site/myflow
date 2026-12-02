@@ -41,6 +41,7 @@ import { withReliability } from "../src/providers/decorators.ts";
 import { createDebugNotifier } from "../src/providers/debug.ts";
 import { createEmailNotifier } from "../src/providers/email.ts";
 import { systemCredentialStore } from "../src/infrastructure/keyring.ts";
+import { linuxCredentialSelection } from "../src/infrastructure/file-credentials.ts";
 import { createQqCredentials, QQ_AUTH_ENV } from "../src/mail/credentials.ts";
 import { createRegistry } from "../src/providers/registry.ts";
 import { createTerminalNotifier } from "../src/providers/terminal.ts";
@@ -90,7 +91,9 @@ function asPromptKind(value: unknown): UIPromptKind | undefined {
 
 export default function piNotification(pi: ExtensionAPI): void {
   const log = createLogger();
-  const credentials = createQqCredentials(systemCredentialStore(), () => process.env[QQ_AUTH_ENV]);
+  const systemStore = systemCredentialStore();
+  const selection = process.platform === "linux" ? linuxCredentialSelection(systemStore) : undefined;
+  const credentials = createQqCredentials(systemStore, () => process.env[QQ_AUTH_ENV], selection);
   const INSTANCE_TOKEN = randomUUID();
 
   function guardEmailActivation(next: ConfigLoadResult, current: NotificationConfig): ConfigLoadResult {

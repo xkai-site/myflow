@@ -140,6 +140,7 @@ step("Recognizable native signals are classified at the correct phase, without r
   const fake = new Error("raw-fake-address");
   for (const [error, expected] of [
     [new Error("Platform failure: No DBus session or Secret Service provider found"), "service_unavailable"],
+    [new Error("Platform failure: DBus error: Using X11 for dbus-daemon autolaunch was disabled at compile time, set your DBUS_SESSION_BUS_ADDRESS instead"), "service_unavailable"],
     [new Error("Platform failure: DBus error: Failed to connect to socket /raw-fake-address: No such file or directory"), "service_unavailable"],
     [new Error("Couldn't access platform storage: Secret Service: object locked"), "locked"],
     [Object.assign(fake, { code: "org.freedesktop.Secret.Error.IsLocked" }), "locked"],

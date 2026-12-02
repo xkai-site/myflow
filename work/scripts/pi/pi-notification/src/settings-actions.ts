@@ -16,7 +16,7 @@ import {
 } from "./config.ts";
 import { emailContent } from "./content.ts";
 import { sanitize, sanitizeError } from "./log.ts";
-import { QQ_MAIL_URL, type QqCredentials, type CredentialStatus, type CredentialIssue } from "./mail/credentials.ts";
+import { QQ_MAIL_URL, credentialModeLabel, type QqCredentials, type CredentialMode, type CredentialStatus, type CredentialIssue } from "./mail/credentials.ts";
 import { createDefaultTerminalIo, selectTerminalChannel } from "./providers/terminal.ts";
 import { evaluateRunOutcome } from "./rules.ts";
 import { validateHttpOptions } from "./providers/http.ts";
@@ -49,8 +49,10 @@ export interface SettingsHost {
   testEmail(onProgress?: (progress: TestProgress) => void): SettingsTestResult;
   credentialState(): CredentialStatus;
   credentialManagementIssue(): CredentialIssue | undefined;
-  saveCredential(value: string): ActionResult;
-  deleteCredential(): ActionResult;
+  credentialStorage?: NonNullable<QqCredentials["storage"]>;
+  selectCredentialStorage?(mode: CredentialMode): ActionResult;
+  saveCredential(value: string, expectedMode?: CredentialMode): ActionResult;
+  deleteCredential(expectedMode?: CredentialMode): ActionResult;
   openQqSettings(): ActionResult | Promise<ActionResult>;
   reload(): ActionResult;
   statusLines(): string[];
@@ -147,6 +149,8 @@ function formatStatus(deps: SettingsDeps): string {
   const quiet = config.quietHours;
   lines.push(`  静默时段: ${quiet.start}–${quiet.end}（${!quiet.enabled ? "未开启" : deps.service().isQuietHours() ? "当前生效" : "当前未生效"}；本地时间；例外 ${quiet.exceptLevels.join(",") || "无"}）`);  lines.push(`  配置来源: ${load.sources.join(" → ")}${load.degraded ? "（已降级）" : ""}`);
   lines.push(`  用户默认: ${userConfigPath(deps.agentDir())}（未单独保存的项使用内置默认）`);
+  const storage = deps.credentials.storage?.();
+  if (storage) lines.push(`  凭据存储方式：${"mode" in storage ? credentialModeLabel[storage.mode] : storage.issue.message}`);
   const credentialStatus = credential.message;
   lines.push(`  终端机制: ${selection.channel}${selection.reason ? `（${selection.reason}）` : ""}；邮箱 ${email?.enabled ? (emailConfigured ? "已启用且参数齐全" : "已启用但不可用") : "已关闭"}；QQ SMTP 授权码：${credentialStatus}`);
   lines.push(
@@ -341,15 +345,22 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
 
     credentialState: () => deps.credentials.status(),
     credentialManagementIssue: () => deps.credentials.managementIssue(),
+    ...(deps.credentials.storage && deps.credentials.selectStorage ? {
+      credentialStorage: deps.credentials.storage,
+      selectCredentialStorage(mode: CredentialMode) {
+        const result = deps.credentials.selectStorage!(mode);
+        return result.ok ? result : blocked(result.message, "email");
+      },
+    } : {}),
 
-    saveCredential(value) {
-      const result = deps.credentials.save(value);
+    saveCredential(value, expectedMode) {
+      const result = deps.credentials.save(value, expectedMode);
       deps.log.record({ event: "notify_qq_credential_saved", ok: result.ok, ...(!result.ok ? { code: result.issue.code, stage: result.issue.stage } : {}) });
       return result.ok ? result : blocked(result.message, "email");
     },
 
-    deleteCredential() {
-      const result = deps.credentials.delete();
+    deleteCredential(expectedMode) {
+      const result = deps.credentials.delete(expectedMode);
       deps.log.record({ event: "notify_qq_credential_deleted", ok: result.ok, ...(!result.ok ? { code: result.issue.code, stage: result.issue.stage } : {}) });
       return result.ok ? result : blocked(result.message, "email");
     },

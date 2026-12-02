@@ -1,5 +1,7 @@
 # pi-notification：Linux Headless 凭据验收
 
+裸 Linux 的无人值守存储已实现，见[实施与验收](./unattended-credentials-implementation.md)和[已确认设计](./unattended-credentials-design.md)。此前的 [Secret Service 实测](./secret-service-research.md)与[交互式加密文件探针](./bare-linux-vault-design.md)保留为调研记录。
+
 基于 MyFlow `8497dc4` 的本次工作区改动，插件清单仍为 `0.2.1`。承接 [Pi 1.7.0 兼容性验收](../pi-1.7.0-compatibility/README.md)和 [Git 分发验收](../pi-git-distribution/README.md)。以下开发验收在正式发布前完成；发布验收见文末。未修改图片和视频插件。
 
 ## 交付边界
