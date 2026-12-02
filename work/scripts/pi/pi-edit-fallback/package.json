@@ -7,9 +7,9 @@
   "license": "MIT",
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "test:host": "node test/host.mjs",
-    "test:offline": "node test/offline.mjs",
-    "typecheck": "node test/typecheck.mjs"
+    "test:host": "node test/host.ts",
+    "test:offline": "node test/offline.ts",
+    "typecheck": "node test/typecheck.ts"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

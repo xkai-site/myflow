@@ -11,7 +11,7 @@ import { buildOpenAICodexRequest, generateOpenAICodexImages } from "../src/opena
 import { buildAliWanRequest } from "../src/ali-wan-images.ts";
 import { parameterItems, selectParameters } from "../src/tui-options.ts";
 import { getModel, readTestConfig } from "./config-helpers.ts";
-import { imageFixtures } from "./image-fixtures.mjs";
+import { imageFixtures } from "./image-fixtures.ts";
 
 const config = await readTestConfig();
 const gifBytes = await readFile(new URL("./fixtures/native-two-frame.gif", import.meta.url));

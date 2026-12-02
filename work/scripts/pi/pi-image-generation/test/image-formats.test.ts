@@ -7,7 +7,7 @@ import path from "node:path";
 import { decodeGeneratedImage, detectImage, imageAlphaChannel, readGeneratedImage, saveGeneratedImages } from "../src/image-files.ts";
 import { generateOpenAICodexImages } from "../src/openai-codex-images.ts";
 import { getModel, readTestConfig } from "./config-helpers.ts";
-import { imageFixtures, opaquePng, opaqueWebp, extendedWebp } from "./image-fixtures.mjs";
+import { imageFixtures, opaquePng, opaqueWebp, extendedWebp } from "./image-fixtures.ts";
 const config = await readTestConfig();
 const model = getModel(config,"openai-flare-26");
 const apiKey = `header.${Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"test-account"}})).toString("base64url")}.signature`;

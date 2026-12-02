@@ -2,22 +2,22 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
-import { readSdkVersion, resolvePiLaunch, resolveSdkEntry } from "./sdk-path.mjs";
+import test, { type TestContext } from "node:test";
+import { readSdkVersion, resolvePiLaunch, resolveSdkEntry } from "./sdk-path.ts";
 
 const packagePath = path.join("node_modules", "@earendil-works", "pi-coding-agent");
 const binName = process.platform === "win32" ? "pi.exe" : "pi";
 
-function fixture(t) {
+function fixture(t: TestContext) {
   const root = mkdtempSync(path.join(tmpdir(), "pi-notify-sdk-path-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const file = (relative, content = "") => {
+  const file = (relative: string, content = ""): string => {
     const absolute = path.join(root, relative);
     mkdirSync(path.dirname(absolute), { recursive: true });
     writeFileSync(absolute, content);
     return absolute;
   };
-  const install = (dir, version, { bundle = true } = {}) => {
+  const install = (dir: string, version: string, { bundle = true } = {}) => {
     const base = path.join(dir, packagePath);
     file(path.join(base, "package.json"), JSON.stringify({ version }));
     return {
@@ -42,6 +42,7 @@ test("standalone PATH executable cannot borrow SDK or CLI from a separate manage
   for (const options of [{ argv: [], env }, { argv: [], env: { ...env, PI_BIN: standalone } }]) {
     assert.throws(() => resolveSdkEntry(options), /不会改用其他安装/);
     const launch = resolvePiLaunch(options);
+    assert.ok(launch);
     assert.equal(launch.sdkEntry, undefined);
     assert.equal(launch.command, standalone);
     assert.equal(launch.cliEntry, standalone);
@@ -54,7 +55,7 @@ test("SDK and CLI resolve from the same recognized managed install", (t) => {
   for (const selection of [{ PATH: path.dirname(managedBin) }, { PI_BIN: managedBin }, { PATH: "" }]) {
     const options = { argv: [], env: { ...env, ...selection } };
     assert.equal(resolveSdkEntry(options), managed.sdkEntry);
-    assert.equal(resolvePiLaunch(options).cliEntry, managed.cliEntry);
+    assert.equal(resolvePiLaunch(options)?.cliEntry, managed.cliEntry);
     assert.equal(readSdkVersion(managed.sdkEntry), "1.6.0");
   }
 });
@@ -64,14 +65,14 @@ test("adjacent and pinned SDKs use their own CLI even when another install is pr
   const adjacent = install("standalone", "1.5.2");
   const pinned = install("pinned", "1.6.0");
   assert.equal(resolveSdkEntry({ argv: [], env }), adjacent.sdkEntry);
-  assert.equal(resolvePiLaunch({ argv: [], env }).cliEntry, adjacent.cliEntry);
+  assert.equal(resolvePiLaunch({ argv: [], env })?.cliEntry, adjacent.cliEntry);
 
   for (const options of [
     { argv: [], env: { ...env, PI_SDK: pinned.sdkEntry } },
     { argv: ["node", "test", pinned.sdkEntry], env },
   ]) {
     assert.equal(resolveSdkEntry(options), pinned.sdkEntry);
-    assert.equal(resolvePiLaunch(options).cliEntry, pinned.cliEntry);
+    assert.equal(resolvePiLaunch(options)?.cliEntry, pinned.cliEntry);
     const conflicting = { ...options, env: { ...options.env, PI_BIN: standalone } };
     assert.throws(() => resolveSdkEntry(conflicting), /请只指定/);
     assert.throws(() => resolvePiLaunch(conflicting), /请只指定/);

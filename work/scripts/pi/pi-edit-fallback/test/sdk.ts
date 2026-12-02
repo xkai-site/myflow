@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export function resolveSdk() {
+export function resolveSdk(): string {
   if (process.env.PI_SDK) return path.resolve(process.env.PI_SDK);
   const installRoot = process.env.PI_MANAGED_INSTALL_ROOT ?? path.join(homedir(), ".pi", "agent", "install");
   const current = path.join(installRoot, "current-version");
@@ -21,6 +21,6 @@ export function resolveSdk() {
   }
 }
 
-export function siblingEntry(sdkEntry, name) {
+export function siblingEntry(sdkEntry: string, name: string): string {
   return createRequire(pathToFileURL(sdkEntry)).resolve(name);
 }

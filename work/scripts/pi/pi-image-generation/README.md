@@ -164,7 +164,7 @@ npm run test:host
 ```
 
 普通测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE、取消/忙碌/迟到响应，以及原生 TUI、历史链接与预览降级。
-宿主测试使用完整的已安装 Pi 1.7.0 SDK 及依赖；`test/sdk.mjs` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。
+宿主测试使用完整的已安装 Pi 1.7.0 SDK 及依赖；`test/sdk.ts` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。
 
 模型顺序兼容检查（若环境变量原已设置，执行后恢复原值）：
 
@@ -184,7 +184,7 @@ try {
 ```
 
 倒序仅作用于内存模型目录，不改生产清单。Windows 无文件 symlink 权限时宿主测试显式模拟 lstat 拒绝分支，目录 junction 仍真实测试。
-`test/host-dispatcher-probe.mjs` 是独立、显式运行的回环 Dispatcher 诊断，参数见脚本头部，不在普通测试中运行。
+`test/host-dispatcher-probe.ts` 是独立、显式运行的回环 Dispatcher 诊断，参数见脚本头部，不在普通测试中运行。
 任何在线验收都必须建立新的独立批次并取得新的明确授权，不能复用历史批准；离线通过不代表在线能力或人工效果验收通过。
 
 ## 官方资料与维护

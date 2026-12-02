@@ -5,52 +5,45 @@
  * reason, never an exception" is asserted for all four paths. The logging helpers are asserted here
  * because they are the last gate before text leaves the plugin (or reaches the diagnostic sink).
  *
- * The channels themselves are covered by test/terminal-channel.mjs and test/webhook-channel.mjs; the
- * end-to-end effect of a degraded channel under a real host by test/host-lifecycle.mjs (H, I8).
+ * The channels themselves are covered by test/terminal-channel.ts and test/webhook-channel.ts; the
+ * end-to-end effect of a degraded channel under a real host by test/host-lifecycle.ts (H, I8).
  *
- *   MSYS_NO_PATHCONV=1 node test/registry-log.mjs
+ *   MSYS_NO_PATHCONV=1 node test/registry-log.ts
  */
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { createRegistry } from "../src/providers/registry.ts";
+import { createNoopNotifier } from "../src/providers/noop.ts";
+import { createDebugNotifier } from "../src/providers/debug.ts";
+import { createLogger, createSilentLogger, redact, sanitize, sanitizeError } from "../src/log.ts";
+import type { Logger, NotificationRequest, Notifier } from "../src/types.ts";
 
-const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
-const { createRegistry } = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "providers", "registry.ts")).href);
-const { createNoopNotifier } = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "providers", "noop.ts")).href);
-const { createDebugNotifier } = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "providers", "debug.ts")).href);
-const { createLogger, createSilentLogger, redact, sanitize, sanitizeError } = await import(
-  pathToFileURL(path.join(PLUGIN_DIR, "src", "log.ts")).href
-);
-
-const failures = [];
-async function step(name, run) {
+const failures: { name: string; error: unknown }[] = [];
+async function step(name: string, run: () => void | Promise<void>): Promise<void> {
   try {
     await run();
     console.log(`  ✓ ${name}`);
   } catch (error) {
     failures.push({ name, error });
     console.log(`  ✗ ${name}`);
-    console.log(`    ${error?.message ?? error}`);
+    console.log(`    ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-notify-registry-"));
 const makeLog = () => {
-  const logs = [];
-  const records = [];
-  return {
-    logs,
-    records,
-    log: {
-      log: (level, message, meta) => logs.push({ level, message, meta }),
-      record: (entry) => records.push(entry),
-    },
+  const logs: { level: Parameters<Logger["log"]>[0]; message: string; meta?: Record<string, unknown> }[] = [];
+  const records: Record<string, unknown>[] = [];
+  const log: Logger = {
+    log: (level, message, meta) => logs.push({ level, message, meta }),
+    record: (entry) => records.push(entry),
   };
+  return { logs, records, log };
 };
-const request = (overrides = {}) => ({
+const request = (overrides: Partial<NotificationRequest> = {}): NotificationRequest => ({
   level: "info",
   kind: "run_completed",
   title: "t",
@@ -95,10 +88,10 @@ await step("L1 注册表是唯一分派点：正常渠道透传，四条不可�
   assert.equal(good.id, "g");
   assert.equal(good.type, "good");
   assert.equal(good.validate({}), undefined, "validate 必须透传");
-  assert.deepEqual(good.format(request()), { ok: true }, "渠道特定 format 必须在包装后仍然可用");
+  assert.deepEqual(good.format?.(request()), { ok: true }, "渠道特定 format 必须在包装后仍然可用");
   void good.dispose().then(() => assert.equal(disposed, 1));
 
-  const degraded = [
+  const degraded: [type: string, notifier: Notifier, reason: string][] = [
     ["unregistered", registry.create("u", "unregistered", {}), "未注册的渠道类型"],
     ["withProblem", registry.create("p", "withProblem", {}), "缺少 url"],
     ["boom", registry.create("b", "boom", {}), "渠道工厂抛错"],
@@ -116,7 +109,7 @@ await step("L1 注册表是唯一分派点：正常渠道透传，四条不可�
     ["channel_degraded", "channel_degraded", "channel_degraded", "channel_degraded"],
   );
   assert.equal(
-    harness.records.filter((entry) => entry.reason.includes("未注册的渠道类型")).length,
+    harness.records.filter((entry) => typeof entry.reason === "string" && entry.reason.includes("未注册的渠道类型")).length,
     1,
     "降级必须带上可查的原因",
   );
@@ -237,7 +230,7 @@ await step("L6 sanitizeError：先脱敏后清洗，并受长度上限约束", (
 await step("L7 createLogger：sink 只在设了 PI_NOTIFY_LOG_FILE 时开启，失败不冒泡", async () => {
   const sinkFile = path.join(TMP, "plugin.jsonl");
   const previous = { file: process.env.PI_NOTIFY_LOG_FILE, debug: process.env.PI_NOTIFY_DEBUG };
-  const stderrWrites = [];
+  const stderrWrites: string[] = [];
   const realStderrWrite = process.stderr.write.bind(process.stderr);
   process.stderr.write = (chunk) => {
     stderrWrites.push(String(chunk));
@@ -290,7 +283,7 @@ await step("L7 createLogger：sink 只在设了 PI_NOTIFY_LOG_FILE 时开启，�
 fs.rmSync(TMP, { recursive: true, force: true });
 
 for (const item of failures) {
-  console.error(`\n[FAIL] ${item.name}\n${item.error?.stack ?? item.error}`);
+  console.error(`\n[FAIL] ${item.name}\n${item.error instanceof Error ? item.error.stack ?? item.error.message : String(item.error)}`);
 }
 
 if (failures.length === 0) {

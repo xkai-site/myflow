@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveSdk, siblingEntry } from "./sdk.mjs";
+import { resolveSdk, siblingEntry } from "./sdk.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const sdk = resolveSdk();
@@ -23,29 +23,34 @@ try {
       noEmit: true,
       skipLibCheck: true,
       allowImportingTsExtensions: true,
+      erasableSyntaxOnly: true,
+      verbatimModuleSyntax: true,
       types: ["node"],
       typeRoots: [path.dirname(nodeTypes)],
-      paths: { "@earendil-works/pi-coding-agent": [sdk.replace(/\.js$/, ".d.ts")] },
+      paths: {
+        "@earendil-works/pi-coding-agent": [sdk.replace(/\.js$/, ".d.ts")],
+        "@earendil-works/pi-ai": [path.resolve(path.dirname(sdk), "../../pi-ai/dist/index.d.ts")],
+      },
     },
-    include: [path.join(root, "extensions", "*.ts"), path.join(root, "test", "*.test.ts")],
+    include: [path.join(root, "extensions", "*.ts"), path.join(root, "test", "*.ts")],
   }, (_key, value) => typeof value === "string" ? value.replaceAll("\\", "/") : value, 2));
 
   // PI_TSC may point to an existing compiler; otherwise use tsc on PATH (e.g. npm exec).
   // No compiler or host dependency is added to the deployed extension.
   const compiler = process.env.PI_TSC;
-  let result;
+  let result: SpawnSyncReturns<Buffer>;
   if (compiler) {
     result = spawnSync(process.execPath, [compiler, "-p", config], { stdio: "inherit" });
   } else {
     const dirs = (process.env.PATH ?? "").split(path.delimiter);
-    let tsc;
+    let tsc: string | undefined;
     for (const dir of dirs) {
       try { tsc = createRequire(path.join(dir, "resolve.cjs")).resolve("typescript/bin/tsc"); break; } catch { /* continue */ }
     }
     if (!tsc) {
       try { tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc"); } catch { /* reported below */ }
     }
-    if (!tsc) throw new Error("Set PI_TSC to typescript/bin/tsc, or run: npm exec --package=typescript@5.9.3 -- node test/typecheck.mjs");
+    if (!tsc) throw new Error("Set PI_TSC to typescript/bin/tsc, or run: npm exec --package=typescript@5.9.3 -- node test/typecheck.ts");
     result = spawnSync(process.execPath, [tsc, "-p", config], { stdio: "inherit" });
   }
   if (result.error) throw result.error;

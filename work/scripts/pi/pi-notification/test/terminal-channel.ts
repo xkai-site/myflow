@@ -7,29 +7,27 @@
  * Whether a notification is actually displayed depends on the terminal emulator and can only be
  * confirmed by hand.
  *
- *   MSYS_NO_PATHCONV=1 node test/terminal-channel.mjs
+ *   MSYS_NO_PATHCONV=1 node test/terminal-channel.ts
  */
 
 import assert from "node:assert/strict";
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import * as terminal from "../src/providers/terminal.ts";
+import type { TerminalEnvironment, TerminalIo, ToastInvocation } from "../src/providers/terminal.ts";
+import type { Logger, NotificationRequest } from "../src/types.ts";
 
-const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
-const terminal = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "providers", "terminal.ts")).href);
-
-const failures = [];
-async function step(name, run) {
+const failures: { name: string; error: unknown }[] = [];
+async function step(name: string, run: () => void | Promise<void>): Promise<void> {
   try {
     await run();
     console.log(`  ✓ ${name}`);
   } catch (error) {
     failures.push({ name, error });
     console.log(`  ✗ ${name}`);
-    console.log(`    ${error?.message ?? error}`);
+    console.log(`    ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
-const env = (overrides = {}) => ({
+const env = (overrides: Partial<TerminalEnvironment> = {}): TerminalEnvironment => ({
   platform: "linux",
   env: {},
   stdoutIsTTY: true,
@@ -50,9 +48,14 @@ const HOSTILE = [
   "%TEMP%",
 ];
 
-function withIo({ writes = [], toasts = [], ...overrides }) {
-  const records = [];
-  const io = {
+interface IoFixtureOptions extends Partial<TerminalIo> {
+  writes?: string[];
+  toasts?: ToastInvocation[];
+}
+
+function withIo({ writes = [], toasts = [], ...overrides }: IoFixtureOptions) {
+  const records: Record<string, unknown>[] = [];
+  const io: TerminalIo = {
     environment: () => env(),
     write: (text) => writes.push(text),
     runToast: async (invocation) => {
@@ -60,14 +63,14 @@ function withIo({ writes = [], toasts = [], ...overrides }) {
     },
     ...overrides,
   };
-  const log = { log: () => {}, record: (entry) => records.push(entry) };
+  const log: Logger = { log: () => {}, record: (entry) => records.push(entry) };
   return { io, log, writes, toasts, records };
 }
 
 console.log("S3 终端渠道回归：pi-notification");
 
 await step("机制选择表：kitty→OSC99 / win32→toast / 其它 TTY→OSC777 / 非 TTY→none", () => {
-  const pick = (o) => terminal.selectTerminalChannel(env(o)).channel;
+  const pick = (overrides?: Partial<TerminalEnvironment>) => terminal.selectTerminalChannel(env(overrides)).channel;
   assert.equal(pick(), "osc777");
   assert.equal(pick({ env: { TERM_PROGRAM: "WezTerm" } }), "osc777");
   assert.equal(pick({ env: { KITTY_WINDOW_ID: "1" } }), "osc99");
@@ -81,11 +84,11 @@ await step("机制选择表：kitty→OSC99 / win32→toast / 其它 TTY→OSC77
   assert.equal(pick({ platform: "win32", stdoutIsTTY: false }), "none");
   assert.equal(pick({ env: { WT_SESSION: "abc" }, stdoutIsTTY: false }), "none");
   const skipped = terminal.selectTerminalChannel(env({ stdoutIsTTY: false }));
-  assert.match(skipped.reason, /TTY/);
+  assert.match(skipped.reason ?? "", /TTY/);
 });
 
 await step("PI_NOTIFY_CHANNEL 覆盖：off 全局静默、显式机制优先，但 TTY 纪律优先于一切", () => {
-  const pick = (o) => terminal.selectTerminalChannel(env(o)).channel;
+  const pick = (overrides: Partial<TerminalEnvironment>) => terminal.selectTerminalChannel(env(overrides)).channel;
   assert.equal(pick({ env: { PI_NOTIFY_CHANNEL: "off" } }), "none");
   assert.equal(pick({ env: { PI_NOTIFY_CHANNEL: "off" }, platform: "win32" }), "none");
   assert.equal(pick({ env: { PI_NOTIFY_CHANNEL: "OSC99" } }), "osc99");
@@ -161,7 +164,7 @@ await step("Windows toast：脚本静态零插值，载荷只走环境变量 bas
 await step("未认证/不可用：非 TTY 下 send() 跳过而非失败，且一个字节都不写", async () => {
   const { io, log, writes, records } = withIo({ environment: () => env({ stdoutIsTTY: false }) });
   const notifier = terminal.createTerminalNotifier("terminal", { log, io });
-  assert.match(notifier.validate(), /TTY/);
+  assert.match(notifier.validate(undefined) ?? "", /TTY/);
   await notifier.send(request("run_completed"), new AbortController().signal);
   assert.deepEqual(writes, []);
   assert.equal(records.filter((entry) => entry.event === "channel_skipped").length, 1);
@@ -220,7 +223,7 @@ await step("本机始终只发送简要内容；OSC 标题分隔符和 Windows �
   assert.equal(Buffer.from(payload.PI_NOTIFY_TOAST_BODY, "base64").toString("utf8"), "详细信息请在 Pi 中查看");
 });
 
-function request(kind) {
+function request(kind: NotificationRequest["kind"]): NotificationRequest {
   return {
     level: "info",
     kind,
@@ -233,7 +236,7 @@ function request(kind) {
 }
 
 for (const item of failures) {
-  console.error(`\n[FAIL] ${item.name}\n${item.error?.stack ?? item.error}`);
+  console.error(`\n[FAIL] ${item.name}\n${item.error instanceof Error ? item.error.stack ?? item.error.message : String(item.error)}`);
 }
 
 if (failures.length === 0) {

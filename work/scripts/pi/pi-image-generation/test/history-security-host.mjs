@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { svgXml } from './advanced-fixtures.mjs';
+import { svgXml } from './advanced-fixtures.ts';
 
 /** Real files and real Pi OSC 8 decoding. No auth/fetch or external viewers. */
 export async function runHistorySecurityHostChecks({ t, jiti, sdk, dir, themeModule }) {

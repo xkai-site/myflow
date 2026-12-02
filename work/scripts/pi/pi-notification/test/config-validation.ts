@@ -3,44 +3,47 @@
  *
  * A separate script because these are pure functions over one object: no SDK, no session, no clock.
  * The host-level effects of a config (thresholds, rules, channels, degradation reaching the user) are
- * covered in test/host-lifecycle.mjs (I1-I9) and the quiet-hours reading rules in
- * test/service-coalesce.mjs (Q); what is asserted here is the validation surface itself.
+ * covered in test/host-lifecycle.ts (I1-I9) and the quiet-hours reading rules in
+ * test/service-coalesce.ts (Q); what is asserted here is the validation surface itself.
  *
- *   MSYS_NO_PATHCONV=1 node test/config-validation.mjs
+ *   MSYS_NO_PATHCONV=1 node test/config-validation.ts
  */
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import * as config from "../src/config.ts";
 
-const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
-const config = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "config.ts")).href);
-
-const failures = [];
-async function step(name, run) {
+const failures: { name: string; error: unknown }[] = [];
+async function step(name: string, run: () => void | Promise<void>): Promise<void> {
   try {
     await run();
     console.log(`  ✓ ${name}`);
   } catch (error) {
     failures.push({ name, error });
     console.log(`  ✗ ${name}`);
-    console.log(`    ${error?.message ?? error}`);
+    console.log(`    ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
-const merge = (raw) => config.mergeConfig(config.defaultConfig(), raw, "test");
-const errorPaths = (raw) => merge(raw).errors.map((problem) => problem.path);
-const warningPaths = (raw) => merge(raw).warnings.map((problem) => problem.path);
+const merge = (raw: unknown) => config.mergeConfig(config.defaultConfig(), raw, "test");
+const errorPaths = (raw: unknown) => merge(raw).errors.map((problem) => problem.path);
+const warningPaths = (raw: unknown) => merge(raw).warnings.map((problem) => problem.path);
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-notify-config-"));
-const cleanAgentDir = (label) => {
+const cleanAgentDir = (label: string): string => {
   const agentDir = path.join(TMP, label, "agent");
   fs.mkdirSync(path.join(agentDir, "pi-notification"), { recursive: true });
   return agentDir;
 };
-const writeRawFile = (agentDir, text) => fs.writeFileSync(config.userConfigPath(agentDir), text);
+const writeRawFile = (agentDir: string, text: string): void => fs.writeFileSync(config.userConfigPath(agentDir), text);
+
+function readRawFile(agentDir: string): Record<string, unknown> | undefined {
+  const result = config.readUserConfigRaw(agentDir);
+  assert.ok(result.ok, `用户配置读取失败: ${JSON.stringify(result)}`);
+  return result.raw;
+}
 
 console.log("配置校验专项回归：pi-notification");
 
@@ -89,18 +92,18 @@ await step("内容模式严格校验；旧字段读取时忽略、写入时清�
   assert.deepEqual(load.config.content, { mode: "brief" });
   assert.deepEqual(load.config.rules.runFailed.channels, []);
   assert.equal(config.writeUserDefault(agentDir, { minLevel: "warning" }).ok, true);
-  assert.deepEqual(config.readUserConfigRaw(agentDir).raw, { ...rest, minLevel: "warning" });
+  assert.deepEqual(readRawFile(agentDir), { ...rest, minLevel: "warning" });
 
   writeRawFile(agentDir, JSON.stringify({ ...rest, content: { ...legacy, futureField: "keep" } }));
   assert.equal(config.writeUserDefault(agentDir, { content: { mode: "full" } }).ok, true);
-  assert.deepEqual(config.readUserConfigRaw(agentDir).raw, { ...rest, content: { mode: "full", futureField: "keep" } });
+  assert.deepEqual(readRawFile(agentDir), { ...rest, content: { mode: "full", futureField: "keep" } });
   assert.equal(config.loadConfig({ agentDir }).config.content.mode, "full");
   assert.equal(config.deleteUserDefault(agentDir, { kind: "path", path: "content.mode" }).ok, true);
   assert.equal(config.loadConfig({ agentDir }).config.content.mode, "brief");
 });
 
 await step("C3 数值字段边界：边界值通过，越界/非整数/字符串数字一律报错", async () => {
-  const cases = [
+  const cases: [field: string, value: number, valid: boolean][] = [
     ["coalesce.windowMs", 0, true],
     ["coalesce.windowMs", 600000, true],
     ["coalesce.windowMs", -1, false],
@@ -167,7 +170,9 @@ await step("C4b 稀疏规则修改保留专属字段、未修改规则及 base�
     waitingForUser: { ...before.rules.waitingForUser, level: "error" },
     runCompleted: { ...before.rules.runCompleted, channels: [] },
   });
-  result.config.rules.toolFailed.channels.push("terminal");
+  const channels = result.config.rules.toolFailed.channels;
+  assert.ok(Array.isArray(channels));
+  channels.push("terminal");
   result.config.rules.waitingForUser.kinds.push("input");
   assert.deepEqual(base, before, "校验和修改合并结果都不能污染 base");
 
@@ -210,6 +215,7 @@ await step("C6 providers：重复 id / 缺 type / options 非对象报错；非�
 await step("C6c 邮箱默认关闭、稀疏 options 继承，旧用户 providers 数组兼容", () => {
   const defaults = config.defaultConfig();
   const email = defaults.providers.find((provider) => provider.id === "email");
+  assert.ok(email);
   assert.equal(email.enabled, false);
   assert.deepEqual(email.options.to, []);
   assert.equal(email.options.from, "");
@@ -230,10 +236,11 @@ await step("C6c 邮箱默认关闭、稀疏 options 继承，旧用户 providers
 });
 
 await step("C6d 逐项保存邮箱参数不丢本机渠道，显式关闭与自定义渠道语义保留", async () => {
-  const settings = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "settings-state.ts")).href);
+  const settings = await import("../src/settings-state.ts");
   const agentDir = cleanAgentDir("email-sparse-save");
-  for (const [field, value] of [["from", "sender@qq.com"], ["to", ["recipient@example.org"]]]) {
-    const raw = config.readUserConfigRaw(agentDir).raw;
+  const options = [["from", "sender@qq.com"], ["to", ["recipient@example.org"]]] as const;
+  for (const [field, value] of options) {
+    const raw = readRawFile(agentDir);
     const result = config.writeUserDefault(agentDir, settings.providerOptionUserFilePatch(raw, "email", "email", field, value));
     assert.equal(result.ok, true);
     const loaded = config.loadConfig({ agentDir }).config;
@@ -242,13 +249,14 @@ await step("C6d 逐项保存邮箱参数不丢本机渠道，显式关闭与自�
     assert.equal(loaded.rules.runCompleted.channels, "inherit", "保存邮箱参数不改变规则继承");
     assert.deepEqual(loaded.channels, ["terminal"], "不自动启用远程路由");
   }
-  let raw = config.readUserConfigRaw(agentDir).raw;
+  let raw = readRawFile(agentDir);
+  assert.ok(Array.isArray(raw?.providers));
   assert.equal(raw.providers.length, 1, "写盘保持稀疏，不固化本机默认");
   assert.equal(config.writeUserDefault(agentDir, settings.channelUserFilePatch(raw, "email", "email", true)).ok, true);
   let loaded = config.loadConfig({ agentDir }).config;
   assert.equal(loaded.providers.find((p) => p.id === "terminal")?.enabled, true);
   assert.equal(loaded.providers.find((p) => p.id === "email")?.enabled, true);
-  raw = config.readUserConfigRaw(agentDir).raw;
+  raw = readRawFile(agentDir);
   config.writeUserDefault(agentDir, settings.channelUserFilePatch(raw, "terminal", "terminal", false));
   loaded = config.loadConfig({ agentDir }).config;
   assert.equal(loaded.providers.find((p) => p.id === "terminal")?.enabled, false, "不得复活显式关闭的本机渠道");
@@ -353,7 +361,7 @@ await step("C11 writeUserDefault：稀疏写盘只动这一项，保留其它原
   const result = config.writeUserDefault(agentDir, { coalesce: { windowMs: 0 } });
   assert.equal(result.ok, true, `写盘应成功: ${JSON.stringify(result.problems)}`);
   assert.deepEqual(
-    config.readUserConfigRaw(agentDir).raw,
+    readRawFile(agentDir),
     { content: { mode: "full" }, futureTop: 7, coalesce: { windowMs: 0 } },
     "只应新增这一项并保留原文其它字段",
   );
@@ -429,7 +437,7 @@ await step("C13 API 独立校验/降级、敏感值不进入错误说明", () =>
 fs.rmSync(TMP, { recursive: true, force: true });
 
 for (const item of failures) {
-  console.error(`\n[FAIL] ${item.name}\n${item.error?.stack ?? item.error}`);
+  console.error(`\n[FAIL] ${item.name}\n${item.error instanceof Error ? item.error.stack ?? item.error.message : String(item.error)}`);
 }
 
 if (failures.length === 0) {

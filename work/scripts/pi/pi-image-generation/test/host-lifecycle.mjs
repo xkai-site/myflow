@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
-import { resolveSdkUrl, siblingEntry } from './sdk.mjs';
+import { resolveSdkUrl, siblingEntry } from './sdk.ts';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mkdtemp, rm, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

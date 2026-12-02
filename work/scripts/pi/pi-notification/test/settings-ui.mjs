@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { resolvePiPackageEntry, resolveSdkEntry } from "./sdk-path.mjs";
+import { resolvePiPackageEntry, resolveSdkEntry } from "./sdk-path.ts";
 const sdkEntry = resolveSdkEntry();
 const { createJiti } = createRequire(sdkEntry)("jiti");
 const jiti = createJiti(import.meta.url, { moduleCache: false, fsCache: false, alias: {

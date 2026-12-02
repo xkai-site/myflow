@@ -200,7 +200,7 @@ export async function runLifecycleHostChecks({t,harness,jiti,sdk,dir,token,bytes
  // probes so their intentionally retained guards/traces cannot contaminate other tests.
  for(const phase of ['fetch','body'])await t.test(`permanent ${phase} hang: UI closed, execution retained across reload, no retry`,async()=>{
   const {stdout,stderr}=await promisify(execFile)(process.execPath,
-   ['--unhandled-rejections=strict',fileURLToPath(new URL('./hanging-lifecycle-host.mjs',import.meta.url)),sdk,phase],
+   ['--unhandled-rejections=strict',fileURLToPath(new URL('./hanging-lifecycle-host.ts',import.meta.url)),sdk,phase],
    {timeout:15000,env:{...process.env}});
   assert.match(stdout,/permanent-hang safety passed/);assert.equal(stderr,'');
  });

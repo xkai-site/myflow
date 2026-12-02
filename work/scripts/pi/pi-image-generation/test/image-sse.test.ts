@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseSse, readImageSse } from "../src/image-sse.ts";
-import { imageFixtures } from "./image-fixtures.mjs";
-import { advancedFixtures } from "./advanced-fixtures.mjs";
+import { imageFixtures } from "./image-fixtures.ts";
+import { advancedFixtures } from "./advanced-fixtures.ts";
 const f=await advancedFixtures();
 const completedPng=f.image(f.original);
 const png={data:imageFixtures.png.data,mimeType:imageFixtures.png.mimeType};

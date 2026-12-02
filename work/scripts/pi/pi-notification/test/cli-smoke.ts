@@ -24,13 +24,14 @@
 
 import "./fixtures/isolate-keyring.cjs";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
+import type { MessageEnvelope } from "../src/types.ts";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readSdkVersion, resolvePiLaunch } from "./sdk-path.mjs";
+import { readSdkVersion, resolvePiLaunch } from "./sdk-path.ts";
 
 const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
 const PLUGIN_ENTRY = path.join(PLUGIN_DIR, "extensions", "index.ts");
@@ -42,8 +43,8 @@ if (process.env.PI_SKIP_CLI === "1") {
   process.exit(0);
 }
 
-const piLaunch = resolvePiLaunch();
-if (!piLaunch) {
+const resolvedLaunch = resolvePiLaunch();
+if (!resolvedLaunch) {
   console.error(
     "找不到 `pi` 可执行文件。请把它装进 PATH，或用 PI_BIN 指定路径，"
     + "或设置 PI_SKIP_CLI=1 只跑 SDK 回归。",
@@ -51,26 +52,45 @@ if (!piLaunch) {
   process.exit(1);
 }
 
+const piLaunch = resolvedLaunch;
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-notify-cli-"));
 const AGENT_DIR = path.join(TMP, "agent");
 fs.mkdirSync(AGENT_DIR, { recursive: true });
 fs.writeFileSync(path.join(AGENT_DIR, "settings.json"), "{}\n");
 fs.writeFileSync(path.join(AGENT_DIR, "models.json"), JSON.stringify({ providers: {} }));
 
-const failures = [];
+const failures: { name: string; error: unknown }[] = [];
 
-async function step(name, run) {
+async function step(name: string, run: () => Promise<void>): Promise<void> {
   try {
     await run();
     console.log(`  ✓ ${name}`);
   } catch (error) {
     failures.push({ name, error });
     console.log(`  ✗ ${name}`);
-    console.log(`    ${error?.message ?? error}`);
+    console.log(`    ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
-function readJsonl(file) {
+interface PluginLogRow {
+  event: string;
+  level?: string;
+  kind?: string;
+  reason?: string;
+  message?: string;
+  mode?: string;
+  providerId?: string;
+  args?: string;
+  status?: string;
+  ok?: boolean;
+  skipped?: boolean;
+  enabled?: boolean;
+  degraded?: boolean;
+  silenced?: boolean;
+  sources?: string[];
+}
+
+function readJsonl<T>(file: string): T[] {
   if (!fs.existsSync(file)) return [];
   const text = fs.readFileSync(file, "utf8");
   if (text.trim() === "") return [];
@@ -80,8 +100,29 @@ function readJsonl(file) {
     .map((line) => JSON.parse(line));
 }
 
+interface CliOptions {
+  label: string;
+  args: string[];
+  userConfig?: object | string;
+  preserveConfig?: boolean;
+  asyncLaunch?: boolean;
+  extraEnv?: NodeJS.ProcessEnv;
+}
+
+interface CliExit {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  error?: Error;
+  stdout: string | null;
+  stderr: string | null;
+}
+
+type CliRun = CliExit & { stdout: string; stderr: string; probe: { ev: string }[]; plugin: PluginLogRow[] };
+
 /** Runs the real CLI once; returns stdout/stderr/exit code plus both JSONL logs. */
-function runPi({ label, args, userConfig, preserveConfig = false, asyncLaunch = false, extraEnv = {} }) {
+function runPi(options: CliOptions & { asyncLaunch: true }): Promise<CliRun>;
+function runPi(options: CliOptions & { asyncLaunch?: false }): CliRun;
+function runPi({ label, args, userConfig, preserveConfig = false, asyncLaunch = false, extraEnv = {} }: CliOptions): CliRun | Promise<CliRun> {
   const configDir = path.join(AGENT_DIR, "pi-notification");
   const configFile = path.join(configDir, "config.json");
   if (preserveConfig) {
@@ -108,14 +149,23 @@ function runPi({ label, args, userConfig, preserveConfig = false, asyncLaunch = 
     PI_NOTIFY_LOG_FILE: pluginLog,
     ...extraEnv,
   };
-  const options = { cwd: TMP, env, encoding: "utf8", timeout: 120_000, windowsHide: true, shell: piLaunch.shell };
-  const collect = (result) => ({ status: result.status, signal: result.signal, error: result.error,
-    stdout: result.stdout ?? "", stderr: result.stderr ?? "", probe: readJsonl(probeLog), plugin: readJsonl(pluginLog) });
+  const options: SpawnSyncOptionsWithStringEncoding = { cwd: TMP, env, encoding: "utf8", timeout: 120_000, windowsHide: true, shell: piLaunch.shell };
+  const collect = (result: CliExit): CliRun => ({
+    status: result.status,
+    signal: result.signal,
+    error: result.error,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+    probe: readJsonl(probeLog),
+    plugin: readJsonl(pluginLog),
+  });
   if (asyncLaunch) {
     // Keep the parent event loop alive to serve loopback HTTP while the real CLI runs.
-    return new Promise((resolve) => {
-      const child = spawn(piLaunch.command, [...piLaunch.args, ...args], options);
-      let stdout = "", stderr = "", error;
+    return new Promise<CliRun>((resolve) => {
+      const child = spawn(piLaunch.command, [...piLaunch.args, ...args], { ...options, stdio: "pipe" });
+      let stdout = "";
+      let stderr = "";
+      let error: Error | undefined;
       child.stdout.on("data", (chunk) => { stdout += chunk; });
       child.stderr.on("data", (chunk) => { stderr += chunk; });
       child.on("error", (err) => { error = err; });
@@ -133,7 +183,7 @@ const EXTENSIONS = ["-e", PROBE_ENTRY, "-e", PLUGIN_ENTRY];
  * not a plugin problem, so the assertions are kept separate: exit code 1 is allowed, but the
  * plugin must not log an error or crash.
  */
-function assertFailedRunExit(label, run) {
+function assertFailedRunExit(label: string, run: CliRun): void {
   assert.equal(run.error, undefined, `${label}: 启动失败 ${run.error?.message ?? ""}`);
   assert.equal(run.status, 1, `${label}: provider 失败时 print 模式应以 1 退出，实际 ${run.status}`);
   assert.doesNotMatch(run.stderr, /(TypeError|RangeError|AssertionError|Unhandled)/, `${label}: stderr 出现崩溃
@@ -146,7 +196,7 @@ ${run.stderr}`);
   assert.deepEqual(deliveryErrors, [], `${label}: 投递失败被记为插件错误`);
 }
 
-function assertCleanExit(label, run) {
+function assertCleanExit(label: string, run: CliRun): void {
   assert.equal(run.error, undefined, `${label}: 启动失败 ${run.error?.message ?? ""}`);
   assert.equal(run.status, 0, `${label}: exit=${run.status} signal=${run.signal}\n${run.stderr}`);
   assert.doesNotMatch(
@@ -243,7 +293,7 @@ await step("H 假 provider + 真实 prompt：投递 1 条 run_completed", async 
   // The local channel must degrade to noop and say why in the log, without reporting an error.
   const degraded = run.plugin.filter((row) => row.event === "channel_degraded");
   assert.equal(degraded.length, 1, "H: 非 TTY 下应记录一次渠道降级");
-  assert.match(degraded[0].reason, /TTY/);
+  assert.match(degraded[0].reason ?? "", /TTY/);
 });
 
 await step("I /notify（单一入口）：真实 CLI 下可派发、退出干净、stdout 未被污染", async () => {
@@ -308,7 +358,7 @@ await step("J 用户级配置 enabled=false 在真实 CLI 下生效（一条通�
   const loaded = run.plugin.filter((row) => row.event === "config_loaded").at(-1);
   assert.ok(loaded, "J: 缺少 config_loaded 记录");
   assert.equal(loaded.enabled, false);
-  assert.ok(loaded.sources.some((item) => item.endsWith("config.json")), `J: 未记录配置来源 ${JSON.stringify(loaded.sources)}`);
+  assert.ok(loaded.sources?.some((item) => item.endsWith("config.json")), `J: 未记录配置来源 ${JSON.stringify(loaded.sources)}`);
 });
 
 await step("K 配置损坏时降级，但失败通知仍能发出（不静默全关）", async () => {
@@ -324,7 +374,7 @@ await step("K 配置损坏时降级，但失败通知仍能发出（不静默全
   });
   assertFailedRunExit("K", run);
   const loaded = run.plugin.filter((row) => row.event === "config_loaded").at(-1);
-  assert.equal(loaded.degraded, true, "K: 非法配置未标记降级");
+  assert.equal(loaded?.degraded, true, "K: 非法配置未标记降级");
   const sent = run.plugin.filter((row) => row.event === "delivery");
   assert.equal(sent.length, 1, `K: 降级后失败通知丢失: ${JSON.stringify(sent)}`);
   assert.equal(sent[0].kind, "run_failed");
@@ -350,7 +400,7 @@ await step("L --no-notify：本会话静默，一条都不发（且不改写配�
     "L: --no-notify 下仍在投递",
   );
   const startup = run.plugin.filter((row) => row.event === "plugin_session_start").at(-1);
-  assert.equal(startup.silenced, true, "L: 插件未记录静默标志");
+  assert.equal(startup?.silenced, true, "L: 插件未记录静默标志");
 });
 
 await step("M 旧 /notify off 不再写盘（写盘只发生在设置界面的 Ctrl+S）", async () => {
@@ -374,8 +424,8 @@ await step("M2 稀疏用户默认跨进程生效：预置的单项默认决定�
   assert.ok(run.probe.map((row) => row.ev).includes("settled_enter"), "M2: 这轮根本没跑起来");
   assert.equal(run.plugin.filter((row) => row.event === "delivery").length, 0, "M2: 稀疏用户默认未生效");
   const loaded = run.plugin.filter((row) => row.event === "config_loaded").at(-1);
-  assert.equal(loaded.enabled, true, "M2: 未保存的字段应继续跟随出厂默认");
-  assert.ok(loaded.sources.some((item) => item.endsWith("config.json")), `M2: 未记录配置来源 ${JSON.stringify(loaded.sources)}`);
+  assert.equal(loaded?.enabled, true, "M2: 未保存的字段应继续跟随出厂默认");
+  assert.ok(loaded?.sources?.some((item) => item.endsWith("config.json")), `M2: 未记录配置来源 ${JSON.stringify(loaded.sources)}`);
 });
 
 await step("N 非 TUI 的 /notify 在 stderr 输出路径/值，stdout 保持干净", async () => {
@@ -390,14 +440,21 @@ await step("N 非 TUI 的 /notify 在 stderr 输出路径/值，stdout 保持干
 });
 
 // Real print/json CLI pushes, with stdout remaining the host protocol rather than our API.
-const apiRequests = [];
+const apiRequests: MessageEnvelope[] = [];
 const apiServer = http.createServer((req, res) => {
-  let body = ""; req.on("data", (chunk) => { body += chunk; });
-  req.on("end", () => { apiRequests.push(JSON.parse(body)); res.writeHead(202); res.end(); });
+  let body = "";
+  req.on("data", (chunk) => { body += chunk; });
+  req.on("end", () => {
+    apiRequests.push(JSON.parse(body));
+    res.writeHead(202);
+    res.end();
+  });
 });
-await new Promise((resolve) => apiServer.listen(0, "127.0.0.1", resolve));
+await new Promise<void>((resolve) => apiServer.listen(0, "127.0.0.1", resolve));
 try {
-  const userConfig = { enabled: false, api: { enabled: true, url: `http://127.0.0.1:${apiServer.address().port}/messages`, maxRetries: 0 }, shutdownFlushMs: 1000 };
+  const bound = apiServer.address();
+  assert.ok(bound && typeof bound === "object");
+  const userConfig = { enabled: false, api: { enabled: true, url: `http://127.0.0.1:${bound.port}/messages`, maxRetries: 0 }, shutdownFlushMs: 1000 };
   for (const mode of ["print", "json"]) {
     await step(`O ${mode} CLI：HTTP 可工作，stdout 无额外消息/OSC`, async () => {
       const before = apiRequests.length;
@@ -408,7 +465,7 @@ try {
       assert.equal(run.plugin.filter((row) => row.event === "delivery").length, 0);
       const messages = apiRequests.slice(before);
       assert.equal(messages.filter((item) => item.type === "run.settled").length, 1);
-      assert.equal(messages.find((item) => item.type === "run.settled").data.status, "completed");
+      assert.equal(messages.find((item) => item.type === "run.settled")?.data.status, "completed");
       assert.doesNotMatch(run.stdout, /pi-notification|schemaVersion|\u001b|7501/);
       if (mode === "json") for (const line of run.stdout.split("\n").filter(Boolean)) assert.doesNotThrow(() => JSON.parse(line));
     });
@@ -424,12 +481,15 @@ try {
       assert.ok(run.plugin.some((row) => row.event === "run_settled" && row.status === "completed"));
     }
   });
-} finally { apiServer.closeAllConnections(); await new Promise((resolve) => apiServer.close(resolve)); }
+} finally {
+  apiServer.closeAllConnections();
+  await new Promise<void>((resolve, reject) => apiServer.close((error) => error ? reject(error) : resolve()));
+}
 
 // ---------------------------------------------------------------------------
 
 for (const item of failures) {
-  console.error(`\n[FAIL] ${item.name}\n${item.error?.stack ?? item.error}`);
+  console.error(`\n[FAIL] ${item.name}\n${item.error instanceof Error ? item.error.stack ?? item.error.message : String(item.error)}`);
 }
 
 if (failures.length === 0) {

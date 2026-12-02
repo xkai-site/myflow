@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { imageFixtures } from './image-fixtures.mjs';
+import { imageFixtures } from './image-fixtures.ts';
 import { writeFile, rm, readdir } from 'node:fs/promises';
 import { runLifecycleHostChecks } from './lifecycle-host.mjs';
 import { runNativeHostChecks } from './native-host.mjs';

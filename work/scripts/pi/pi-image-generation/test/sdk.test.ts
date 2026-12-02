@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { resolveSdkEntry, resolveSdkUrl, siblingEntry } from "./sdk.mjs";
+import { resolveSdkEntry, resolveSdkUrl, siblingEntry } from "./sdk.ts";
 
 test("host tests resolve explicit paths, URLs, managed releases and PATH installations", () => {
   const root = mkdtempSync(path.join(tmpdir(), "pi-sdk 测试 "));

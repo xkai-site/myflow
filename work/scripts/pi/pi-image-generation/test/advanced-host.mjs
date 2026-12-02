@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { cp, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { advancedFixtures, svgXml, svgImage } from './advanced-fixtures.mjs';
+import { advancedFixtures, svgXml, svgImage } from './advanced-fixtures.ts';
 
 const until=async predicate=>{
  const end=performance.now()+3000;

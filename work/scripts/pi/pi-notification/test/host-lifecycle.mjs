@@ -32,7 +32,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { readSdkVersion, resolveSdkEntry, sdkUrl } from "./sdk-path.mjs";
+import { readSdkVersion, resolveSdkEntry, sdkUrl } from "./sdk-path.ts";
 
 const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
 const PLUGIN_ENTRY = path.join(PLUGIN_DIR, "extensions", "index.ts");

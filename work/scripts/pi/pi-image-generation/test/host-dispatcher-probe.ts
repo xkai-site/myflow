@@ -1,12 +1,13 @@
 // Explicit, local-only slow probe. Not part of npm test. No credentials or external requests.
-// node test/host-dispatcher-probe.mjs --direct|--tunnel [host dispatcher file URL]
+// node test/host-dispatcher-probe.ts --direct|--tunnel [host dispatcher file URL]
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { connect } from 'node:net';
+import { createServer, type Server } from 'node:http';
+import { connect, type Socket } from 'node:net';
 import { createRequire } from 'node:module';
 import { channel } from 'node:diagnostics_channel';
 import { requestImageJson } from '../src/http.ts';
-import { resolveSdkUrl } from './sdk.mjs';
+import type { ImageRequestDiagnostic } from '../src/diagnostics.ts';
+import { resolveSdkUrl } from './sdk.ts';
 
 const mode = process.argv[2];
 if (!['--direct', '--tunnel'].includes(mode)) throw new Error('Choose --direct or --tunnel; each waits 70 seconds locally.');
@@ -15,24 +16,38 @@ if (!hostUrl.startsWith('file:')) throw new Error('Host module must be a local f
 // These changes are confined to this standalone child process, never persisted.
 for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'NO_PROXY', 'no_proxy']) delete process.env[key];
 const requireHost = createRequire(hostUrl);
-const undici = requireHost('undici');
-const { configureHttpDispatcher, DEFAULT_HTTP_IDLE_TIMEOUT_MS } = await import(hostUrl);
-const timers = new Set();
-const sockets = new Set();
+type Dispatcher = { destroy(): Promise<void> };
+const undici: { fetch: typeof fetch; getGlobalDispatcher(): Dispatcher } = requireHost('undici');
+const { configureHttpDispatcher, DEFAULT_HTTP_IDLE_TIMEOUT_MS }: {
+  configureHttpDispatcher(): void;
+  DEFAULT_HTTP_IDLE_TIMEOUT_MS: number;
+} = await import(hostUrl);
+const timers = new Set<ReturnType<typeof setTimeout>>();
+const sockets = new Set<Socket>();
 let calls = 0;
 let tunnels = 0;
-let diagnostic;
-let result;
-let serverBodyMs;
-let serverResponseMs;
-let started;
-const observedRequests = [];
-function observe({ request }) {
+let diagnostic: ImageRequestDiagnostic | undefined;
+let result: { passed: true } | { passed: false; error: string };
+let serverBodyMs: number | undefined;
+let serverResponseMs: number | undefined;
+let started: number;
+interface ObservedRequest {
+  method: string;
+  headersTimeout: number | null;
+  bodyTimeout: number | null;
+}
+const observedRequests: ObservedRequest[] = [];
+function observe(event: unknown): void {
   // Only method and timeout overrides, never headers, body, URL or socket details.
-  observedRequests.push({ method: request.method, headersTimeout: request.headersTimeout ?? null, bodyTimeout: request.bodyTimeout ?? null });
+  assert.ok(event && typeof event === 'object' && 'request' in event);
+  const { request } = event;
+  assert.ok(request && typeof request === 'object' && 'method' in request && typeof request.method === 'string');
+  const headersTimeout = 'headersTimeout' in request && typeof request.headersTimeout === 'number' ? request.headersTimeout : null;
+  const bodyTimeout = 'bodyTimeout' in request && typeof request.bodyTimeout === 'number' ? request.bodyTimeout : null;
+  observedRequests.push({ method: request.method, headersTimeout, bodyTimeout });
 }
 const events = channel('undici:request:create');
-function track(socket) {
+function track(socket: Socket): void {
   sockets.add(socket);
   socket.on('close', () => sockets.delete(socket));
   socket.on('error', () => {});
@@ -54,17 +69,32 @@ const server = createServer((req, res) => {
 server.on('connection', track);
 const proxy = createServer((_req, res) => { res.writeHead(405); res.end(); });
 proxy.on('connection', track);
-function listen(s) { return new Promise((resolve, reject) => { s.once('error', reject); s.listen(0, '127.0.0.1', resolve); }); }
-function close(s) { return new Promise(resolve => { if (!s.listening) return resolve(); s.close(resolve); }); }
-let dispatcher;
+function listen(server: Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      assert.ok(address && typeof address === 'object');
+      resolve(address.port);
+    });
+  });
+}
+
+function close(server: Server): Promise<void> {
+  return new Promise((resolve) => {
+    if (!server.listening) return resolve();
+    server.close(() => resolve());
+  });
+}
+let dispatcher: Dispatcher | undefined;
 try {
-  await listen(server);
-  const authority = `127.0.0.1:${server.address().port}`;
+  const port = await listen(server);
+  const authority = `127.0.0.1:${port}`;
   proxy.on('connect', (req, client, head) => {
     tunnels++;
     // Refuse any target except this test's own loopback server.
     if (req.url !== authority) { client.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
-    const upstream = connect({ host: '127.0.0.1', port: server.address().port });
+    const upstream = connect({ host: '127.0.0.1', port });
     track(upstream);
     client.on('close', () => upstream.destroy());
     upstream.on('error', () => client.destroy());
@@ -76,8 +106,8 @@ try {
     });
   });
   if (mode === '--tunnel') {
-    await listen(proxy);
-    process.env.HTTP_PROXY = process.env.HTTPS_PROXY = `http://127.0.0.1:${proxy.address().port}`;
+    const proxyPort = await listen(proxy);
+    process.env.HTTP_PROXY = process.env.HTTPS_PROXY = `http://127.0.0.1:${proxyPort}`;
   }
   configureHttpDispatcher();
   dispatcher = undici.getGlobalDispatcher();
@@ -100,7 +130,7 @@ try {
   result = { passed: true };
 } catch (error) {
   // Controlled local fixture: only emit a bounded message, not an arbitrary object/stack.
-  result = { passed: false, error: String(error.message).slice(0,1000) };
+  result = { passed: false, error: (error instanceof Error ? error.message : String(error)).slice(0, 1000) };
   process.exitCode = 1;
 } finally {
   events.unsubscribe(observe);

@@ -6,8 +6,15 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { resolveSdk } from "./sdk.mjs";
+import { resolveSdk } from "./sdk.ts";
 import { EDIT_RECOVERY } from "../extensions/index.ts";
+import type { AgentSession, ExtensionError, ToolRenderers, ToolResultEvent } from "@earendil-works/pi-coding-agent";
+import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
+
+type EditArgs = Parameters<ReturnType<typeof import("@earendil-works/pi-coding-agent").createEditTool>["execute"]>[1];
+type ToolComponent = typeof import("@earendil-works/pi-coding-agent").ToolExecutionComponent;
+type EditRendererResult = Parameters<InstanceType<ToolComponent>["updateResult"]>[0];
+type ToolTui = ConstructorParameters<ToolComponent>[5];
 
 const source = fileURLToPath(new URL("../extensions/index.ts", import.meta.url));
 const packageRoot = path.dirname(path.dirname(source));
@@ -20,7 +27,7 @@ const cwd = path.join(temporary, "workspace");
 mkdirSync(path.join(agentDir, "extensions"), { recursive: true });
 mkdirSync(cwd);
 
-const networkAttempts = [];
+const networkAttempts: string[] = [];
 const realFetch = globalThis.fetch;
 globalThis.fetch = (...args) => {
   networkAttempts.push(String(args[0]));
@@ -31,11 +38,11 @@ process.env.PI_SKIP_VERSION_CHECK = "1";
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.PI_CODING_AGENT_SESSION_DIR = path.join(temporary, "sessions");
 
-const sessions = [];
+const sessions: AgentSession[] = [];
 try {
   const sdkEntry = resolveSdk();
-  const sdk = await import(pathToFileURL(sdkEntry).href);
-  const ai = await import(pathToFileURL(path.resolve(path.dirname(sdkEntry), "../../pi-ai/dist/index.js")).href);
+  const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(pathToFileURL(sdkEntry).href);
+  const ai: typeof import("@earendil-works/pi-ai") = await import(pathToFileURL(path.resolve(path.dirname(sdkEntry), "../../pi-ai/dist/index.js")).href);
   const hostPackage = JSON.parse(readFileSync(path.join(path.dirname(sdkEntry), "..", "package.json"), "utf8"));
   console.log(`Host: Pi ${hostPackage.version}, ${process.version}, ${process.platform}`);
   assert.equal(hostPackage.version, "1.7.0", "Host regression tests require the exact Pi 1.7.0 SDK");
@@ -61,7 +68,7 @@ try {
   console.log("PASS alternative single-file auto-discovery (removed before package install)");
 
   const cliEntry = path.join(path.dirname(sdkEntry), "cli.js");
-  function cli(...args) {
+  function cli(...args: string[]): string {
     const output = execFileSync(process.execPath, [cliEntry, ...args], {
       cwd, env: process.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
     });
@@ -92,9 +99,9 @@ try {
   });
   const model = runtime.getModel("edit-recovery-test", "fixture");
   assert.ok(model);
-  const errors = [];
+  const errors: ExtensionError[] = [];
 
-  async function makeSession(enabled) {
+  async function makeSession(enabled: boolean) {
     const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: false });
     settingsManager.setRetryEnabled(false);
     settingsManager.setCompactionEnabled(false);
@@ -117,7 +124,7 @@ try {
   const baseline = await makeSession(false);
   const host = await makeSession(true);
   const session = host.session;
-  const declarations = (target) => target.agent.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
+  const declarations = (target: AgentSession) => target.agent.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
   const initialDeclarations = structuredClone(declarations(baseline.session));
   const initialPrompt = baseline.session.systemPrompt;
   assert.deepEqual(declarations(session), initialDeclarations);
@@ -135,11 +142,11 @@ try {
   let callNumber = 0;
   const zeroUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-  const messages = (content, stopReason) => ({ role: "assistant", content, stopReason,
+  const messages = (content: AssistantMessage["content"], stopReason: "toolUse" | "stop"): AssistantMessage => ({ role: "assistant", content, stopReason,
     api: model.api, provider: model.provider, model: model.id, usage: structuredClone(zeroUsage), timestamp: Date.now() });
 
-  let modelRequest = [];
-  async function execute(toolName, args) {
+  let modelRequest: Parameters<NonNullable<AgentSession["agent"]["streamFunction"]>>[1]["messages"] = [];
+  async function execute(toolName: "edit" | "bash", args: EditArgs | { command: string }): Promise<ToolResultMessage> {
     const id = `fixture-${++callNumber}`;
     const responses = [
       messages([{ type: "toolCall", id, name: toolName, arguments: args }], "toolUse"),
@@ -153,6 +160,7 @@ try {
       assert.ok(message, "Extension must not trigger extra model turns");
       const stream = ai.createAssistantMessageEventStream();
       stream.push({ type: "start", partial: message });
+      assert.ok(message.stopReason === "stop" || message.stopReason === "toolUse");
       stream.push({ type: "done", reason: message.stopReason, message });
       stream.end();
       return stream;
@@ -160,13 +168,13 @@ try {
     await session.prompt("Execute the deterministic offline tool fixture.");
     assert.equal(responseCount, 2, "Only the tool turn and normal final response are expected");
     const result = session.messages.find((message) => message.role === "toolResult" && message.toolCallId === id);
-    assert.ok(result, `Missing result for ${toolName}: ${session.getLastAssistantText()}`);
+    assert.ok(result?.role === "toolResult", `Missing result for ${toolName}: ${session.getLastAssistantText()}`);
     return result;
   }
-  const textOf = (result) => result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
-  const countHints = (result) => textOf(result).split("Edit recovery:").length - 1;
-  const toolResultSeenByModel = (toolCallId) => modelRequest
-    .filter((message) => message.role === "toolResult" && message.toolCallId === toolCallId)
+  const textOf = (result: Pick<ToolResultMessage, "content">): string => result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+  const countHints = (result: Pick<ToolResultMessage, "content">): number => textOf(result).split("Edit recovery:").length - 1;
+  const toolResultSeenByModel = (toolCallId: string): string => modelRequest
+    .filter((message): message is ToolResultMessage => message.role === "toolResult" && message.toolCallId === toolCallId)
     .flatMap((message) => message.content.filter((block) => block.type === "text").map((block) => block.text))
     .join("\n");
 
@@ -179,8 +187,9 @@ try {
   let result = await execute("edit", { path: "sample.txt", edits: [{ oldText: "header", newText: "updated header" }] });
   assert.equal(result.isError, false);
   assert.equal(countHints(result), 0);
-  assert.ok(result.details.diff);
-  assert.ok(result.details.patch);
+  const details = result.details;
+  assert.ok(details && typeof details === "object" && "diff" in details && details.diff);
+  assert.ok("patch" in details && details.patch);
   const successfulEdit = result;
   assert.equal(readFileSync(target, "utf8"), original.replace("header", "updated header"));
   console.log("PASS real native edit success: no hint, normal result/diff preserved");
@@ -202,21 +211,24 @@ try {
   const renderersEntry = path.join(path.dirname(sdkEntry), "core", "tools", "renderers", "index.js");
   assert.ok(existsSync(renderersEntry), "Pi 1.7.0 must expose built-in renderers");
   assert.equal(typeof sdk.ToolExecutionComponent, "function", "Pi 1.7.0 must export ToolExecutionComponent");
-  const { withBuiltInRenderers } = await import(pathToFileURL(renderersEntry).href);
+  const { withBuiltInRenderers }: {
+    withBuiltInRenderers(name: string, definition: ReturnType<AgentSession["getToolDefinition"]>): ToolRenderers | undefined;
+  } = await import(pathToFileURL(renderersEntry).href);
   sdk.initTheme("dark", false);
   const resolved = session.extensionRunner.resolveToolRenderers("edit", () => withBuiltInRenderers("edit", session.getToolDefinition("edit")));
   const native = withBuiltInRenderers("edit", session.getToolDefinition("edit"));
   assert.ok(resolved?.renderResult && native?.renderResult);
-  const strip = (line) => line.replace(/\x1b\[[0-9;]*m/g, "");
-  const drawEdit = async (edit, toolResult, definition, width, expanded) => {
+  const strip = (line: string): string => line.replace(/\x1b\[[0-9;]*m/g, "");
+  const drawEdit = async (edit: EditArgs["edits"][number], toolResult: EditRendererResult, definition: ToolRenderers, width: number, expanded: boolean) => {
     const renderRequests = new EventEmitter();
+    const display: Pick<ToolTui, "requestRender"> = { requestRender: () => { renderRequests.emit("render"); } };
     const component = new sdk.ToolExecutionComponent(
       "edit",
       "render-check",
       { path: "sample.txt", edits: [edit] },
       { outputPad: 1 },
       definition,
-      { requestRender: () => renderRequests.emit("render") },
+      display as ToolTui, // Only the renderer's repaint callback is needed; never start a terminal.
       cwd,
     );
     component.setExpanded(expanded);
@@ -240,7 +252,7 @@ try {
   const ambiguous = { oldText: "value=old", newText: "value=new" };
   const successful = { oldText: "header", newText: "updated header" };
   // Use persisted-format details, as the TUI does when replaying an edit after resume.
-  const savedResult = JSON.parse(JSON.stringify(successfulEdit));
+  const savedResult: EditRendererResult = JSON.parse(JSON.stringify(successfulEdit));
   for (const width of [40, 70, 110]) {
     for (const expanded of [false, true]) {
       const drawn = await drawEdit(ambiguous, result, resolved, width, expanded);
@@ -281,10 +293,13 @@ try {
     ["missing-file", { path: "missing.txt", edits: [{ oldText: "x", newText: "y" }] }],
     ["empty-oldText", { path: "sample.txt", edits: [{ oldText: "", newText: "x" }] }],
     ["overlap", { path: "sample.txt", edits: [{ oldText: "first\nvalue=old", newText: "x" }, { oldText: "value=old", newText: "y" }] }],
-  ]) {
-    let nativeError;
+  ] satisfies [string, EditArgs][]) {
+    let nativeError: string | undefined;
     try { await sdk.createEditTool(cwd).execute(`raw-${name}`, args); }
-    catch (error) { nativeError = error.message; }
+    catch (error) {
+      assert.ok(error instanceof Error);
+      nativeError = error.message;
+    }
     assert.ok(nativeError);
     const before = readFileSync(target, "utf8");
     result = await execute("edit", args);
@@ -296,17 +311,19 @@ try {
   console.log("PASS other native edit failures are byte-identical to native diagnostics");
 
   // Exercise the real chained runner, including the structuredContent drop rule.
-  const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
-  const synthetic = {
+  const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" } as const;
+  const synthetic: ToolResultEvent = {
     type: "tool_result", toolName: "edit", toolCallId: "structured", parentToolCallId: "parent",
     input: {}, isError: true, content: [{ type: "text", text: "Each oldText must be unique." }, image],
     details: { keep: "details" }, structuredContent: { keep: "structured" }, usage: zeroUsage,
   };
   const enhanced = await session.extensionRunner.emitToolResult(synthetic);
+  assert.ok(enhanced);
   assert.equal(enhanced.isError, true);
   assert.equal(enhanced.details, synthetic.details);
   assert.equal(enhanced.structuredContent, synthetic.structuredContent);
   assert.equal(enhanced.usage, synthetic.usage);
+  assert.ok(enhanced.content);
   assert.equal(enhanced.content[1], image);
   assert.equal(await session.extensionRunner.emitToolResult({ ...synthetic, ...enhanced }), undefined);
   assert.equal(synthetic.content.length, 2);

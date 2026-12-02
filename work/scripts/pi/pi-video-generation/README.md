@@ -154,9 +154,9 @@ npm run test:host
 npm test
 ```
 
-`test:unit` 使用模拟请求，并执行 `test/sdk.test.mjs` 的 SDK 定位回归；`test:host` 使用完整的已安装 Pi 1.7.0 SDK 及其依赖，检查 TUI/RPC 结果与历史链接的渲染。`npm test` 依次执行两者。本插件运行时通过 Pi 加载，无额外运行时 npm 依赖。
+`test:unit` 使用模拟请求，并执行 `test/sdk.test.ts` 的 SDK 定位回归；`test:host` 使用完整的已安装 Pi 1.7.0 SDK 及其依赖，检查 TUI/RPC 结果与历史链接的渲染。`npm test` 依次执行两者。本插件运行时通过 Pi 加载，无额外运行时 npm 依赖。
 
-`test/sdk.mjs` 按命令行第二个参数 → `PI_SDK` → 本插件可解析的包 → Pi 托管安装 → PATH 定位 SDK。参数可为 `dist/index.js` 的绝对路径或 `file://` URL；其它安装方式可用 PowerShell 的 `$env:PI_SDK` 指定实际入口。全部测试与辅助文件位于本插件的 `test/`，复制本插件目录后即可独立测试。
+`test/sdk.ts` 按命令行第二个参数 → `PI_SDK` → 本插件可解析的包 → Pi 托管安装 → PATH 定位 SDK。参数可为 `dist/index.js` 的绝对路径或 `file://` URL；其它安装方式可用 PowerShell 的 `$env:PI_SDK` 指定实际入口。全部测试与辅助文件位于本插件的 `test/`，复制本插件目录后即可独立测试。
 
 测试覆盖适配器、超时、配置错误、URL 校验与结果渲染，使用模拟请求和临时文件；真实生成服务、账号权限、费用及人工 TUI 操作由实际环境验证。
 

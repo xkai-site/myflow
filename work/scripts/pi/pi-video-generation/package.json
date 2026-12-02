@@ -6,8 +6,8 @@
   "license": "MIT",
   "scripts": {
     "test": "npm run test:unit && npm run test:host",
-    "test:unit": "node --test test/*.test.ts test/sdk.test.mjs",
-    "test:host": "node test/output-preview.mjs",
+    "test:unit": "node --test test/*.test.ts",
+    "test:host": "node test/output-preview.ts",
     "test:adapters": "node --test test/adapters.test.ts"
   },
   "keywords": [

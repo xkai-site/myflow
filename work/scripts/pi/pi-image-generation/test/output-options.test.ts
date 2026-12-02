@@ -6,7 +6,7 @@ import { buildOpenAICodexRequest, generateOpenAICodexImages } from "../src/opena
 import { buildAliWanRequest } from "../src/ali-wan-images.ts";
 import { parameterItems, policyLabel, selectParameters } from "../src/tui-options.ts";
 import { getModel, readTestConfig } from "./config-helpers.ts";
-import { imageFixtures } from "./image-fixtures.mjs";
+import { imageFixtures } from "./image-fixtures.ts";
 
 const config = await readTestConfig();
 const model = getModel(config, "openai-flare-26");

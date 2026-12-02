@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { advancedFixtures } from "./advanced-fixtures.mjs";
+import { advancedFixtures } from "./advanced-fixtures.ts";
 import { getModel, readTestConfig } from "./config-helpers.ts";
 import { parseImageCommand, resolveImageCommand } from "../src/command.ts";
 import { normalizeNativeOutput, validateImageConfig } from "../src/model-config.ts";

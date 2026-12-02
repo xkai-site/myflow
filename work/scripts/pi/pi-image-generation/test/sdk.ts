@@ -7,10 +7,16 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const packageEntry = path.join("node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.js");
 
-export function resolveSdkEntry({ candidate, from = import.meta.url, env = process.env } = {}) {
+interface SdkLocation {
+  candidate?: string;
+  from?: string | URL;
+  env?: NodeJS.ProcessEnv;
+}
+
+export function resolveSdkEntry({ candidate, from = import.meta.url, env = process.env }: SdkLocation = {}): string {
   const explicit = candidate || env.PI_SDK;
   if (explicit) {
-    const entry = String(explicit).startsWith("file:") ? fileURLToPath(explicit) : path.resolve(explicit);
+    const entry = explicit.startsWith("file:") ? fileURLToPath(explicit) : path.resolve(explicit);
     if (!existsSync(entry)) throw new Error(`Pi SDK entry does not exist: ${entry}`);
     return entry;
   }
@@ -33,11 +39,11 @@ export function resolveSdkEntry({ candidate, from = import.meta.url, env = proce
   throw new Error("Cannot locate Pi SDK; set PI_SDK to pi-coding-agent/dist/index.js.");
 }
 
-export function resolveSdkUrl(options) {
+export function resolveSdkUrl(options?: SdkLocation): string {
   return pathToFileURL(resolveSdkEntry(options)).href;
 }
 
-export function siblingEntry(sdk, name) {
+export function siblingEntry(sdk: string | URL, name: string): string {
   const require = createRequire(sdk);
   try { return require.resolve(name); } catch {
     // Some Pi packages expose only an ESM import entry, which require.resolve cannot select.

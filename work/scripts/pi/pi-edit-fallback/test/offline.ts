@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveSdk } from "./sdk.mjs";
+import { resolveSdk } from "./sdk.ts";
 
 const sdk = resolveSdk();
 const compiler = process.env.PI_TSC && path.resolve(process.env.PI_TSC);
@@ -20,8 +20,8 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const temporary = mkdtempSync(path.join(tmpdir(), "pi-edit-fallback-offline-"));
 const clean = path.join(temporary, "pi-edit-fallback");
 const attempts = path.join(temporary, "network-attempts.log");
-const lines = [];
-function log(text) {
+const lines: string[] = [];
+function log(text: string) {
   let safe = text;
   for (const [value, replacement] of [[temporary, "<clean-room>"], [path.dirname(path.dirname(sdk)), "<pi-sdk>"]]) {
     safe = safe.replaceAll(value, replacement).replaceAll(value.replaceAll("\\", "/"), replacement);
@@ -42,7 +42,7 @@ try {
   writeFileSync(npmConfig, "");
   writeFileSync(globalNpmConfig, "");
   writeFileSync(attempts, "");
-  const env = {};
+  const env: NodeJS.ProcessEnv = {};
   const allowed = new Set(["path", "systemroot", "windir", "comspec", "pathext", "temp", "tmp", "systemdrive", "processor_architecture", "number_of_processors"]);
   for (const [key, value] of Object.entries(process.env)) if (allowed.has(key.toLowerCase())) env[key] = value;
   Object.assign(env, {
@@ -59,11 +59,11 @@ try {
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(temporary, "gitconfig"),
     CI: "1", NO_COLOR: "1",
   });
-  const run = (args) => spawnSync(process.execPath, args, { cwd: clean, env, encoding: "utf8" });
+  const run = (args: string[]) => spawnSync(process.execPath, args, { cwd: clean, env, encoding: "utf8" });
   log(`Offline verification: ${new Date().toISOString()}`);
   log(`Platform: ${process.platform}/${process.arch}; Node ${process.version}`);
   log(`Pi: ${JSON.parse(readFileSync(path.join(path.dirname(sdk), "..", "package.json"), "utf8")).version}`);
-  for (const [label, args] of [["npm", [npm, "--version"]], ["TypeScript", [compiler, "--version"]]]) {
+  for (const [label, args] of [["npm", [npm, "--version"]], ["TypeScript", [compiler, "--version"]]] satisfies [string, string[]][]) {
     const result = run(args);
     if (result.error) throw result.error;
     assert.equal(result.status, 0, result.stderr);
@@ -79,7 +79,12 @@ try {
   assert.equal(readFileSync(attempts, "utf8").trim().split("\n").length, 4);
   writeFileSync(attempts, "");
   log("PASS network guard self-check: fetch, TCP, HTTPS and DNS blocked; probe counters reset.");
-  for (const [label, args] of [["npm test", [npm, "test"]], ["npm run test:host", [npm, "run", "test:host"]], ["npm run typecheck", [npm, "run", "typecheck"]]]) {
+  const checks: [label: string, args: string[]][] = [
+    ["npm test", [npm, "test"]],
+    ["npm run test:host", [npm, "run", "test:host"]],
+    ["npm run typecheck", [npm, "run", "typecheck"]],
+  ];
+  for (const [label, args] of checks) {
     log(`\n$ ${label}`);
     const result = run(args);
     log(`${result.stdout ?? ""}${result.stderr ?? ""}`.trimEnd());
@@ -91,7 +96,7 @@ try {
   log("\nPASS all three commands; zero network attempts in Node processes (including npm/CLI children).");
   log("Scope: application-level network guard, not OS-level network isolation; no real model or interactive TUI used.");
 } catch (error) {
-  log(`FAIL ${error.stack ?? error}`);
+  log(`FAIL ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
   process.exitCode = 1;
 } finally {
   if (report) {

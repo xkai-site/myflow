@@ -1,34 +1,66 @@
 /** Offline credential contracts. No SDK, native binding, SMTP, DNS or user configuration. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { createQqCredentials, QQ_AUTH_ENV } from "../src/mail/credentials.ts";
+import { createQqCredentials, QQ_AUTH_ENV, type CredentialResult, type CredentialStore } from "../src/mail/credentials.ts";
 import { systemCredentialStore, QQ_VAULT_SERVICE, QQ_VAULT_ACCOUNT } from "../src/infrastructure/keyring.ts";
 import { emailReadiness } from "../src/channels.ts";
 import { defaultConfig } from "../src/config.ts";
 let passed = 0;
-function step(name, run) { run(); passed++; console.log(`  ✓ ${name}`); }
+function step(name: string, run: () => void): void {
+  run();
+  passed++;
+  console.log(`  ✓ ${name}`);
+}
+
+type VaultOperation = "read" | "write" | "delete";
+type LoadKeyring = NonNullable<Parameters<typeof systemCredentialStore>[0]>;
+type NativeEntryArgs = ConstructorParameters<ReturnType<LoadKeyring>["Entry"]>;
+
 function memory() {
-  let value, failure;
-  const calls = [];
-  const check = (op) => { calls.push(op); if (failure === op) throw new Error("fake-sensitive-raw-diagnostic"); };
-  return { calls, fail: (op) => { failure = op; }, store: {
-    check() {}, get() { check("read"); return value; },
-    set(next) { check("write"); value = next; }, delete() { check("delete"); value = undefined; },
-  } };
+  let value: string | undefined;
+  let failure: VaultOperation | undefined;
+  const calls: VaultOperation[] = [];
+  const check = (operation: VaultOperation) => {
+    calls.push(operation);
+    if (failure === operation) throw new Error("fake-sensitive-raw-diagnostic");
+  };
+  const store: CredentialStore = {
+    check() {},
+    get() {
+      check("read");
+      return value;
+    },
+    set(next) {
+      check("write");
+      value = next;
+    },
+    delete() {
+      check("delete");
+      value = undefined;
+    },
+  };
+  return { calls, store, fail: (operation?: VaultOperation) => { failure = operation; } };
+}
+
+function failureIssue(result: CredentialResult) {
+  assert.ok(!result.ok, "Expected the credential operation to fail");
+  return result.issue;
 }
 step("Windows/macOS/Linux use native entries through the same contract; Linux requires persistent Secret Service", () => {
   for (const platform of ["win32", "darwin", "linux"]) {
-    let value, constructions = 0;
+    let value: string | undefined;
+    let constructions = 0;
     const store = systemCredentialStore(() => ({ Entry: class {
-      constructor(service, account, options) {
+      constructor(...[service, account, options]: NativeEntryArgs) {
         constructions++;
-        assert.equal(service, QQ_VAULT_SERVICE); assert.equal(account, QQ_VAULT_ACCOUNT);
+        assert.equal(service, QQ_VAULT_SERVICE);
+        assert.equal(account, QQ_VAULT_ACCOUNT);
         assert.deepEqual(options, { linux: { store: "secret-service" } });
         // Represents the native binding selecting its trusted OS backend, not application dispatch.
         assert.ok(["win32", "darwin", "linux"].includes(platform));
       }
       getPassword() { return value ?? null; }
-      setPassword(next) { value = next; }
+      setPassword(next: string) { value = next; }
       deletePassword() { value = undefined; }
     } }));
     assert.equal(constructions, 0, "native binding must be lazy");
@@ -48,12 +80,13 @@ step("No system service/native module: explicit unavailable result, safe injecti
     if (unavailable) throw new Error("fake-sensitive-raw-diagnostic");
     return { Entry: class {
       getPassword() { return fake.store.get() ?? null; }
-      setPassword(value) { fake.store.set(value); }
+      setPassword(value: string) { fake.store.set(value); }
       deletePassword() { fake.store.delete(); }
     } };
   });
   const core = createQqCredentials(store, () => undefined);
-  for (const issue of [core.status().issue, core.managementIssue(), core.save("fake-code").issue, core.delete().issue]) {
+  for (const issue of [core.status().issue, core.managementIssue(), failureIssue(core.save("fake-code")), failureIssue(core.delete())]) {
+    assert.ok(issue);
     assert.equal(issue.code, "native_load_failed");
     assert.equal(issue.stage, "load");
     assert.match(issue.message, new RegExp(QQ_AUTH_ENV));
@@ -63,7 +96,8 @@ step("No system service/native module: explicit unavailable result, safe injecti
   assert.equal(core.save("fake-recovered").ok, true, "service availability can recover without restart");
 });
 step("Explicit environment wins; deleting/updating vault never mutates injection and never reads the vault for delivery", () => {
-  const fake = memory(); let injected = "fake-env";
+  const fake = memory();
+  let injected: string | undefined = "fake-env";
   const core = createQqCredentials(fake.store, () => injected);
   assert.equal(core.save("fake-vault").ok, true);
   fake.calls.length = 0;
@@ -85,12 +119,14 @@ step("Valid and malformed explicit injection never load the binding; whitespace 
     return { Entry: class {
       constructor() { entries++; }
       getPassword() { reads++; return "fake-stored"; }
+      setPassword() { assert.fail("Unexpected credential write"); }
+      deletePassword() { assert.fail("Unexpected credential delete"); }
     } };
   }), () => injected);
   assert.equal(core.status().source, "environment");
   assert.equal(core.read().value, "fake-env");
   injected = "fake invalid\n";
-  assert.equal(core.status().issue.code, "invalid_environment");
+  assert.equal(core.status().issue?.code, "invalid_environment");
   assert.equal(core.read().value, undefined);
   assert.doesNotMatch(JSON.stringify(core.status()), /fake invalid|fake-stored/);
   assert.deepEqual([loads, entries, reads], [0, 0, 0]);
@@ -119,7 +155,8 @@ step("Recognizable native signals are classified at the correct phase, without r
         deletePassword() { if (stage === "delete") throw error; }
       } })), () => undefined);
       const issue = stage === "connect" ? core.managementIssue() : stage === "read" ? core.status().issue
-        : stage === "delete" ? core.delete().issue : core.save("fake-not-to-be-logged").issue;
+        : stage === "delete" ? failureIssue(core.delete()) : failureIssue(core.save("fake-not-to-be-logged"));
+      assert.ok(issue);
       assert.equal(issue.code, expected);
       assert.equal(issue.stage, stage);
       assert.doesNotMatch(JSON.stringify(issue), /raw-fake-address|fake-not-to-be-logged/);
@@ -134,9 +171,11 @@ step("A lost service connection can be re-established; an accessible empty store
       if (entries === 1) throw Object.assign(new Error("fake disconnected"), { code: "org.freedesktop.DBus.Error.Disconnected" });
       return null;
     }
+    setPassword() { assert.fail("Unexpected credential write"); }
+    deletePassword() { assert.fail("Unexpected credential delete"); }
   } })), () => undefined);
-  assert.equal(core.status().issue.code, "service_unavailable");
-  assert.equal(core.status().issue.code, "missing");
+  assert.equal(core.status().issue?.code, "service_unavailable");
+  assert.equal(core.status().issue?.code, "missing");
   assert.equal(entries, 2);
 });
 step("Read/write/delete failures stay distinct and never expose native diagnostics or secrets", () => {
@@ -146,7 +185,7 @@ step("Read/write/delete failures stay distinct and never expose native diagnosti
     ["read", () => core.status(), /读取失败/],
     ["write", () => core.save("fake-new"), /保存.*失败/],
     ["delete", () => core.delete(), /删除.*失败/],
-  ]) {
+  ] as const) {
     fake.fail(operation);
     const result = run();
     assert.match(result.message, expected);
@@ -171,6 +210,7 @@ step("Silent failed write/delete is detected by fresh reads; mutation attempts i
 step("Readiness distinguishes addresses, code, unavailable store, off, unused, and in-use", () => {
   const config = defaultConfig(), fake = memory(), core = createQqCredentials(fake.store, () => undefined);
   const email = config.providers.find((p) => p.id === "email");
+  assert.ok(email);
   assert.match(emailReadiness(config, core.status()).label, /发件地址/);
   email.options.from = "fake@qq.com";
   assert.match(emailReadiness(config, core.status()).label, /收件地址/);
