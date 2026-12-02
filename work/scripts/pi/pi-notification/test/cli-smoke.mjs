@@ -35,6 +35,7 @@ import { readSdkVersion, resolvePiLaunch } from "./sdk-path.mjs";
 const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
 const PLUGIN_ENTRY = path.join(PLUGIN_DIR, "extensions", "index.ts");
 const PROBE_ENTRY = path.join(PLUGIN_DIR, "test", "fixtures", "probe-ext.ts");
+const HEADLESS_MAIL = path.join(PLUGIN_DIR, "test", "fixtures", "headless-mail.cjs").replace(/\\/g, "/");
 
 if (process.env.PI_SKIP_CLI === "1") {
   console.log("已按 PI_SKIP_CLI=1 跳过真实 CLI 冒烟。");
@@ -191,6 +192,24 @@ await step("G 纯 /probe-cmd：可加载、零 agent 生命周期、零投递", 
   // Hard rule: with stdout piped, no OSC or escape sequence may be written into it.
   assert.ok(!run.stdout.includes("\u001b"), "G: stdout 被转义序列污染");
   assert.ok(!run.stdout.includes("]777"), "G: stdout 出现了 OSC 777");
+});
+
+await step("启动环境授权码：真实 CLI 加载、状态和规则投递均不探测本机凭据库", async () => {
+  const fakeCode = "fake-cli-headless-test-only";
+  const userConfig = { channels: ["email"], providers: [{ id: "email", type: "email", enabled: true,
+    options: { from: "sender@qq.com", to: ["reader@example.com"] } }] };
+  const extraEnv = { NODE_OPTIONS: `--require ${JSON.stringify(HEADLESS_MAIL)}`,
+    PI_NOTIFY_QQ_SMTP_AUTH_CODE: fakeCode, DBUS_SESSION_BUS_ADDRESS: "", DISPLAY: "", WAYLAND_DISPLAY: "" };
+  const run = runPi({ label: "headless-email", userConfig, extraEnv, args: ["--no-session", "--approve", "--no-tools",
+    "--model", "probe-fake/fake-model", ...EXTENSIONS, "-p", "只回复 OK"] });
+  assertCleanExit("Headless send", run);
+  assert.match(run.stderr, /headless-mail: fixture accepted message/);
+  const deliveries = run.plugin.filter((row) => row.event === "delivery");
+  assert.deepEqual(deliveries.map((row) => [row.providerId, row.ok]), [["email", true]]);
+  const status = runPi({ label: "headless-status", userConfig, extraEnv, args: ["--no-session", "--approve", ...EXTENSIONS, "-p", "/notify"] });
+  assertCleanExit("Headless status", status);
+  assert.match(status.stderr, /由启动环境提供/);
+  assert.doesNotMatch(JSON.stringify([run, status]), /unexpected native vault access|fake-cli-headless-test-only/);
 });
 
 await step("H 假 provider + 真实 prompt：投递 1 条 run_completed", async () => {

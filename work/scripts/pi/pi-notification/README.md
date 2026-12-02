@@ -141,8 +141,8 @@ pi -e ./extensions/index.ts
 
 1. 直接填写 QQ 发件地址和收件地址（支持多个），`Enter` 应用后回到邮箱页，`Esc` 取消输入。此时只对本对话生效；主题前缀默认 `[Pi]`，在专业设置中修改。
 2. **获取授权码**：选择「获取授权码」查看官方 URL https://mail.qq.com/，可打开链接或复制到有浏览器的设备。在 QQ 邮箱设置中开启 SMTP 并生成**授权码**，不是登录密码，不是 OAuth。终端不需要安装浏览器；插件不调用 `explorer.exe`。
-3. **保存授权码**：用「QQ 邮箱授权码」进入屏蔽明文的输入框，保存到当前用户的系统安全存储，不写 JSON、会话或日志。没有可用存储时仍显示入口，按 Enter 明确提示原因和安全注入方式，不接受明文文件降级。
-4. **管理授权码**：邮箱页显示是否配置及当前来源，可更新，或在「移除已保存的邮箱授权码」中确认删除。删除默认取消，影响当前系统用户所有对话，但不撤销 QQ 端的授权码，也不删除环境注入；QQ 端撤销须自行在官方设置操作。
+3. **提供授权码**：启动时已注入则跳过此步；否则可选「保存授权码到本机凭据库」，在屏蔽明文的输入框输入，保存到当前用户的系统凭据库。授权码不写配置、会话或日志。Linux 无可用凭据库时，按下文从启动环境提供，无需在 TUI 再输一次。
+4. **管理本机副本**：邮箱页单独显示当前有效来源。「保存授权码到本机凭据库」和「删除本机授权码副本」只操作本机库，不替换或删除启动环境中的值，也不撤销 QQ 端授权。删除默认取消；保存和删除影响该系统用户共用同一个凭据条目的所有 Pi 实例。
 5. 发件地址、收件地址和授权码齐全后，单独开启 **「邮箱通知」**。邮箱页与首页共用同一设置项：`Enter`/`Space` 切换，`?` 查看开关详情，再按 `?` 查看操作帮助，`Ctrl+S` 只保存开关的当前生效值，不夹带地址、凭据或其它修改。开关不改统一选择或逐规则路由；需要投递时再在统一接收选择或逐规则接收中选择邮箱。填写地址、保存授权码、选择路由都不会自动开启渠道或发送测试。
 6. 手动发送邮箱测试并检查收件箱/垃圾邮件。测试失败会保留你的明确选择，不会偷偷改路由。地址或授权码改变后，旧测试结果失效；保存/删除尝试结果不确定时也不沿用旧测试状态。
 7. 有待保存修改时选择「保存为默认设置」，核对范围后确认。授权码已独立存入系统凭据库，不参与 JSON 保存；仍可用 `Ctrl+S` 只保存当前一个地址或设置项。
@@ -156,13 +156,34 @@ pi -e ./extensions/index.ts
 | Windows | 当前用户的 Windows Credential Manager；沿用原 service/account，不迁移或复制旧凭据 |
 | macOS | 当前用户的 Keychain；解锁状态和系统访问授权决定能否读写 |
 | Linux 桌面 | 明确使用可访问的 Secret Service，例如 GNOME Keyring、提供 Secret Service 的 KWallet；需要会话 D-Bus 和已解锁的凭据服务 |
-| Linux/SSH/无桌面、缺原生模块或存储服务 | 可通过 `PI_NOTIFY_QQ_SMTP_AUTH_CODE` 安全注入，或由宿主接入外部安全服务的 `CredentialStore`；无安全存储时不能在 TUI 持久保存或删除系统凭据 |
+| Linux Headless（含 SSH/tmux） | 用 `PI_NOTIFY_QQ_SMTP_AUTH_CODE` 即可配置和发送；不要求桌面、D-Bus、Secret Service 或可加载的原生 keyring。已有可访问的 Secret Service 时，也可使用本机凭据库 |
 
-Linux 不使用 keyring 默认的 keyutils 内存回退，因为它不保证重启后持久化。平台支持不等于当前机器的服务一定可用，读、写、删除与校验失败均明确反馈，不输出底层错误正文。插件不自动写明文文件。
+插件始终使用原有系统条目 `pi-notification.qq-smtp` / `authorization-code`，它不按 Pi Profile 或发件邮箱隔离。Linux 不退回重启后不保证可用的 keyutils。**环境注入优先：** 只有未设置或全空白时才查本机库。有效或格式无效的非空注入都不会加载原生模块、初始化本机库或读取本机凭据；格式无效要修正，不会改用其它来源。显式点击本机管理操作会另行尝试打开本机库。插件不自动写明文文件。
 
-**优先级固定为环境注入优先，系统安全存储其次。** 环境变量未设置或全空白才读取系统存储；显式注入格式错误会报错，不悄悄改用另一份凭据。环境注入存在时，保存/删除仅影响系统存储，当前发送仍使用环境中的值。删除环境注入须在启动来源移除并重启宿主。建议从可信 secret manager 注入进程环境，不在 shell 命令历史、仓库、共享脚本或 JSON 中写授权码。环境变量不提供系统凭据库同等的隔离，应限制同用户进程和诊断转储访问。
+**排障：** “原生 keyring 模块加载失败”检查插件安装、平台及匹配的原生二进制；“系统凭据服务不可用”检查同一用户的会话 D-Bus 与 Secret Service（或改用注入）；“凭据库未解锁”先解锁再重试。只有凭据库正常返回无条目才显示“未配置授权码”。不能确认原因时只报告失败阶段和未知原因，不将权限问题、解锁提示被取消或未知异常视为无条目。解锁或恢复服务后，可重读配置再试。操作反馈与诊断只使用插件生成的文案、原因码和阶段，不输出底层异常正文。
 
-邮箱页区分缺发件地址、缺收件地址、缺授权码、安全存储不可用、凭据读取失败、配置就绪但渠道关闭、渠道开启但未被规则使用、已就绪且正在被规则使用；总开关关闭另行显示。授权码在输入、存储操作和发送时会进入进程内存，环境注入在进程环境中保持可用；JavaScript 字符串不能保证物理清零；插件不将其放入配置、Session Overlay、日志、错误详情或布局快照。
+状态显示的是本地条件，不验证 QQ 端授权是否仍有效。授权码只为输入、凭据操作或发送进入进程内存，JavaScript 字符串不能保证物理清零。插件不把它写入配置、Session Overlay、日志、错误详情或布局快照。
+
+#### Linux Headless：从启动环境注入
+
+在**实际运行 Pi 的 SSH shell 或 tmux pane** 内，从已经配置的可信凭据管理器启动 Pi。交互式服务器可使用 [pass + GnuPG](https://www.passwordstore.org/)；把单行授权码用 `pass insert myflow/pi-notification/qq-smtp` 交互存入，使用终端型 pinentry。以下 Bash 启动示例不含授权码，取密失败或为空时不启动：
+
+```bash
+(
+  set +x
+  export GPG_TTY="$(tty)"
+  code=$(pass show myflow/pi-notification/qq-smtp) || exit 1
+  [[ $code =~ [^[:space:]] ]] || exit 1
+  export PI_NOTIFY_QQ_SMTP_AUTH_CODE="$code"
+  unset code
+  exec pi
+)
+```
+
+- 打开 `/notify → 更多设置 → 邮箱配置`，确认「由启动环境提供」，填地址并开启总开关和邮箱渠道，再在邮箱页按 `Ctrl+T`。不用保存本机授权码或先改路由；常规提醒才需要在统一或逐规则路由中选中邮箱。SMTP 接受不等于实际到箱。
+- 各实例用各自的启动器取密；无需设置 tmux 全局环境。重新 attach、`Ctrl+R`、`/reload` 均不会给正在运行的 Pi 注入新环境。轮换/移除后用新来源**重新启动每个实例**；若移除注入后不想用旧的本机副本，也要单独处理该副本。移除本地来源不等于 QQ 端撤销。服务器重启后，`pass` 的加密条目仍在，GPG 可能要求重新解锁。
+- 无人值守可由部署使用 [systemd 加密 credentials](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials) 或已有托管密钥服务。若使用 systemd，unit 启动器从 `$CREDENTIALS_DIRECTORY` 读取指定条目并注入 Pi；插件不读取这个目录、不解锁和不保存外部凭据。重启恢复取决于部署的机器或服务身份。
+- 环境变量不是进程内安全隔离。Pi、同进程扩展和继承环境的子进程可能读取它。限制插件、子进程与进程转储的访问，按实例最小授权；不要把授权码放入命令参数、历史、shell 启动文件、tmux 全局环境、仓库或可共享日志。若部署禁止凭据进入进程环境，请使用系统库或另行评估宿主适配，不使用明文文件回退。
 
 | 操作入口 | 是否改渠道开关 | 是否改路由 |
 |---|---|---|
@@ -177,8 +198,8 @@ Linux 不使用 keyring 默认的 keyutils 内存回退，因为它不保证重�
 
 #### 模块边界
 
-- `src/mail/credentials.ts`：最小 `CredentialStore`（`status/get/set/delete`）和 `createQqCredentials`。只依赖注入的存储及环境值读取函数，不依赖操作系统、TUI、Pi 或文件系统。其它 Harness 可以直接复用。
-- `src/infrastructure/keyring.ts`：唯一原生凭据适配器，处理 lazy load 和 Secret Service 选项；不判断 Windows，也不提供自建加密存储。
+- `src/mail/credentials.ts`：有效凭据解析与本机管理分离，仅依赖注入的环境读取函数和 `CredentialStore`（`check/get/set/delete`）；不依赖 Pi、TUI 或文件系统。其它宿主可显式注入自己的存储适配器，Pi 用户配置不包含后端选择项。
+- `src/infrastructure/keyring.ts`：唯一原生适配器，按需加载，固定 Linux Secret Service；在原生边界识别可确认的错误信号，未知错误保留未知。
 - `src/settings-actions.ts` / `src/channels.ts`：通用设置操作、启用检查和就绪状态，消费结构化凭据状态；浏览器能力可由宿主注入，无能力时展示可复制的官方 URL。
 - `src/ui.ts` / `src/ui-secret.ts`：Pi TUI 展示与屏蔽明文输入。`src/commands.ts` / `extensions/index.ts`：Pi 宿主适配和依赖装配；同一个凭据核心同时注入设置与 SMTP 发送器。
 
@@ -352,9 +373,9 @@ HTTP 输出仅支持 http/https，拒绝内嵌 URL 凭据和重定向。配置�
 
 ## 开发与测试
 
-在本插件目录执行 PowerShell：
+在本插件目录执行：
 
-```powershell
+```sh
 npm ci --legacy-peer-deps --ignore-scripts
 npm test          # 全部专项
 npm run test:api  # 单个专项，其余见 package.json
@@ -362,7 +383,7 @@ npm run test:api  # 单个专项，其余见 package.json
 
 测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.1 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.7.0 宽度工具；UI 与宿主测试使用本机 Pi 1.7.0 SDK/CLI 及其依赖。
 
-验收时建议将 PowerShell 的 `$env:PI_SDK` 设为目标安装的 `pi-coding-agent/dist/index.js` 绝对路径，SDK 测试与 CLI 冒烟就会使用同一安装；也可在单个脚本后通过 `--` 传入 SDK 路径。`PI_BIN` 用于选择启动器，不与 `PI_SDK` 或 SDK 路径参数同时指定。如果 PATH 或 `PI_BIN` 选中的启动器没有可确认归属的 SDK，CLI 测试直接用该启动器，SDK 测试则报错，不会转用另一份托管安装。日志记录实际执行的 SDK、CLI 入口及版本。Git Bash 运行宿主测试时另设 `MSYS_NO_PATHCONV=1`。
+验收时建议将环境变量 `PI_SDK` 设为目标安装的 `pi-coding-agent/dist/index.js` 绝对路径，SDK 测试与 CLI 冒烟就会使用同一安装；也可在单个脚本后通过 `--` 传入 SDK 路径。`PI_BIN` 用于选择启动器，不与 `PI_SDK` 或 SDK 路径参数同时指定。如果 PATH 或 `PI_BIN` 选中的启动器没有可确认归属的 SDK，CLI 测试直接用该启动器，SDK 测试则报错，不会转用另一份托管安装。日志记录实际执行的 SDK、CLI 入口及版本。Git Bash 运行宿主测试时另设 `MSYS_NO_PATHCONV=1`。
 
 | npm 脚本 | 用途 |
 | --- | --- |
@@ -376,7 +397,7 @@ npm run test:api  # 单个专项，其余见 package.json
 | `test:sdk-path` | 临时多安装布局：确认不串用其他安装的 SDK/CLI |
 | `test:ui` / `test:host` / `test:cli` | 真实组件、会话与进程加载；需要 SDK/CLI |
 
-测试使用临时目录、假模型/SMTP/凭据库与回环 HTTP，不修改真实用户配置、不读真实授权码，也不发送真实邮件或系统通知。宿主和 CLI 测试预加载 `test/fixtures/isolate-keyring.cjs`，子进程继承隔离；凭据核心测试直接注入内存存储，原生适配测试注入假的 keyring binding。Windows/macOS/Linux 的契约和能力差异是模拟验证，不替代在各平台系统凭据服务上的人工验收。真实终端显示与邮件到箱需另行获得许可后人工验证。
+测试使用临时目录、假模型/SMTP/凭据库与回环 HTTP，不修改真实用户配置、不读真实授权码，不发送真实邮件或系统通知。`test:ui` 从配置、启用到假 SMTP 验证外部注入，`test:cli` 另用真实 Pi 加载插件、查询来源并跑一次规则投递；这两条路径都拒绝访问本机凭据库。原生错误分类使用受控信号，不替代在真实系统凭据服务上的验收；真实到箱需另行获得许可。发布 CI 在 Windows、macOS 和 Ubuntu 复用这些测试，不要求部署 pass、GPG、tmux 或 systemd。
 
 ## 许可证
 

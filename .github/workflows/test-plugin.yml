@@ -12,8 +12,12 @@ permissions:
 
 jobs:
   test:
-    name: ${{ inputs.plugin }}
-    runs-on: windows-2025
+    name: ${{ inputs.plugin }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.plugin == 'pi-notification' && '["windows-2025","ubuntu-24.04","macos-15"]' || '["windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
       run:
@@ -35,7 +39,10 @@ jobs:
         env:
           PLUGIN: ${{ inputs.plugin }}
         run: |
-          host="$(cygpath -am "$RUNNER_TEMP")/pi-host"
+          host="$RUNNER_TEMP/pi-host"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            host="$(cygpath -am "$RUNNER_TEMP")/pi-host"
+          fi
           packages=(@earendil-works/pi-coding-agent@1.7.0)
           if [[ "$PLUGIN" == pi-edit-fallback ]]; then
             packages+=(typescript@5.9.3 @types/node@24)

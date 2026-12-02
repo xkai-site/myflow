@@ -1,6 +1,6 @@
 /** Native boundary only. No platform policy leaks into authorization, settings or SMTP. */
 import { createRequire } from "node:module";
-import type { CredentialStore, StoreStatus } from "../mail/credentials.ts";
+import { CredentialStoreError, type CredentialStore } from "../mail/credentials.ts";
 
 // Preserve the existing Windows entry identity; no migration or credential copy is needed.
 export const QQ_VAULT_SERVICE = "pi-notification.qq-smtp";
@@ -14,21 +14,54 @@ interface KeyringBinding {
   Entry: new (service: string, account: string, options: { linux: { store: "secret-service" } }) => NativeEntry;
 }
 
-/** Lazy construction allows injected environments to work without a native module/service.
- * Options are accepted on every platform by keyring 2.1.0, and ignored outside Linux.
- * Pin Linux to persistent Secret Service instead of silently selecting volatile keyutils.
- * A failed initialization is retried on the next operation (e.g. after unlocking a session).
- */
+function nativeFailure(error: unknown, stage?: "connect"): CredentialStoreError {
+  // The binding typically exposes GenericFailure with the Rust error text, not the original D-Bus code.
+  // Match only known backend signals; neither a generic storage error nor a prompt failure proves a lock.
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  const detail = error instanceof Error ? error.message.split("\n", 1)[0]
+    .replace(/^(?:Platform failure: |Couldn't access platform storage: )/, "") : "";
+  if (code === "org.freedesktop.Secret.Error.IsLocked" || detail === "Secret Service: object locked") {
+    return new CredentialStoreError("locked", stage);
+  }
+  if (code === "org.freedesktop.DBus.Error.AccessDenied") return new CredentialStoreError("access_denied", stage);
+  if (code === "org.freedesktop.DBus.Error.ServiceUnknown" || code === "org.freedesktop.DBus.Error.Disconnected"
+    || detail === "No DBus session or Secret Service provider found"
+    || detail === "DBus error: The name org.freedesktop.secrets was not provided by any .service files"
+    || /^DBus error: Failed to connect to socket .+: (?:No such file or directory|Connection refused)$/.test(detail)
+    || detail === "DBus error: Unable to autolaunch a dbus-daemon without a $DISPLAY for X11") {
+    return new CredentialStoreError("service_unavailable", stage);
+  }
+  return new CredentialStoreError("unknown", stage);
+}
+
+/** Lazy construction; on Linux require persistent Secret Service, not volatile keyutils. */
 export function systemCredentialStore(load: () => KeyringBinding = () => createRequire(import.meta.url)("@napi-rs/keyring")): CredentialStore {
   let entry: NativeEntry | undefined;
-  const connect = () => entry ??= new (load().Entry)(QQ_VAULT_SERVICE, QQ_VAULT_ACCOUNT, { linux: { store: "secret-service" } });
+  function connect(): NativeEntry {
+    if (entry) return entry;
+    let Entry: KeyringBinding["Entry"];
+    try {
+      Entry = load().Entry;
+      if (typeof Entry !== "function") throw new Error("Missing keyring Entry export");
+    } catch { throw new CredentialStoreError("native_load_failed", "load"); }
+    try {
+      entry = new Entry(QQ_VAULT_SERVICE, QQ_VAULT_ACCOUNT, { linux: { store: "secret-service" } });
+      return entry;
+    } catch (error) { throw nativeFailure(error, "connect"); }
+  }
+  function operate<T>(operation: (entry: NativeEntry) => T): T {
+    const connected = connect();
+    try { return operation(connected); }
+    catch (error) {
+      const failure = nativeFailure(error);
+      if (failure.code === "service_unavailable") entry = undefined;
+      throw failure;
+    }
+  }
   return {
-    status(): StoreStatus {
-      try { connect(); return { available: true }; }
-      catch { return { available: false, reason: "系统凭据服务或原生 keyring 模块不可用；Linux 需要可访问的 Secret Service" }; }
-    },
-    get: () => connect().getPassword() || undefined,
-    set: (value) => connect().setPassword(value),
-    delete: () => { connect().deletePassword(); },
+    check() { connect(); },
+    get: () => operate((entry) => entry.getPassword()) || undefined,
+    set: (value) => operate((entry) => entry.setPassword(value)),
+    delete: () => { operate((entry) => entry.deletePassword()); },
   };
 }

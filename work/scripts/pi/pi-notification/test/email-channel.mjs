@@ -9,9 +9,9 @@ const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("..", import.meta.url));
 const mail = async (name) => import(pathToFileURL(path.join(root, "src", name)).href);
 const { createQqSmtpSender, QQ_AUTH_ENV } = await mail("mail/smtp.ts");
-const { createQqCredentials } = await mail("mail/credentials.ts");
+const { createQqCredentials, CredentialStoreError } = await mail("mail/credentials.ts");
 let stored;
-const vault = { status: () => ({ available: true }), get: () => stored, set: (value) => { stored = value; }, delete: () => { stored = undefined; } };
+const vault = { check() {}, get: () => stored, set: (value) => { stored = value; }, delete: () => { stored = undefined; } };
 const credentials = createQqCredentials(vault, () => process.env[QQ_AUTH_ENV]);
 const { createEmailNotifier, MAX_MAIL_CONTENT_BYTES } = await mail("providers/email.ts");
 const logLines = [];
@@ -168,6 +168,24 @@ try {
     assert.equal(attempts.length, beforeOversize, "超限必须在任何收件人投递前明确失败");
   }
   await email.dispose();
+
+  // A credential lost after channel validation must not disappear into SMTP_NOT_CONFIGURED or reach DNS.
+  let locked = false;
+  const rotating = createQqCredentials({ check() {}, get() {
+    if (locked) throw new CredentialStoreError("locked");
+    return "fake-native-before-lock";
+  }, set() {}, delete() {} }, () => undefined);
+  const lockOptions = { transport: { type: "smtp", profile: "qq" }, from: "sender@qq.com", to: ["one@example.org"] };
+  const lockNotifier = createEmailNotifier("email", lockOptions, { log: logger, sender: createQqSmtpSender(lockOptions, {
+    credentials: rotating,
+    async lookup() { assert.fail("A locked credential must not reach DNS"); },
+  }) });
+  assert.equal(lockNotifier.validate(lockOptions), undefined);
+  locked = true;
+  await assert.rejects(lockNotifier.send({ ...request, dedupeKey: "after-lock" }, new AbortController().signal), /凭据库未解锁/);
+  assert.ok(logLines.some(({ meta }) => meta?.credentialCode === "locked" && meta.credentialStage === "read"));
+  assert.doesNotMatch(JSON.stringify(logLines), /fake-native-before-lock/);
+  await lockNotifier.dispose();
 
   const dnsFailureNotifier = createEmailNotifier("email", {
     transport: { type: "smtp", profile: "qq" }, from: "sender@qq.com", to: ["one@example.org"], subjectPrefix: "[Pi]",

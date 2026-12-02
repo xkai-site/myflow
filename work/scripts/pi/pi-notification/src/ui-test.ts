@@ -2,14 +2,15 @@
 import { channelLabel } from "./settings.ts";
 import { sanitizeError } from "./log.ts";
 import { testBlockMessage, type ActionResult, type SettingsTestResult } from "./settings-actions.ts";
+import type { CredentialStatus } from "./mail/credentials.ts";
 import type { DeliveryResult, NotificationConfig, TestProgress } from "./types.ts";
 
 /** Only non-secret fields used by the built-in sender; never serialize arbitrary provider options. */
-export function emailTestKey(config: NotificationConfig, credentialStatus: string, revision: number): string {
+export function emailTestKey(config: NotificationConfig, credential: CredentialStatus): string {
   const provider = config.providers.find((entry) => entry.id === "email");
   const transport = provider?.options.transport as { type?: string; profile?: string } | undefined;
   return JSON.stringify([provider?.type, provider?.enabled, provider?.options.from, provider?.options.to,
-    provider?.options.subjectPrefix, transport?.type, transport?.profile, credentialStatus, revision]);
+    provider?.options.subjectPrefix, transport?.type, transport?.profile, credential.source, credential.state, credential.issue?.code, credential.revision]);
 }
 
 interface TestUpdate { result: ActionResult; emailLabel?: string }

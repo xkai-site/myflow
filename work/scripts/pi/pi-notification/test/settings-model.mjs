@@ -73,7 +73,7 @@ step("Disabled channels show only their switch state; enabled channels expose mi
     const config = mergeConfig(defaultConfig(), { providers: [{ id: "email", type: "email", enabled,
       options: { from: "fake@qq.com", to: ["reader@example.com"] } }] }, "test").config;
     const email = config.providers.find((p) => p.id === "email");
-    assert.equal(channelState(config, "email", false), enabled ? "开启（缺授权码）" : "关闭");
+    assert.equal(channelState(config, "email", false), enabled ? "开启（授权码不可用）" : "关闭");
     email.options.to = []; assert.equal(channelState(config, "email", true), enabled ? "开启（缺收件地址）" : "关闭");
     email.options.from = ""; assert.equal(channelState(config, "email", true), enabled ? "开启（缺发件地址）" : "关闭");
     config.providers.find((p) => p.id === "terminal").enabled = enabled;
@@ -150,11 +150,12 @@ step("Email cancellation distinguishes unsent, unknown and accepted; skipped is 
 step("Email test fingerprint tracks sender inputs/credential revision, never arbitrary secret options", () => {
   const config = defaultConfig(), email = config.providers.find((p) => p.id === "email");
   email.options.extra = { password: "fake-secret" };
-  const before = emailTestKey(config, "已设置", 0);
+  const credential = { source: "environment", state: "configured", revision: 0, message: "status" };
+  const before = emailTestKey(config, credential);
   assert.doesNotMatch(before, /fake-secret|password/);
-  email.options.extra.password = "fake-new-secret"; assert.equal(emailTestKey(config, "已设置", 0), before);
-  email.options.to = ["reader@example.com"]; assert.notEqual(emailTestKey(config, "已设置", 0), before);
-  assert.notEqual(emailTestKey(config, "已设置", 0), emailTestKey(config, "已设置", 1));
-  assert.notEqual(emailTestKey(config, "已设置", 1), emailTestKey(config, "未设置", 1));
+  email.options.extra.password = "fake-new-secret"; assert.equal(emailTestKey(config, credential), before);
+  email.options.to = ["reader@example.com"]; assert.notEqual(emailTestKey(config, credential), before);
+  assert.notEqual(emailTestKey(config, credential), emailTestKey(config, { ...credential, revision: 1 }));
+  assert.notEqual(emailTestKey(config, credential), emailTestKey(config, { ...credential, source: "vault" }));
 });
 console.log(`Settings model: ${passed} passed`);

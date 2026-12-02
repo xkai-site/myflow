@@ -3,6 +3,7 @@ import { defaultConfig, mergeConfig } from "./config.ts";
 import { buildSettingItems, RULE_INFOS, type SettingItem } from "./settings.ts";
 import { emailRequirement, rulesUsingChannel } from "./channels.ts";
 import { resolveChannels } from "./rules.ts";
+import type { CredentialStatus } from "./mail/credentials.ts";
 import type { NotificationConfig } from "./types.ts";
 
 export type SaveScope = "all" | "email";
@@ -47,7 +48,12 @@ export function channelRules(config: NotificationConfig, id: string): string[] {
   return RULE_INFOS.filter((rule) => used.includes(rule.key)).map((rule) => rule.label);
 }
 
-export function emailSetup(config: NotificationConfig, hasCredential: boolean, testLabel?: string) {
+export function emailSetup(config: NotificationConfig, credential: CredentialStatus, testLabel?: string) {
+  const hasCredential = credential.state === "configured";
   const missing = emailMissing(config, hasCredential);
-  return { conditions: missing ? "配置未完成" : "配置已就绪", next: missing, test: testLabel ?? "未测试" };
+  const email = config.providers.find((provider) => provider.id === "email" && provider.type === "email");
+  const next = emailRequirement(email, hasCredential) === "credential" && credential.state !== "missing"
+    ? credential.source === "environment" ? "修正启动环境中的授权码并重启 Pi" : "处理本机凭据问题，或从启动环境注入"
+    : missing;
+  return { conditions: missing ? "配置未完成" : "本地配置已就绪", next, test: testLabel ?? "未测试" };
 }

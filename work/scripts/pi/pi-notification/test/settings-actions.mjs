@@ -5,14 +5,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createSettingsHost } from "../src/settings-actions.ts";
-import { createQqCredentials, QQ_AUTH_ENV } from "../src/mail/credentials.ts";
+import { createQqCredentials, CredentialStoreError, QQ_AUTH_ENV } from "../src/mail/credentials.ts";
 import { loadConfig, readUserConfigRaw, userConfigPath } from "../src/config.ts";
 import { buildSettingItems } from "../src/settings.ts";
 import { applyOverlay, emptyOverlay } from "../src/settings-state.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "notify-actions-"));
 let serial = 0, passed = 0;
-function harness(raw, credentials = createQqCredentials({ status: () => ({ available: true }), get: () => undefined, set() {}, delete() {} }, () => process.env[QQ_AUTH_ENV]), openUrl, runtimeGuard) {
+function harness(raw, credentials = createQqCredentials({ check() {}, get: () => undefined, set() {}, delete() {} }, () => process.env[QQ_AUTH_ENV]), openUrl, runtimeGuard) {
   const dir = path.join(tmp, String(++serial));
   const file = userConfigPath(dir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -112,12 +112,14 @@ try {
   step("Every email enable entry checks prerequisites; destination edits never open gates", () => {
     const options = { from: "fake@qq.com", to: ["reader@example.com"] };
     for (const state of ["missing", "unavailable", "read-failed"]) {
-      const credentials = createQqCredentials({ status: () => state === "unavailable" ? { available: false, reason: "离线测试无系统服务" } : { available: true },
-        get() { if (state === "read-failed") throw new Error("fake-private"); }, set() {}, delete() {} }, () => undefined);
+      const credentials = createQqCredentials({ check() {}, get() {
+        if (state === "unavailable") throw new CredentialStoreError("service_unavailable", "connect");
+        if (state === "read-failed") throw new Error("fake-private");
+      }, set() {}, delete() {} }, () => undefined);
       const h = harness({ channels: [], providers: [{ id: "email", type: "email", enabled: false, options }] }, credentials);
       for (const result of [h.host.enableChannel("email"), h.host.setValue(h.item("provider:email"), true)]) {
         assert.equal(result.ok, false); assert.equal(result.feedback.next, "email");
-        assert.match(result.message, state === "missing" ? /未配置授权码/ : state === "unavailable" ? /安全存储不可用/ : /读取失败/);
+        assert.match(result.message, state === "missing" ? /未配置授权码/ : state === "unavailable" ? /系统凭据服务不可用/ : /读取失败/);
         assert.doesNotMatch(JSON.stringify(result), /fake-private/);
       }
       assert.equal(h.commits(), 0);
@@ -161,7 +163,7 @@ try {
       const options = { from: "fake@qq.com", to: ["reader@example.com"] };
       if (missing === "from") options.from = "";
       if (missing === "to") options.to = [];
-      const credentials = createQqCredentials({ status: () => ({ available: true }), get: () => "fake-only", set() {}, delete() {} },
+      const credentials = createQqCredentials({ check() {}, get: () => "fake-only", set() {}, delete() {} },
         () => missing === "credential" ? "invalid\ncode" : undefined);
       const h = harness({ channels: [], providers: [{ id: "email", type: "email", enabled: true, options }],
         rules: { runFailed: { channels: ["email"], enabled: false } } }, credentials);
@@ -196,7 +198,7 @@ try {
   });
   step("a follows the latest target, rechecks changed prerequisites and clears only the selected gate", () => {
     let code = "fake-only";
-    const credentials = createQqCredentials({ status: () => ({ available: true }), get: () => code, set() {}, delete() {} }, () => undefined);
+    const credentials = createQqCredentials({ check() {}, get: () => code, set() {}, delete() {} }, () => undefined);
     const raw = { channels: [], providers: [{ id: "email", type: "email", enabled: true,
       options: { from: "fake@qq.com", to: ["reader@example.com"] } }], rules: { runFailed: { channels: ["email"], enabled: false } } };
     const h = harness(raw, credentials), item = h.item("provider:email");
@@ -234,7 +236,7 @@ try {
   });
   step("Runtime email downgrade never blocks an unrelated restore, reload or setting change", () => {
     const options = { from: "fake@qq.com", to: ["reader@example.com"] };
-    const credentials = createQqCredentials({ status: () => ({ available: true }), get: () => undefined, set() {}, delete() {} }, () => undefined);
+    const credentials = createQqCredentials({ check() {}, get: () => undefined, set() {}, delete() {} }, () => undefined);
     // The host guard only closes the runtime copy when the credential is missing; the file keeps declaring it on.
     const guard = (config) => ({ ...config, providers: config.providers.map((provider) =>
       provider.id === "email" ? { ...provider, enabled: false } : provider) });
@@ -311,7 +313,7 @@ try {
     assert.equal(terminal.host.restoreBuiltinDefault(terminal.item("provider:terminal")).ok, true, "other channels do not read email credentials");
   });
   step("Email gate single-save snapshots no addresses, credentials, routing or unrelated session values", () => {
-    const credentials = createQqCredentials({ status: () => ({ available: true }), get: () => "fake-save-only", set() {}, delete() {} }, () => undefined);
+    const credentials = createQqCredentials({ check() {}, get: () => "fake-save-only", set() {}, delete() {} }, () => undefined);
     const h = harness({}, credentials);
     for (const [id, value] of [["provider:email:from", "fake@qq.com"], ["provider:email:to", ["reader@example.com"]],
       ["provider:email", true], ["channels", ["email"]], ["rules.runFailed.channels", []], ["content.mode", "full"]]) {

@@ -12,7 +12,7 @@ function memory() {
   const calls = [];
   const check = (op) => { calls.push(op); if (failure === op) throw new Error("fake-sensitive-raw-diagnostic"); };
   return { calls, fail: (op) => { failure = op; }, store: {
-    status: () => ({ available: true }), get() { check("read"); return value; },
+    check() {}, get() { check("read"); return value; },
     set(next) { check("write"); value = next; }, delete() { check("delete"); value = undefined; },
   } };
 }
@@ -53,15 +53,12 @@ step("No system service/native module: explicit unavailable result, safe injecti
     } };
   });
   const core = createQqCredentials(store, () => undefined);
-  assert.equal(core.status().state, "unavailable");
-  for (const result of [core.status(), core.save("fake-code"), core.delete()]) {
-    assert.match(JSON.stringify(result), /Secret Service/);
-    assert.match(JSON.stringify(result), new RegExp(QQ_AUTH_ENV));
-    assert.doesNotMatch(JSON.stringify(result), /fake-sensitive/);
+  for (const issue of [core.status().issue, core.managementIssue(), core.save("fake-code").issue, core.delete().issue]) {
+    assert.equal(issue.code, "native_load_failed");
+    assert.equal(issue.stage, "load");
+    assert.match(issue.message, new RegExp(QQ_AUTH_ENV));
+    assert.doesNotMatch(issue.message, /fake-sensitive/);
   }
-  const injected = createQqCredentials(store, () => "fake-injected");
-  assert.equal(injected.read().value, "fake-injected");
-  assert.equal(injected.status().source, "environment");
   unavailable = false;
   assert.equal(core.save("fake-recovered").ok, true, "service availability can recover without restart");
 });
@@ -73,7 +70,7 @@ step("Explicit environment wins; deleting/updating vault never mutates injection
   assert.equal(core.read().value, "fake-env"); assert.deepEqual(fake.calls, []);
   fake.fail("read"); assert.equal(core.read().value, "fake-env");
   fake.fail(undefined);
-  assert.match(core.delete().message, /注入来源单独移除/);
+  assert.match(core.delete().message, /启动环境中的授权码不变/);
   assert.equal(core.read().value, "fake-env");
   injected = undefined;
   assert.equal(core.status().state, "missing");
@@ -81,13 +78,66 @@ step("Explicit environment wins; deleting/updating vault never mutates injection
   assert.equal(core.read().value, "fake-new-vault");
   assert.equal(core.status().source, "vault");
 });
-step("Malformed explicit injection is rejected without falling back to the vault", () => {
-  const fake = memory(); fake.store.set("fake-stored"); fake.calls.length = 0;
-  const core = createQqCredentials(fake.store, () => "fake invalid\n");
-  assert.equal(core.status().state, "read-failed");
+step("Valid and malformed explicit injection never load the binding; whitespace falls through", () => {
+  let injected = "fake-env", loads = 0, entries = 0, reads = 0;
+  const core = createQqCredentials(systemCredentialStore(() => {
+    loads++;
+    return { Entry: class {
+      constructor() { entries++; }
+      getPassword() { reads++; return "fake-stored"; }
+    } };
+  }), () => injected);
+  assert.equal(core.status().source, "environment");
+  assert.equal(core.read().value, "fake-env");
+  injected = "fake invalid\n";
+  assert.equal(core.status().issue.code, "invalid_environment");
   assert.equal(core.read().value, undefined);
-  assert.deepEqual(fake.calls, []);
   assert.doesNotMatch(JSON.stringify(core.status()), /fake invalid|fake-stored/);
+  assert.deepEqual([loads, entries, reads], [0, 0, 0]);
+  assert.equal(core.managementIssue(), undefined, "only the explicit management action prepares the store");
+  assert.deepEqual([loads, entries, reads], [1, 1, 0]);
+  injected = " \t";
+  assert.equal(core.read().value, "fake-stored");
+  assert.deepEqual([loads, entries, reads], [1, 1, 1]);
+});
+step("Recognizable native signals are classified at the correct phase, without retaining raw errors", () => {
+  const fake = new Error("raw-fake-address");
+  for (const [error, expected] of [
+    [new Error("Platform failure: No DBus session or Secret Service provider found"), "service_unavailable"],
+    [new Error("Platform failure: DBus error: Failed to connect to socket /raw-fake-address: No such file or directory"), "service_unavailable"],
+    [new Error("Couldn't access platform storage: Secret Service: object locked"), "locked"],
+    [Object.assign(fake, { code: "org.freedesktop.Secret.Error.IsLocked" }), "locked"],
+    [Object.assign(new Error("raw-fake-address"), { code: "org.freedesktop.DBus.Error.AccessDenied" }), "access_denied"],
+    [new Error("Couldn't access platform storage: Secret Service: unlock prompt was dismissed"), "unknown"],
+    [new Error("A generic failure with lock in its message: raw-fake-address"), "unknown"],
+  ]) {
+    for (const stage of ["connect", "read", "write", "delete", "verify"]) {
+      const core = createQqCredentials(systemCredentialStore(() => ({ Entry: class {
+        constructor() { if (stage === "connect") throw error; }
+        getPassword() { if (stage === "read" || stage === "verify") throw error; return null; }
+        setPassword() { if (stage === "write") throw error; }
+        deletePassword() { if (stage === "delete") throw error; }
+      } })), () => undefined);
+      const issue = stage === "connect" ? core.managementIssue() : stage === "read" ? core.status().issue
+        : stage === "delete" ? core.delete().issue : core.save("fake-not-to-be-logged").issue;
+      assert.equal(issue.code, expected);
+      assert.equal(issue.stage, stage);
+      assert.doesNotMatch(JSON.stringify(issue), /raw-fake-address|fake-not-to-be-logged/);
+    }
+  }
+});
+step("A lost service connection can be re-established; an accessible empty store is not an error", () => {
+  let entries = 0;
+  const core = createQqCredentials(systemCredentialStore(() => ({ Entry: class {
+    constructor() { entries++; }
+    getPassword() {
+      if (entries === 1) throw Object.assign(new Error("fake disconnected"), { code: "org.freedesktop.DBus.Error.Disconnected" });
+      return null;
+    }
+  } })), () => undefined);
+  assert.equal(core.status().issue.code, "service_unavailable");
+  assert.equal(core.status().issue.code, "missing");
+  assert.equal(entries, 2);
 });
 step("Read/write/delete failures stay distinct and never expose native diagnostics or secrets", () => {
   const fake = memory(), core = createQqCredentials(fake.store, () => undefined);
@@ -110,7 +160,7 @@ step("Read/write/delete failures stay distinct and never expose native diagnosti
   assert.doesNotMatch(JSON.stringify(failedVerification), /fake-verification|fake-sensitive/);
 });
 step("Silent failed write/delete is detected by fresh reads; mutation attempts invalidate prior test state", () => {
-  const store = { status: () => ({ available: true }), get: () => "fake-unchanged", set() {}, delete() {} };
+  const store = { check() {}, get: () => "fake-unchanged", set() {}, delete() {} };
   const core = createQqCredentials(store, () => undefined), before = core.status().revision;
   assert.equal(core.save("fake-replacement").ok, false);
   assert.ok(core.status().revision > before);
@@ -135,7 +185,7 @@ step("Readiness distinguishes addresses, code, unavailable store, off, unused, a
 step("Core and native boundary cannot import Pi or dispatch by platform; no home-grown encryption", () => {
   const core = fs.readFileSync(new URL("../src/mail/credentials.ts", import.meta.url), "utf8");
   const native = fs.readFileSync(new URL("../src/infrastructure/keyring.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(core, /process\.|node:|pi-coding-agent|pi-tui|keyring|writeFile|encrypt/);
+  assert.doesNotMatch(core, /process\.|node:|pi-coding-agent|pi-tui|@napi-rs\/keyring|writeFile|encrypt/);
   assert.doesNotMatch(native, /process.platform|win32|explorer|writeFile|encrypt/);
 });
 console.log(`Credentials: ${passed} passed`);

@@ -1,0 +1,32 @@
+/** Real CLI regression: forbid opening the native vault; replace only QQ DNS and SMTP I/O. */
+const assert = require("node:assert/strict");
+const Module = require("node:module");
+const load = Module._load;
+Module._load = function (request, ...args) {
+  if (request === "@napi-rs/keyring") {
+    process.stderr.write("headless-mail: unexpected native vault access\n");
+    throw new Error("Native vault forbidden in this fixture");
+  }
+  return load.call(this, request, ...args);
+};
+
+const dns = require("node:dns/promises");
+const lookup = dns.lookup;
+dns.lookup = (host, options) => host === "smtp.qq.com" ? Promise.resolve([{ address: "203.0.113.10", family: 4 }]) : lookup(host, options);
+Module.syncBuiltinESMExports();
+
+require("nodemailer").createTransport = (options) => {
+  assert.equal(options.auth.user, "sender@qq.com");
+  assert.equal(options.auth.pass, process.env.PI_NOTIFY_QQ_SMTP_AUTH_CODE);
+  assert.ok(options.auth.pass);
+  assert.equal(options.tls.servername, "smtp.qq.com");
+  assert.equal(options.secure, true);
+  return {
+    async sendMail(message) {
+      assert.equal(message.to, "reader@example.com");
+      process.stderr.write("headless-mail: fixture accepted message\n");
+      return { accepted: [message.to], rejected: [] };
+    },
+    close() {},
+  };
+};

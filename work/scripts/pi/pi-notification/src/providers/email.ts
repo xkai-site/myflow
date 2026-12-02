@@ -2,9 +2,9 @@ import { emailContent } from "../content.ts";
 import { singleLine } from "../log.ts";
 import type { Logger, Notifier, NotificationRequest } from "../types.ts";
 import { createMailSender, type MailSender } from "../mail/sender.ts";
-import type { QqCredentials } from "../mail/credentials.ts";
+import type { CredentialIssue, QqCredentials } from "../mail/credentials.ts";
 import { escapeHtml, renderMailMarkdown } from "../mail/markdown.ts";
-import { createQqSmtpSender, validateQqSmtp } from "../mail/smtp.ts";
+import { createQqSmtpSender, SmtpCredentialError, validateQqSmtp } from "../mail/smtp.ts";
 
 const MAX_DEDUPE_KEYS = 512;
 // Bound the combined UTF-8 rendering before MIME encoding and recipient fan-out.
@@ -55,8 +55,7 @@ export function createEmailNotifier(
     format,
     async send(req, signal) {
       if (signal.aborted) throw new Error("邮箱发送已取消");
-      const ready = validation();
-      if (ready) throw new Error("邮箱渠道不可用，请检查地址与授权码（系统安全存储或环境注入）");
+      if (validateQqSmtp({ ...parsed, transport: options.transport })) throw new Error("邮箱参数不可用，请检查地址与传输配置");
       const content = format(req);
       const accepted = acceptedByKey.get(req.dedupeKey) ?? new Set<string>();
       acceptedByKey.delete(req.dedupeKey);
@@ -64,6 +63,7 @@ export function createEmailNotifier(
       while (acceptedByKey.size > MAX_DEDUPE_KEYS) acceptedByKey.delete(acceptedByKey.keys().next().value!);
       let failed = 0;
       const failureCodes = new Set<string>();
+      let credentialIssue: CredentialIssue | undefined;
       for (const recipient of parsed.to) {
         if (accepted.has(recipient)) continue;
         if (signal.aborted) throw new Error("邮箱发送已取消");
@@ -71,19 +71,27 @@ export function createEmailNotifier(
           await sender.send({ from: parsed.from, to: recipient, ...content }, signal);
           accepted.add(recipient);
         } catch (error) {
+          failed += 1;
+          if (error instanceof SmtpCredentialError) {
+            credentialIssue ??= error.issue;
+            continue;
+          }
           // Expose only our sender's bounded, allowlisted SMTP code; never propagate server text,
           // recipient addresses, or credentials into logs/status.
           const message = error instanceof Error ? error.message : "";
           const wrappedCode = /^QQ SMTP 发送失败 \(([A-Z0-9_]{1,32})\)$/.exec(message)?.[1];
           const code = wrappedCode ?? (SAFE_PRE_SEND_ERRORS.has(message) ? message : undefined);
           if (code) failureCodes.add(code);
-          failed += 1;
         }
       }
       if (failed > 0) {
         const codes = [...failureCodes].sort();
-        deps.log.log("warning", `email delivery partially failed (${failed} recipient(s))${codes.length ? ` [${codes.join(",")}]` : ""}`, { provider: id, ...(codes.length ? { smtpCodes: codes } : {}) });
-        throw new Error(`邮箱发送失败（${failed} 个收件人发送未成功或结果未确认）${codes.length ? `，SMTP 错误代码：${codes.join(",")}` : ""}`);
+        deps.log.log("warning", `email delivery partially failed (${failed} recipient(s))`, {
+          provider: id,
+          ...(codes.length ? { smtpCodes: codes } : {}),
+          ...(credentialIssue ? { credentialCode: credentialIssue.code, credentialStage: credentialIssue.stage } : {}),
+        });
+        throw new Error(`邮箱发送失败（${failed} 个收件人发送未成功或结果未确认）${codes.length ? `，SMTP 错误代码：${codes.join(",")}` : ""}${credentialIssue ? `。 ${credentialIssue.message}` : ""}`);
       }
       acceptedByKey.delete(req.dedupeKey);
     },

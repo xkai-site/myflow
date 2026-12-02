@@ -22,6 +22,10 @@ const settingState = await jiti.import("../src/settings-state.ts");
 const channels = await jiti.import("../src/channels.ts");
 const model = await jiti.import("../src/ui-model.ts");
 const { createQqCredentials } = await jiti.import("../src/mail/credentials.ts");
+const { systemCredentialStore } = await jiti.import("../src/infrastructure/keyring.ts");
+const { createEmailNotifier } = await jiti.import("../src/providers/email.ts");
+const { createQqSmtpSender } = await jiti.import("../src/mail/smtp.ts");
+const { createRegistry } = await jiti.import("../src/providers/registry.ts");
 const { createSettingsHost } = await jiti.import("../src/settings-actions.ts");
 const { NotifySettingsComponent } = await jiti.import("../src/ui.ts");
 const { createService } = await jiti.import("../src/service.ts");
@@ -81,8 +85,12 @@ function harness(raw, options = {}) {
       return { ok: result.ok, message: result.ok ? "已恢复初始设置" : "恢复失败" };
     },
     itemScope: (item) => item.paths ? [item.label] : [item.label],
-    credentialStatus: () => options.canManageCredentials === false ? "安全存储不可用。可通过 PI_NOTIFY_QQ_SMTP_AUTH_CODE 或外部安全凭据服务注入。" : options.vault?.value ? "已保存于系统安全存储" : "未设置",
-    credentialState: () => ({ source: options.vault?.value ? "vault" : "missing", state: options.vault?.value ? "configured" : options.canManageCredentials === false ? "unavailable" : "missing", storage: options.canManageCredentials === false ? { available: false, reason: "离线测试无系统服务" } : { available: true }, revision: calls.credential.length, message: host.credentialStatus() }),
+    credentialState: () => options.vault?.value
+      ? { source: "vault", state: "configured", revision: calls.credential.length, message: "已保存于本机凭据库" }
+      : { source: "missing", state: "missing", revision: calls.credential.length, message: "未配置授权码" },
+    credentialManagementIssue: () => options.canManageCredentials === false ? {
+      code: "service_unavailable", stage: "connect", message: "系统凭据服务不可用。可通过 PI_NOTIFY_QQ_SMTP_AUTH_CODE 注入。",
+    } : undefined,
     saveCredential(value) { options.vault.value = value; calls.credential.push("save"); return { ok: true, message: "授权码已安全保存（所有对话可用）" }; },
     deleteCredential() { delete options.vault.value; calls.credential.push("delete"); return { ok: true, message: "已移除授权码" }; },
     openQqSettings: () => ({ ok: true, message: "请打开或复制 https://mail.qq.com/ 获取 SMTP 授权码。" }),
@@ -97,11 +105,11 @@ function harness(raw, options = {}) {
     preview: () => ({ ok: true, message: "示例，不会发送", lines: ["已完成 [2分35秒，$0.0246] - 示例会话", "固定数据，不读取真实回复"] }),
   };
   if (options.credentials) Object.assign(host, {
-    credentialState: () => options.credentials.status(), credentialStatus: () => options.credentials.status().message,
+    credentialState: () => options.credentials.status(), credentialManagementIssue: () => options.credentials.managementIssue(),
     saveCredential: (value) => options.credentials.save(value), deleteCredential: () => options.credentials.delete(),
   });
   if (options.realActions) {
-    const credentials = options.credentials ?? createQqCredentials({ status: () => ({ available: true }),
+    const credentials = options.credentials ?? createQqCredentials({ check() {},
       get: () => options.vault?.value, set(value) { options.vault.value = value; }, delete() { delete options.vault.value; } }, () => undefined);
     const application = createSettingsHost({ credentials, config: effective, declared: effective, configLoad: () => config.loadConfig({ agentDir: dir }),
       agentDir: () => dir, log: { log() {}, record() {} }, sessionId: () => "fake-ui", isSilenced: () => false,
@@ -328,7 +336,7 @@ try {
         return { id, type, validate: () => id === "hook" ? "fake-unavailable" : undefined,
           send: async () => { delivered.push(id); }, dispose: async () => {} };
       } } });
-      const credentials = createQqCredentials({ status: () => ({ available: true }), get: () => vault.value, set() {}, delete() {} }, () => undefined);
+      const credentials = createQqCredentials({ check() {}, get: () => vault.value, set() {}, delete() {} }, () => undefined);
       const application = createSettingsHost({ credentials, config: h.host.config, declared: h.host.config, configLoad: () => config.loadConfig({ agentDir: h.dir }),
         agentDir: () => h.dir, log: { record() {}, log() {} }, sessionId: () => "fake-service", isSilenced: () => scenario === "silenced",
         service: () => service, reload() {}, overlay: h.overlay, setOverlay() { assert.fail("Tests must not write settings"); }, userRaw: h.raw });
@@ -341,6 +349,58 @@ try {
         assert.deepEqual(h.host.config(), before); assert.deepEqual(h.overlay(), overlay); assert.deepEqual(h.raw(), raw);
       } finally { h.component.dispose(); await service.dispose(); }
     }
+  });
+  await step("外部注入：从 TUI 配置、启用、发送到假 SMTP，全程不触碰本机凭据库", async () => {
+    const secret = "fake-headless-credential-only";
+    const records = [], deliveries = [];
+    let nativeLoads = 0;
+    const credentials = createQqCredentials(systemCredentialStore(() => {
+      nativeLoads++;
+      throw new Error("raw-private-native-error");
+    }), () => secret);
+    const h = harness({ channels: ["terminal"] }, { credentials, realActions: true });
+    const log = { record: (event) => records.push(event), log: (...args) => records.push(args) };
+    const registry = createRegistry({ log });
+    registry.register("email", (id, options) => createEmailNotifier(id, options, { log, sender: createQqSmtpSender(options, {
+      credentials, lookup: async () => [{ address: "203.0.113.10", family: 4 }],
+      transportFactory(transport) {
+        assert.equal(transport.auth.pass, secret);
+        assert.equal(transport.auth.user, "sender@qq.com");
+        return { async sendMail(message) { deliveries.push(message); return { accepted: [message.to], rejected: [] }; } };
+      },
+    }) }));
+    row(h, "邮箱通知", true);
+    assert.match(h.frame().join(""), /当前授权码：由启动环境提供/);
+    row(h, "发件 QQ 邮箱", true); h.press("sender@qq.com"); h.press(K.enter);
+    row(h, "收件邮箱（多个）", true); h.press("reader@example.com"); h.press(K.enter);
+    row(h, "邮箱通知", true);
+    assert.equal(h.host.config().providers.find((provider) => provider.id === "email").enabled, true);
+    assert.deepEqual(h.host.config().channels, ["terminal"], "启用邮箱不改写路由");
+    assert.match(h.frame().join(""), /本地配置已就绪.*未测试/);
+    const service = createService({ config: h.host.config(), registry, log, now: Date.now });
+    const actions = createSettingsHost({ credentials, config: h.host.config, declared: h.host.config,
+      configLoad: () => config.loadConfig({ agentDir: h.dir }), agentDir: () => h.dir, log,
+      sessionId: () => "fake-headless", isSilenced: () => false, service: () => service, reload() {},
+      overlay: h.overlay, setOverlay() { assert.fail("test must not change settings"); }, userRaw: h.raw });
+    h.host.testEmail = actions.testEmail;
+    try {
+      const overlay = structuredClone(h.overlay());
+      row(h, "发送邮箱测试", true);
+      await service.flush(1000);
+      assert.equal(nativeLoads, 0);
+      assert.deepEqual(deliveries.map((message) => message.to), ["reader@example.com"]);
+      assert.match(h.frame().join(""), /服务已接受，尚未确认收件/);
+      assert.deepEqual(h.overlay(), overlay);
+      assert.doesNotMatch(JSON.stringify([h.frame(), h.state(), h.raw(), overlay, records, deliveries]), new RegExp(secret));
+      row(h, "保存授权码到本机凭据库", true);
+      assert.equal(nativeLoads, 1, "只有显式管理操作应尝试打开本机凭据库");
+      assert.equal(h.frame()[0], "邮箱通知");
+      assert.match(h.frame().join(""), /原生 keyring 模块加载失败/);
+      row(h, "删除本机授权码副本", true);
+      assert.equal(nativeLoads, 2);
+      assert.equal(h.frame()[0], "邮箱通知", "不能打开凭据库时不弹删除确认");
+      assert.doesNotMatch(JSON.stringify([h.frame(), records]), /raw-private-native-error/);
+    } finally { h.component.dispose(); await service.dispose(); }
   });
   await step("逐规则菜单、候选和测试操作均使用规则路由，包括跟随统一和空集合", () => {
     for (const target of [["email"], "inherit", []]) {
@@ -384,7 +444,7 @@ try {
     h.calls.test[0].onProgress({ id: "mail", stage: "result", result: { providerId: "email", ok: true } });
     h.calls.test[0].onProgress({ id: "mail", stage: "finished" });
     assert.match(h.frame().slice(0, 14).join(""), /服务已接受/);
-    row(h, "QQ 邮箱授权码", true); h.press("fake-new-code"); h.press(K.enter);
+    row(h, "保存授权码到本机凭据库", true); h.press("fake-new-code"); h.press(K.enter);
     assert.doesNotMatch(h.frame().slice(0, 14).join(""), /服务已接受/);
     assert.doesNotMatch(JSON.stringify(h.overlay()), /fake-new-code/);
     row(h, "发件 QQ 邮箱", true);
@@ -410,7 +470,7 @@ try {
     for (const [label, text] of [["发件 QQ 邮箱", "sender@qq.com"], ["收件邮箱（多个）", "reader@example.com"]]) {
       row(h, label, true); h.press(text); h.press(K.enter);
     }
-    row(h, "QQ 邮箱授权码", true); h.press("fake-journey-code"); h.press(K.enter);
+    row(h, "保存授权码到本机凭据库", true); h.press("fake-journey-code"); h.press(K.enter);
     assert.equal(h.calls.test.length, 0); assert.equal(h.raw(), undefined);
     assert.equal(h.host.config().providers.find((p) => p.id === "email").enabled, false);
     row(h, "邮箱通知", true);
@@ -492,8 +552,8 @@ try {
       assert.equal(h.frame()[0], "邮箱通知");
     }
     assert.match(h.frame().join(""), /下一步：设置 QQ 邮箱授权码/);
-    row(h, "QQ 邮箱授权码", true); h.press("fake-only-code"); h.press(K.enter);
-    assert.match(h.frame().join(""), /配置已就绪/);
+    row(h, "保存授权码到本机凭据库", true); h.press("fake-only-code"); h.press(K.enter);
+    assert.match(h.frame().join(""), /本地配置已就绪/);
     assert.doesNotMatch(h.frame().join(""), /查看问题详情|授权码已安全保存/);
     assert.equal(h.calls.test.length, 0); assert.equal(h.raw(), undefined);
     row(h, "邮箱通知", true);
@@ -517,15 +577,15 @@ try {
   await step("安全存储不可用仍保留一致管理入口，Enter 明确反馈安全注入方式", () => {
     const h = harness(undefined, { vault: {}, canManageCredentials: false });
     reception(h); row(h, "邮箱配置", true);
-    assert.match(h.frame().join(""), /QQ 邮箱授权码  未配置/);
-    row(h, "QQ 邮箱授权码", true);
+    assert.match(h.frame().join(""), /当前授权码：未配置授权码/);
+    row(h, "保存授权码到本机凭据库", true);
     assert.equal(h.frame()[0], "邮箱通知");
-    assert.match(h.frame().join(""), /安全存储不可用.*PI_NOTIFY_QQ_SMTP_AUTH_CODE/);
+    assert.match(h.frame().join(""), /系统凭据服务不可用.*PI_NOTIFY_QQ_SMTP_AUTH_CODE/);
     assert.equal(h.calls.credential.length, 0);
-    assert.equal(model.emailSetup(h.host.config(), true, "发送失败").test, "发送失败");
+    assert.equal(model.emailSetup(h.host.config(), { state: "configured" }, "发送失败").test, "发送失败");
     const ready = h.host.config(); const p = ready.providers.find((p) => p.id === "email");
     Object.assign(p, { enabled: true, options: { from: "a@qq.com", to: ["b@example.com"] } }); ready.channels = ["email"];
-    assert.equal(model.emailSetup(ready, true, "发送失败").test, "发送失败");
+    assert.equal(model.emailSetup(ready, { state: "configured" }, "发送失败").test, "发送失败");
   });
   await step("获取授权码始终展示可复制的官方网址，宿主打开失败明确反馈", async () => {
     const h = harness(undefined, { vault: {} });
@@ -542,7 +602,7 @@ try {
   await step("真实凭据核心的读写删失败在 TUI 明确反馈且不泄漏，不改变开关或路由", () => {
     for (const operation of ["read", "write", "delete"]) {
       const fail = () => { throw new Error("fake-native-private"); };
-      const credentials = createQqCredentials({ status: () => ({ available: true }),
+      const credentials = createQqCredentials({ check() {},
         get: operation === "read" ? fail : () => "fake-existing-code",
         set: operation === "write" ? fail : () => {}, delete: operation === "delete" ? fail : () => {},
       }, () => undefined);
@@ -552,10 +612,10 @@ try {
       reception(h); row(h, "邮箱配置", true);
       if (operation === "read") assert.match(h.frame().join(""), /凭据读取失败/);
       if (operation === "delete") {
-        row(h, "移除已保存的邮箱授权码", true); h.press(K.down); h.press(K.enter);
+        row(h, "删除本机授权码副本", true); h.press(K.down); h.press(K.enter);
         assert.match(h.frame().join(""), /删除.*失败/);
       } else {
-        row(h, "QQ 邮箱授权码", true); h.press("fake-submitted-code"); h.press(K.enter);
+        row(h, "保存授权码到本机凭据库", true); h.press("fake-submitted-code"); h.press(K.enter);
         assert.match(h.frame().join(""), /保存.*失败/);
       }
       assert.equal(JSON.stringify(h.host.config()), before);
@@ -585,16 +645,16 @@ try {
   });
   await step("授权码分块粘贴、错误与取消不会泄漏明文到渲染/快照/配置", () => {
     const h = harness(undefined, { vault: {} }); h.component.focused = true;
-    reception(h); row(h, "邮箱配置", true); row(h, "QQ 邮箱授权码", true);
+    reception(h); row(h, "邮箱配置", true); row(h, "保存授权码到本机凭据库", true);
     h.press("\x1b[20"); h.press("0~fake-secret-"); h.press("only\x1b[201~");
     assert.doesNotMatch(h.frame(40).join("") + JSON.stringify(h.state()), /fake-secret-only/);
     assert.match(h.frame(40).join(""), /●/);
     h.press(K.enter); assert.deepEqual(h.calls.credential, ["save"]);
     assert.doesNotMatch(JSON.stringify(h.raw()) + JSON.stringify(h.overlay()), /fake-secret-only/);
-    row(h, "QQ 邮箱授权码", true); h.press("\x1b[200~bad\nsecret\x1b[201~"); h.press(K.enter);
+    row(h, "保存授权码到本机凭据库", true); h.press("\x1b[200~bad\nsecret\x1b[201~"); h.press(K.enter);
     assert.equal(h.frame()[0], "QQ 邮箱授权码"); assert.match(h.frame(40).join(""), /控制字符/);
     h.press(K.esc); assert.equal(h.calls.credential.length, 1);
-    row(h, "QQ 邮箱授权码", true); h.press("fake-disposed"); h.component.dispose();
+    row(h, "保存授权码到本机凭据库", true); h.press("fake-disposed"); h.component.dispose();
     assert.doesNotMatch(JSON.stringify(h.state()), /fake-disposed/);
   });
   await step("范围确认超过五项可分页，未查看项目也不重复或遗漏保存", () => {
@@ -775,7 +835,7 @@ try {
     const h = harness(undefined, { vault: {} }); row(h, "邮箱通知", true);
     assert.equal(h.frame()[0], "邮箱通知"); assert.equal(h.calls.set.length, 0);
     assert.doesNotMatch(h.frame().join(""), /\b[1-5]\. /);
-    assert.match(h.frame().join(""), /QQ 邮箱授权码  未配置/);
+    assert.match(h.frame().join(""), /当前授权码：未配置授权码/);
     const ready = harness({ channels: ["email"], providers: [{ id: "email", type: "email", enabled: true, options: { from: "fake@qq.com", to: ["reader@example.com"] } }] }, { vault: { value: "fake" } });
     row(ready, "邮箱通知", true);
     assert.equal(ready.host.config().providers.find((p) => p.id === "email").enabled, false);
@@ -791,7 +851,7 @@ try {
       if (missing === "to") options.to = [];
       const h = harness({ channels: ["email"], providers: [{ id: "email", type: "email", enabled: true, options }] },
         { vault: missing === "credential" ? {} : { value: "fake" } });
-      assert.match(h.frame().join(""), /邮箱通知  开启（缺/);
+      assert.match(h.frame().join(""), /邮箱通知  开启（(?:缺|授权码不可用)/);
       row(h, "邮箱通知"); h.press(key);
       assert.equal(h.frame()[0], "通知设置");
       assert.match(h.frame().join(""), /邮箱通知  关闭/);
@@ -892,8 +952,8 @@ try {
     row(h, "收件邮箱（多个）", true); for (const _ of "reader@example.com") h.press("\x7f"); h.press(K.enter);
     late({ id: "late", stage: "result", result: { providerId: "email", ok: true } });
     assert.match(h.frame().join(""), /测试：未测试/);
-    row(h, "移除已保存的邮箱授权码", true); h.press(K.down); h.press(K.enter);
-    assert.match(h.frame().join(""), /QQ 邮箱授权码  未配置/);
+    row(h, "删除本机授权码副本", true); h.press(K.down); h.press(K.enter);
+    assert.match(h.frame().join(""), /当前授权码：未配置授权码/);
     assert.match(h.frame().join(""), /测试：未测试/);
     row(h, "邮箱通知", true);
     assert.equal(h.host.config().providers.find((p) => p.id === "email").enabled, false, "不完整配置也必须可以关闭渠道");
@@ -960,15 +1020,15 @@ try {
   });
   await step("删除授权码明确说明全对话影响，默认取消且不外发", () => {
     const h = harness(undefined, { vault: { value: "fake-delete-only" } });
-    reception(h); row(h, "邮箱配置", true); row(h, "移除已保存的邮箱授权码", true);
+    reception(h); row(h, "邮箱配置", true); row(h, "删除本机授权码副本", true);
     for (const width of [40, 70, 110]) {
       const frame = h.frame(width);
-      assert.match(frame.join(""), /影响所有对话.*环境注入需在来源单独移除/);
+      assert.match(frame.join(""), /影响所有对话.*不改变当前环境注入/);
       for (const line of frame) assert.ok(tui.visibleWidth(line) <= width);
     }
     h.press(K.enter); assert.deepEqual(h.calls.credential, []);
-    row(h, "移除已保存的邮箱授权码", true); h.press(K.esc);
-    assert.match(focusedLine(h), /移除已保存/);
+    row(h, "删除本机授权码副本", true); h.press(K.esc);
+    assert.match(focusedLine(h), /删除本机授权码副本/);
     assert.equal(h.calls.test.length, 0);
   });
   await step("40/70/110 列主要页面布局快照、重复渲染、焦点和滚动回归", () => {
@@ -997,7 +1057,7 @@ try {
     assert.match(h.frame(40).join(""), /诊断行 23/);
     h.press(K.esc); assert.match(focusedLine(h), /保存为默认设置/);
     row(h, "收件邮箱（多个）", true); h.press("reader@example.com"); h.press(K.enter);
-    row(h, "QQ 邮箱授权码", true); h.press("fake-layout-only"); h.press(K.enter);
+    row(h, "保存授权码到本机凭据库", true); h.press("fake-layout-only"); h.press(K.enter);
     row(h, "邮箱通知", true); capture("email-ready");
     h.press(K.test);
     h.calls.test[0].onProgress({ id: "snapshot", stage: "result", result: { providerId: "email", ok: false, error: "FAKE_FAILURE password=fake-layout-private" } });
@@ -1046,7 +1106,7 @@ try {
       themedRow("发件 QQ 邮箱", true); h.press("fake@qq.com"); h.press(K.enter);
       themedRow("保存为默认设置", true); check("save-review"); h.press(K.esc);
       themedRow("收件邮箱（多个）", true); h.press("reader@example.com"); h.press(K.enter);
-      themedRow("QQ 邮箱授权码", true); h.press("fake-layout-only"); h.press(K.enter);
+      themedRow("保存授权码到本机凭据库", true); h.press("fake-layout-only"); h.press(K.enter);
       themedRow("邮箱通知", true); check("email-ready");
       h.press(K.test);
       h.calls.test[0].onProgress({ id: "themed", stage: "result", result: { providerId: "email", ok: false, error: "FAKE_FAILURE password=fake-layout-private" } });

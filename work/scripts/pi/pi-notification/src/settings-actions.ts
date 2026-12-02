@@ -16,7 +16,7 @@ import {
 } from "./config.ts";
 import { emailContent } from "./content.ts";
 import { sanitize, sanitizeError } from "./log.ts";
-import { QQ_MAIL_URL, type QqCredentials, type CredentialStatus } from "./mail/credentials.ts";
+import { QQ_MAIL_URL, type QqCredentials, type CredentialStatus, type CredentialIssue } from "./mail/credentials.ts";
 import { createDefaultTerminalIo, selectTerminalChannel } from "./providers/terminal.ts";
 import { evaluateRunOutcome } from "./rules.ts";
 import { validateHttpOptions } from "./providers/http.ts";
@@ -47,8 +47,8 @@ export interface SettingsHost {
   enableChannel(id: string): ActionResult;
   test(channels?: string[], onProgress?: (progress: TestProgress) => void): SettingsTestResult;
   testEmail(onProgress?: (progress: TestProgress) => void): SettingsTestResult;
-  credentialStatus(): string;
   credentialState(): CredentialStatus;
+  credentialManagementIssue(): CredentialIssue | undefined;
   saveCredential(value: string): ActionResult;
   deleteCredential(): ActionResult;
   openQqSettings(): ActionResult | Promise<ActionResult>;
@@ -334,24 +334,23 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
 
     testEmail(onProgress) {
       if (forcedOff(deps)) return blocked(testBlockMessage("silenced"));
-      const status = deps.credentials.status();
-      const reason = status.state !== "configured" ? emailActivationMessage() : emailTestBlockReason(deps.config(), true);
+      const reason = emailTestBlockReason(deps.config(), () => deps.credentials.status());
       if (reason) return blocked(`邮箱测试未发送：${reason}`, !deps.config().enabled ? "home" : "email");
       return sendTest(["email"], onProgress);
     },
 
     credentialState: () => deps.credentials.status(),
-    credentialStatus: () => deps.credentials.status().message,
+    credentialManagementIssue: () => deps.credentials.managementIssue(),
 
     saveCredential(value) {
       const result = deps.credentials.save(value);
-      deps.log.record({ event: "notify_qq_credential_saved", ok: result.ok });
+      deps.log.record({ event: "notify_qq_credential_saved", ok: result.ok, ...(!result.ok ? { code: result.issue.code, stage: result.issue.stage } : {}) });
       return result.ok ? result : blocked(result.message, "email");
     },
 
     deleteCredential() {
       const result = deps.credentials.delete();
-      deps.log.record({ event: "notify_qq_credential_deleted", ok: result.ok });
+      deps.log.record({ event: "notify_qq_credential_deleted", ok: result.ok, ...(!result.ok ? { code: result.issue.code, stage: result.issue.stage } : {}) });
       return result.ok ? result : blocked(result.message, "email");
     },
 

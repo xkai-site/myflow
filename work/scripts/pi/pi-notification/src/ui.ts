@@ -30,7 +30,7 @@ import {
 import { channelRules, emailMissing, emailSetup, pendingSettings, settingsTestTarget, type SaveScope } from "./ui-model.ts";
 import { builtinDefaultValue, hasUserDefault, providerDefinitionSource, userDefaultValue } from "./settings-state.ts";
 import { channelState, controlStatus, emailReadiness } from "./channels.ts";
-import { QQ_MAIL_URL, SECURE_INJECTION_HELP } from "./mail/credentials.ts";
+import { QQ_MAIL_URL, SECURE_INJECTION_HELP, type CredentialStatus } from "./mail/credentials.ts";
 import type { ActionResult, ItemValue, SettingsHost } from "./settings-actions.ts";
 import { candidateIsCurrent, candidateIsDefault, initialCandidateFocus, settingCandidates, type Candidate } from "./ui-candidates.ts";
 import { emailTestKey, SettingsTestRun } from "./ui-test.ts";
@@ -69,8 +69,8 @@ const ACTION_LABELS: Record<"saveAll" | "saveEmail" | "test" | "emailTest" | "cr
   saveEmail: "保存为默认设置",
   test: "发送测试通知",
   emailTest: "发送邮箱测试",
-  credentialSave: "QQ 邮箱授权码",
-  credentialDelete: "移除已保存的邮箱授权码",
+  credentialSave: "保存授权码到本机凭据库",
+  credentialDelete: "删除本机授权码副本",
   status: "状态与诊断",
   reload: "重新读取配置",
   search: "搜索设置",
@@ -166,7 +166,6 @@ export class NotifySettingsComponent {
   private context = 0;
   private emailTestLabel?: string;
   private emailTestKey?: string;
-  private credentialRevision = 0;
   private saveReview?: SaveReview;
   private hasFocus = false;
   readonly capturesViewportInput = true;
@@ -203,9 +202,8 @@ export class NotifySettingsComponent {
     this.invalidate(); this.requestRender();
   }
 
-  private emailStateKey(): string {
-    const status = this.host.credentialState();
-    return emailTestKey(this.host.config(), `${status.source}:${status.state}:${status.revision}`, this.credentialRevision);
+  private emailStateKey(status = this.host.credentialState()): string {
+    return emailTestKey(this.host.config(), status);
   }
 
   /** Pi calls dispose when closing custom UI; late deliveries can only update service diagnostics. */
@@ -488,14 +486,14 @@ export class NotifySettingsComponent {
       this.openSaveReview(row.action === "saveAll" ? "all" : "email");
       return;
     }
-    if (row.action === "credentialSave") {
-      const storage = this.host.credentialState().storage;
-      if (!storage.available) { this.report({ ok: false, message: `安全存储不可用：${storage.reason}。${SECURE_INJECTION_HELP}`, feedback: { kind: "blocked", next: "email" } }); return; }
-      this.push({ kind: "secret", prompt: new SecretPrompt() });
-      return;
-    }
-    if (row.action === "credentialDelete") {
-      this.push({ kind: "secretConfirm", focus: 0 });
+    if (row.action === "credentialSave" || row.action === "credentialDelete") {
+      const issue = this.host.credentialManagementIssue();
+      if (issue) {
+        this.report({ ok: false, message: issue.message, feedback: { kind: "blocked", next: "email" } });
+        return;
+      }
+      if (row.action === "credentialSave") this.push({ kind: "secret", prompt: new SecretPrompt() });
+      else this.push({ kind: "secretConfirm", focus: 0 });
       return;
     }
     if (row.action === "emailTest") {
@@ -562,6 +560,13 @@ export class NotifySettingsComponent {
     }
     if (plan.kind === "email") {
       if (this.view.kind === "menu" && this.view.id === "email-config") {
+        if (plan.field === "credential") {
+          const status = this.host.credentialState();
+          if (status.state !== "missing") {
+            this.report({ ok: false, message: status.message, feedback: { kind: "blocked", next: "email" } });
+            return;
+          }
+        }
         const target = plan.field === "credential" ? "action:credential-save" : `item:provider:email:${plan.field}`;
         const index = this.view.rows.findIndex((row) => row.key === target);
         if (index >= 0) { this.view.focus = index; this.openFocusedRow(); }
@@ -655,11 +660,13 @@ export class NotifySettingsComponent {
       if (this.pending().length) lines.push(...wrapTextWithAnsi(this.theme.fg("dim", "当前对话有未保存修改"), width));
     }
     if (this.view.id === "email-config") {
-      const setup = emailSetup(config, this.hasCredential(), this.emailTestKey === this.emailStateKey() ? this.emailTestLabel : undefined);
-      lines.push(...wrapTextWithAnsi(emailReadiness(config, this.host.credentialState()).label, width));
-      lines.push(...wrapTextWithAnsi(this.host.credentialStatus(), width));
+      const credential: CredentialStatus = this.host.credentialState();
+      const currentTest = this.emailTestKey === this.emailStateKey(credential) ? this.emailTestLabel : undefined;
+      const setup = emailSetup(config, credential, currentTest);
+      lines.push(...wrapTextWithAnsi(emailReadiness(config, credential).label, width));
+      lines.push(...wrapTextWithAnsi(`当前授权码：${credential.message}`, width));
       for (const text of [setup.conditions, ...(setup.next ? [`下一步：${setup.next}`] : [])]) lines.push(...wrapTextWithAnsi(this.theme.fg("muted", text), width));
-      const testTone = this.emailTestKey === this.emailStateKey() && this.feedback?.feedback?.kind === "delivery" && !this.feedback.ok ? "error" : "muted";
+      const testTone = currentTest && this.feedback?.feedback?.kind === "delivery" && !this.feedback.ok ? "error" : "muted";
       lines.push(...wrapTextWithAnsi(this.theme.fg(testTone, `测试：${setup.test}`), width));
     }
     return lines;
@@ -961,7 +968,7 @@ export class NotifySettingsComponent {
     const view = this.view;
     if (view.kind !== "secretConfirm") return [];
     return [...wrapTextWithAnsi("删除当前系统用户保存的本插件授权码，影响所有对话。", width),
-      ...wrapTextWithAnsi("不修改开关或路由，不撤销 QQ 授权；环境注入需在来源单独移除。", width),
+      ...wrapTextWithAnsi("只删除本机副本，不改变当前环境注入，不修改开关或路由，也不撤销 QQ 授权。", width),
       ...menuList(["取消", "确认移除"], view.focus, width, 2, this.theme)];
   }
 
@@ -1014,8 +1021,7 @@ export class NotifySettingsComponent {
     const mark = this.openMark(row);
     if (row.kind === "action") {
       const scope = row.action === "saveAll" ? "all" : row.action === "saveEmail" ? "email" : undefined;
-      const label = scope ? `${ACTION_LABELS[row.action]}  ${this.pending(scope).length} 项更改` : row.action === "credentialSave"
-        ? `${ACTION_LABELS[row.action]}  ${this.hasCredential() ? "已配置" : "未配置"}` : ACTION_LABELS[row.action];
+      const label = scope ? `${ACTION_LABELS[row.action]}  ${this.pending(scope).length} 项更改` : ACTION_LABELS[row.action];
       return truncateToWidth(`${focus}${label}${mark}`, width);
     }
     if (row.kind === "qqLink") {
@@ -1384,7 +1390,6 @@ export class NotifySettingsComponent {
     if (event.cancelled) { this.pop(); return; }
     if (event.submitted !== undefined) {
       const result = this.host.saveCredential(event.submitted);
-      if (result.ok) this.credentialRevision++;
       this.pop();
       this.report(result);
       return;
@@ -1403,7 +1408,6 @@ export class NotifySettingsComponent {
       this.pop();
       if (confirmed) {
         const result = this.host.deleteCredential();
-        if (result.ok) this.credentialRevision++;
         this.report(result);
       }
       return;

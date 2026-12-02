@@ -37,7 +37,6 @@ export function enabledChannelUsage(config: NotificationConfig, id: string): num
 }
 export function emailReadiness(config: NotificationConfig, credential: CredentialStatus): { label: string; usedBy: number } {
   const hasCredential = credential.state === "configured";
-  const storageIssue = credential.state === "unavailable";
   const provider = config.providers.find((entry) => entry.id === "email" && entry.type === "email");
   const usedBy = enabledChannelUsage(config, "email");
   const missing = emailRequirement(provider, hasCredential);
@@ -47,10 +46,12 @@ export function emailReadiness(config: NotificationConfig, credential: Credentia
     ? "缺发件地址"
     : missing === "to"
     ? "缺收件地址"
-    : missing === "credential" && credential.state === "read-failed"
+    : missing === "credential" && credential.issue?.code === "invalid_environment"
+    ? "启动环境授权码无效"
+    : missing === "credential" && credential.issue?.code === "locked"
+    ? "凭据库未解锁"
+    : missing === "credential" && credential.state !== "missing"
     ? "凭据读取失败"
-    : missing === "credential" && storageIssue
-    ? "安全存储不可用"
     : missing === "credential"
     ? "缺授权码"
     : !provider.enabled
@@ -62,16 +63,11 @@ export function emailReadiness(config: NotificationConfig, credential: Credentia
     : "已就绪且正在被规则使用";
   return { label, usedBy };
 }
-export function emailTestBlockReason(config: NotificationConfig, hasCredential: boolean): string | undefined {
+export function emailTestBlockReason(config: NotificationConfig, credential: () => CredentialStatus): string | undefined {
   if (!config.enabled) return "通知总开关已关闭，请先开启通知。";
   const provider = config.providers.find((entry) => entry.id === "email" && entry.type === "email");
   if (!provider?.enabled) return "请先开启邮箱通知。";
-  const missing = emailRequirement(provider, hasCredential);
-  return missing === "from" || missing === "to"
-    ? "请填写发件和收件邮箱地址。"
-    : missing === "credential"
-    ? "请设置 QQ 邮箱授权码（专用发送凭据，非登录密码）。"
-    : undefined;
+  return emailActivationIssue(config, credential());
 }
 export function channelState(
   config: NotificationConfig,
@@ -85,7 +81,7 @@ export function channelState(
   if (!provider.enabled) return "关闭";
   if (provider.type === "email") {
     const missing = emailRequirement(provider, hasCredential);
-    if (missing) return `开启（${missing === "from" ? "缺发件地址" : missing === "to" ? "缺收件地址" : "缺授权码"}）`;
+    if (missing) return `开启（${missing === "from" ? "缺发件地址" : missing === "to" ? "缺收件地址" : "授权码不可用"}）`;
   }
   if (channelIssues.includes(id) || (provider.type === "terminal" && terminalIssue)) return "开启（不可用）";
   if (provider.type === "noop") return "不发送";

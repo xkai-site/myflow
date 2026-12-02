@@ -53,7 +53,7 @@ export class SecretPrompt {
   render(width: number, focused: boolean): string[] {
     return [
       ...wrapTextWithAnsi("QQ 邮箱生成的专用发送凭据，不是登录密码。", width),
-      ...wrapTextWithAnsi("安全保存到此设备，供所有对话使用。", width),
+      ...wrapTextWithAnsi("只保存到本机凭据库。若当前由启动环境提供，继续使用环境中的授权码。", width),
       `› ${"●".repeat(Math.min(this.#value.length, Math.max(0, width - 3)))}${focused ? CURSOR_MARKER : ""}${renderFakeCursor(" ")}`,
       ...(this.#error ? wrapTextWithAnsi(this.#error, width) : []),
     ];
