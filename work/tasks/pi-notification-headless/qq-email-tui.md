@@ -1,6 +1,6 @@
 # pi-notification：连接 QQ 邮箱与 TUI
 
-承接 MyFlow `7fe5e8c` 的 Linux 无人值守凭据存储。本轮只改邮箱设置和首次确认所需的凭据操作；不改 SMTP、通知开关、路由语义或配置作用域，不发布新版本。
+承接 MyFlow `7fe5e8c` 的 Linux 无人值守凭据存储。本轮只改邮箱设置和首次确认所需的凭据操作；不改 SMTP、通知开关、路由语义或配置作用域。独立包 v0.2.3 发布验收见文末。
 
 ## 使用轨迹
 
@@ -70,3 +70,9 @@ Enter 确认   Esc 取消
 | Ubuntu/WSL2 x64、Node 24.22.1、临时账号目录夹具 | `node test/credentials.ts && node test/file-credentials.ts` | 退出 0。实际 Linux 文件权限和安全路径、跨进程读写与选源变化、写入和提交故障、锁冲突均通过。 |
 
 TUI 覆盖键盘导航、明暗主题、40/70/110 列快照，以及 24 列特殊确认长路径。凭据和邮件投递均用夹具。未登录 QQ 或发真实邮件，未验证桌面浏览器、真实系统凭据库、实机 SSH/tmux 或系统重启。
+
+## v0.2.3 分发验收
+
+- MyFlow 源提交 [`cb1b855`](https://github.com/xkai-site/myflow/commit/cb1b855a89827d210319f79a1143409e059d7821) 已推送 `main`。[变更 CI](https://github.com/xkai-site/myflow/actions/runs/46866057597) 与[独立发布](https://github.com/xkai-site/myflow/actions/runs/46868122193) 均成功，Windows、Ubuntu、macOS 测试通过。
+- 分发仓库的 `main` 和 [`v0.2.3`](https://github.com/xkai-site/pi-notification/tree/v0.2.3) 均指向 [`d2fd077`](https://github.com/xkai-site/pi-notification/commit/d2fd0777635fcf4f4211e4d0e50d74140a13845d)。发布作业记录与远端引用一致，包根树与源提交对应的插件子目录一致。
+- Windows x64、Pi 1.7.0、Node 24.22.1：隔离 Profile 用 `pi update git:github.com/xkai-site/pi-notification` 从 v0.2.2（`fd04a1d`）更新，另一干净 Profile 用 `pi install git:github.com/xkai-site/pi-notification` 全新安装。两者的版本和 HEAD 均与 v0.2.3 一致；重启到离线 RPC 后，`get_commands` 各返回唯一的 `/notify`，来源为对应 Git 包的 `extensions/index.ts`。未发真实通知或访问真实凭据库。
