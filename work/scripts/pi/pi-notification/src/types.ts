@@ -72,7 +72,6 @@ export interface SignalEvent {
   assistant?: {
     stopReason: AssistantStopReason | undefined;
     errorMessage?: string;
-    usageCostUsd?: number;
   };
   tool?: {
     toolCallId: string;
@@ -120,7 +119,7 @@ export interface RunOutcome {
   compactFailed?: boolean;
   /** Actual compaction error (not a user-cancelled compaction). Human notifications only. */
   compactionError?: boolean;
-  /** Cost accumulated from assistant usage in this run; omitted if any report is missing. */
+  /** Increase in Pi's recorded session cost between the first agent_start and agent_settled. */
   costUsd?: number;
   /** Private human-notification data; only present for a final text-producing turn. */
   finalReply?: string;
@@ -372,6 +371,7 @@ export interface MachineRun {
   errorMessage?: string;
   toolFailures: ToolFailure[];
   compactFailed?: boolean;
+  /** Recorded session cost delta at settlement; omitted if either sample is unavailable. */
   costUsd?: number;
 }
 
@@ -382,6 +382,7 @@ export interface RuntimeSnapshot {
   compaction?: { operationId: string; reason: CompactionReason };
   lastOperation?: { operationId: string; reason: CompactionReason; status: "completed" | "failed" | "aborted" };
   prompts: Array<{ promptId: string; kind: BlockingPromptKind }>;
+  /** Pi's recorded cost across all entries at observation time, including inactive branches. */
   sessionCostUsd?: number;
 }
 

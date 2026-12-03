@@ -45,7 +45,7 @@ const makeLog = () => {
   };
 };
 
-/** Lifecycle harness with an injectable clock, so duration and cost bookkeeping stay deterministic. */
+/** Lifecycle harness with an injectable clock. */
 function makeLifecycle(instanceToken = "tok") {
   const harness = makeLog();
   let nowMs = 1_000;
@@ -146,38 +146,18 @@ await step("L4 无 run / 重复 settle 不造结论，时钟回退时时长不�
   assert.equal(outcome.durationMs, 0, "时钟回退时时长取 0 而不是负数");
 });
 
-await step("L5 成本累计：保留运行时上报的零值，缺失时为未知；本 run 与会话累计分开", () => {
-  const harness = makeLifecycle();
-  startRun(harness);
-  harness.lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "stop", usageCostUsd: 0.25 });
-  harness.lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "stop", usageCostUsd: 0.75 });
-  harness.lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "stop", usageCostUsd: 0 });
-  assert.equal(harness.lifecycle.sessionCostUsd(), 1, "明确上报的零值也属于已知成本");
-
-  const outcome = harness.lifecycle.onSettled({ sessionId: "s1", isIdle: true });
-  assert.equal(outcome.costUsd, 1, "本 run 成本是多轮 usage 之和");
-
-  // A second run in the same session: only agent_start, because session_start resets the accumulator.
-  harness.lifecycle.onAgentStart({ sessionId: "s1" });
-  harness.lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "stop", usageCostUsd: 0.5 });
-  assert.equal(harness.lifecycle.onSettled({ sessionId: "s1", isIdle: true }).costUsd, 0.5, "新 run 的成本独立统计");
-  assert.equal(harness.lifecycle.sessionCostUsd(), 1.5, "会话累计跨 run 累加");
-
-  harness.lifecycle.onSessionStart({ sessionId: "s2", reason: "new" });
-  assert.equal(harness.lifecycle.sessionCostUsd(), undefined, "换会话后累计成本回到未知，不能伪报为零");
-
-  const incomplete = makeLifecycle();
-  startRun(incomplete);
-  incomplete.lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "toolUse", usageCostUsd: 0.2 });
-  incomplete.lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "stop", usageCostUsd: Number.NaN });
-  const partial = incomplete.lifecycle.onSettled({ sessionId: "s1", isIdle: true });
-  assert.equal(partial.costUsd, undefined, "某一轮未上报时不把部分合计冒充完整成本");
-  assert.equal(incomplete.lifecycle.sessionCostUsd(), undefined, "累计成本不完整时报告未知");
-
-  const zero = makeLifecycle();
-  startRun(zero);
-  zero.lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "stop", usageCostUsd: 0 });
-  assert.equal(zero.lifecycle.onSettled({ sessionId: "s1", isIdle: true }).costUsd, 0, "运行时明确上报的零成本应保留");
+await step("L5 成本增量：已知零值保留，缺失基线、结算值缺失或回退时省略", () => {
+  for (const [baseline, atSettle, expected] of [
+    [0, 0, 0], [3, 3, 0], [3, 3.5, 0.5],
+    [undefined, 3.5, undefined], [3, undefined, undefined], [3, 2.5, undefined],
+  ]) {
+    const { lifecycle } = makeLifecycle();
+    lifecycle.onAgentStart({ sessionId: "s1" }, () => baseline);
+    lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "stop" });
+    const outcome = lifecycle.onSettled({ sessionId: "s1", isIdle: true }, () => atSettle);
+    assert.equal(outcome.status, "completed");
+    assert.equal(outcome.costUsd, expected);
+  }
 });
 
 await step("L6 工具失败与压缩失败：失败计数、累积顺序与标志位", () => {
@@ -266,15 +246,17 @@ await step("L8b 运行异常与溢出恢复异常只保留脱敏后的有界摘�
 });
 
 await step("L9 多 start 同一逻辑 run：保留工具失败、成本、开始时间；aborted 优先", () => {
-  const h = makeLifecycle(); startRun(h);
+  const h = makeLifecycle();
+  h.lifecycle.onAgentStart({ sessionId: "s1" }, () => 1);
   h.lifecycle.onToolExecutionEnd({ sessionId: "s1", toolName: "bash", isError: true, toolCallId: "tool-1" });
   assert.equal(h.lifecycle.onToolExecutionEnd({ sessionId: "s1", toolName: "bash", isError: true, toolCallId: "tool-1" }), null);
-  h.lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "error", errorMessage: "retry error", usageCostUsd: 0.1 });
-  h.advance(500); h.lifecycle.onAgentStart({ sessionId: "s1" });
-  h.lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "stop", usageCostUsd: 0.2 });
-  const run = h.lifecycle.onSettled({ sessionId: "s1", isIdle: true });
+  h.lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "error", errorMessage: "retry error" });
+  h.advance(500);
+  h.lifecycle.onAgentStart({ sessionId: "s1" }, () => assert.fail("继续执行不应重新读取基线"));
+  h.lifecycle.onAssistantMessage({ sessionId: "s1", stopReason: "stop" });
+  const run = h.lifecycle.onSettled({ sessionId: "s1", isIdle: true }, () => 1.375);
   assert.equal(run.runId, "tok-1"); assert.equal(run.durationMs, 500);
-  assert.ok(Math.abs(run.costUsd - 0.3) < 1e-9);
+  assert.equal(run.costUsd, 0.375);
   assert.equal(run.status, "completed"); assert.equal(run.errorMessage, undefined);
   assert.deepEqual(run.toolFailures, [{ toolName: "bash", count: 1 }]);
   assert.equal(h.lifecycle.onSettled({ sessionId: "s1", isIdle: true }), null);
@@ -299,9 +281,10 @@ await step("L10 事实/快照：压缩与 prompt 独立，关闭 prompt 恢复 w
   assert.equal(observe("ui_prompt_end", { uiPrompt: { kind: "custom" } }).facts.length, 0);
   observe("assistant_message", { assistant: { stopReason: "stop" } });
   observe("turn_finished", { replyCandidate: "private reply" });
-  const implicit = observe("run_settled", { settled: { isIdle: true } }).facts[0];
+  const implicit = h.lifecycle.observe({ kind: "run_settled", sessionId: "s1", at: h.now(), settled: { isIdle: true } }, () => 1).facts[0];
   assert.equal(implicit.data.startObserved, false); assert.equal(implicit.data.startedAt, undefined);
   assert.equal(implicit.data.durationMs, undefined);
+  assert.equal(implicit.data.costUsd, undefined);
   assert.doesNotMatch(JSON.stringify(h.lifecycle.snapshot()), /private/);
 });
 

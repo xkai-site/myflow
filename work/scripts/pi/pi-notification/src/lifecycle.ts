@@ -13,20 +13,21 @@ export interface LifecycleOptions {
   now(): number;
   instanceToken: string;
 }
+type ReadSessionCost = () => number | undefined;
+
 export interface Lifecycle {
-  observe(signal: SignalEvent): LifecycleUpdate;
+  observe(signal: SignalEvent, readSessionCost?: ReadSessionCost): LifecycleUpdate;
   snapshot(): RuntimeSnapshot;
   onSessionStart(input: { sessionId: string; reason: string }): void;
-  onAgentStart(input: { sessionId: string }): void;
-  onAssistantMessage(input: { sessionId: string; stopReason: AssistantStopReason | undefined; errorMessage?: string; usageCostUsd?: number }): void;
+  onAgentStart(input: { sessionId: string }, readSessionCost?: ReadSessionCost): void;
+  onAssistantMessage(input: { sessionId: string; stopReason: AssistantStopReason | undefined; errorMessage?: string }): void;
   onToolExecutionEnd(input: { sessionId: string; toolName: string; isError: boolean; toolCallId?: string }): ToolFailureEvent | null;
   onCompactFailed(input: { sessionId: string; reason: string; errorMessage?: string; aborted: boolean }): NonNullable<LifecycleUpdate["compactFailure"]> | null;
   onUiPromptStart(input: { sessionId: string; kind: string; title?: string }): void;
   onUiPromptEnd(input: { sessionId: string; kind: string }): void;
-  onSettled(input: { sessionId: string; isIdle: boolean; aborted?: boolean }): RunOutcome | null;
+  onSettled(input: { sessionId: string; isIdle: boolean; aborted?: boolean }, readSessionCost?: ReadSessionCost): RunOutcome | null;
   onShutdown(reason: ShutdownReason): void;
   currentSessionId(): string | undefined;
-  sessionCostUsd(): number | undefined;
   isWaitingForUser(): boolean;
   isStale(): boolean;
 }
@@ -55,8 +56,8 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
   let restingState: RuntimeSnapshot["state"] = "unknown";
   let activeRun: {
     runId: string; startedAt: number; startObserved: boolean; sawAssistant: boolean;
-    stopReason?: AssistantStopReason; errorMessage?: string; costUsd?: number;
-    assistantMessageCount: number; costReportCount: number; replyCandidate?: string;
+    stopReason?: AssistantStopReason; errorMessage?: string; replyCandidate?: string;
+    costBaselineUsd?: number;
     toolFailures: Map<string, number>; toolCalls: Set<string>; compactFailed: boolean; compactionError: boolean;
     overflowRecoveryFailed: boolean;
   } | undefined;
@@ -64,8 +65,6 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
   let compaction: { operationId: string; reason: CompactionReason; runId?: string } | undefined;
   let lastOperation: RuntimeSnapshot["lastOperation"];
   let prompts: RuntimeSnapshot["prompts"] = [];
-  let sessionCostUsd: number | undefined;
-  let sessionCostComplete = true;
 
   function accept(sessionId: string): boolean {
     if (stale) return false;
@@ -75,7 +74,7 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
   function newRun(startObserved: boolean): NonNullable<typeof activeRun> {
     return {
       runId: `${instanceToken}-${++counter}`, startedAt: clock(), startObserved, sawAssistant: false,
-      assistantMessageCount: 0, costReportCount: 0, toolFailures: new Map(), toolCalls: new Set(),
+      toolFailures: new Map(), toolCalls: new Set(),
       compactFailed: false, compactionError: false, overflowRecoveryFailed: false,
     };
   }
@@ -94,10 +93,9 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
       boundSessionId = sessionId;
       activeRun = undefined; lastRun = undefined; compaction = undefined; lastOperation = undefined;
       prompts = []; restingState = "idle";
-      sessionCostUsd = undefined; sessionCostComplete = true;
       log.record({ event: "lifecycle_session_start", sessionId, reason });
     },
-    onAgentStart({ sessionId }) {
+    onAgentStart({ sessionId }, readSessionCost) {
       if (!accept(sessionId)) return;
       // agent.continue() starts again before the same final settle. Do not reset its facts.
       if (activeRun) {
@@ -105,25 +103,21 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
         return;
       }
       activeRun = newRun(true);
+      activeRun.costBaselineUsd = readSessionCost?.();
       log.record({ event: "lifecycle_run_start", sessionId, runId: activeRun.runId });
     },
-    onAssistantMessage({ sessionId, stopReason, errorMessage, usageCostUsd }) {
+    onAssistantMessage({ sessionId, stopReason, errorMessage }) {
       if (!accept(sessionId)) return;
       if (!activeRun) {
         activeRun = newRun(false);
         log.record({ event: "lifecycle_run_implicit", sessionId, runId: activeRun.runId });
       }
       const run = activeRun;
-      run.sawAssistant = true; run.assistantMessageCount += 1; run.stopReason = stopReason;
+      run.sawAssistant = true; run.stopReason = stopReason;
       run.replyCandidate = undefined;
       // A successful retry replaces an earlier error, including its error text.
       run.errorMessage = summarizeError(errorMessage);
       if (classify(stopReason) === "completed") run.overflowRecoveryFailed = false;
-      if (typeof usageCostUsd === "number" && Number.isFinite(usageCostUsd) && usageCostUsd >= 0) {
-        run.costReportCount += 1;
-        run.costUsd = (run.costUsd ?? 0) + usageCostUsd;
-        sessionCostUsd = (sessionCostUsd ?? 0) + usageCostUsd;
-      } else sessionCostComplete = false;
     },
     onToolExecutionEnd({ sessionId, toolName, isError, toolCallId }) {
       if (!accept(sessionId) || !isError) return null;
@@ -169,13 +163,17 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
       prompts.pop();
       log.record({ event: "lifecycle_prompt_end", sessionId, kind, depth: prompts.length });
     },
-    onSettled({ sessionId, isIdle, aborted }) {
+    onSettled({ sessionId, isIdle, aborted }, readSessionCost) {
       if (stale) return ignored("instance_stale");
       if (boundSessionId !== undefined && boundSessionId !== sessionId) return ignored("session_mismatch", `${boundSessionId} != ${sessionId}`);
       if (!isIdle) return ignored("not_idle");
       const run = activeRun;
       if (!run) return ignored("no_active_run");
       activeRun = undefined;
+      const sessionCostUsd = readSessionCost?.();
+      const baseline = run.costBaselineUsd;
+      const costUsd = sessionCostUsd !== undefined && baseline !== undefined && sessionCostUsd >= baseline
+        ? sessionCostUsd - baseline : undefined;
       const status = aborted ? "aborted" : run.overflowRecoveryFailed ? "failed" : classify(run.stopReason);
       const outcome: RunOutcome = {
         sessionId, runId: run.runId, status, startedAt: run.startedAt, startObserved: run.startObserved,
@@ -184,7 +182,7 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
         toolFailures: [...run.toolFailures].map(([toolName, count]) => ({ toolName, count })),
         ...(run.compactFailed ? { compactFailed: true } : {}),
         ...(run.compactionError ? { compactionError: true } : {}),
-        ...(run.costUsd !== undefined && run.costReportCount === run.assistantMessageCount ? { costUsd: run.costUsd } : {}),
+        ...(costUsd !== undefined ? { costUsd } : {}),
         ...(status === "completed" && run.replyCandidate !== undefined ? { finalReply: run.replyCandidate } : {}),
       };
       lastRun = projectRun(outcome);
@@ -192,7 +190,7 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
       log.record({ event: "run_settled", sessionId, runId: outcome.runId, status,
         stopReason: outcome.stopReason ?? null, durationMs: outcome.durationMs, sawAssistant: run.sawAssistant,
         toolFailures: outcome.toolFailures.length, compactFailed: run.compactFailed, costUsd: outcome.costUsd ?? null,
-        sessionCostUsd: lifecycle.sessionCostUsd() });
+        sessionCostUsd });
       return outcome;
     },
     onShutdown(reason) {
@@ -200,7 +198,6 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
       log.record({ event: "lifecycle_shutdown", reason, sessionId: boundSessionId ?? null });
     },
     currentSessionId: () => boundSessionId,
-    sessionCostUsd: () => sessionCostComplete ? sessionCostUsd : undefined,
     isWaitingForUser: () => prompts.length > 0,
     isStale: () => stale,
     snapshot() {
@@ -212,10 +209,9 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
         ...(compaction ? { compaction: { operationId: compaction.operationId, reason: compaction.reason } } : {}),
         ...(lastOperation ? { lastOperation } : {}),
         prompts,
-        ...(lifecycle.sessionCostUsd() !== undefined ? { sessionCostUsd: lifecycle.sessionCostUsd() } : {}),
       }) as RuntimeSnapshot;
     },
-    observe(signal) {
+    observe(signal, readSessionCost) {
       const update: LifecycleUpdate = { facts: [] };
       if (!accept(signal.sessionId)) return update;
       observedAt = signal.at;
@@ -233,7 +229,7 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
           case "session_updated": emit({ type: "session.updated", data: {} }); break;
           case "state_snapshot": emit({ type: "state.snapshot", data: {} }); break;
           case "run_started":
-            lifecycle.onAgentStart({ sessionId });
+            lifecycle.onAgentStart({ sessionId }, readSessionCost);
             if (!previousRunId && activeRun) emit({ type: "run.started", runId: activeRun.runId, data: { startObserved: true } });
             break;
           case "assistant_message":
@@ -257,7 +253,7 @@ export function createLifecycle({ log, now, instanceToken }: LifecycleOptions): 
             break;
           }
           case "run_settled": {
-            const outcome = lifecycle.onSettled({ sessionId, isIdle: signal.settled?.isIdle ?? false, aborted: signal.settled?.aborted });
+            const outcome = lifecycle.onSettled({ sessionId, isIdle: signal.settled?.isIdle ?? false, aborted: signal.settled?.aborted }, readSessionCost);
             if (outcome) { update.outcome = outcome; emit({ type: "run.settled", runId: outcome.runId, data: projectRun(outcome) }); }
             break;
           }

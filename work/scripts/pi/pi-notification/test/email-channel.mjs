@@ -250,11 +250,11 @@ try {
     lifecycle.onSessionStart({ sessionId: "normal-session", reason: "startup" });
     const finalReply = `\n# PRIVATE FINAL\n\n普通段落第一行\n第二行\n\n第二段 **加粗**\n\n- 列表\n  - 缩进\n\n3. 有序项\n\n\`\`\`js\n\tconst tag = "<img src=x> &";\n\`\`\`\n\n${"长回复段落。\n".repeat(1000)}回复完整结尾\n`;
     const run = (replyCandidate) => {
-      lifecycle.onAgentStart({ sessionId: "normal-session" });
-      lifecycle.onAssistantMessage({ sessionId: "normal-session", stopReason: "stop", usageCostUsd: 0.0123 });
+      lifecycle.onAgentStart({ sessionId: "normal-session" }, () => 0);
+      lifecycle.onAssistantMessage({ sessionId: "normal-session", stopReason: "stop" });
       lifecycle.observe({ kind: "turn_finished", sessionId: "normal-session", at: now, replyCandidate });
       now += 38000;
-      const outcome = lifecycle.onSettled({ sessionId: "normal-session", isIdle: true });
+      const outcome = lifecycle.onSettled({ sessionId: "normal-session", isIdle: true }, () => 0.0123);
       return evaluateSettlement({ outcome, summary: { projectName: "myflow", contextPercent: 12 } }, notificationConfig);
     };
     const brief = run(finalReply);

@@ -332,7 +332,7 @@ function createUiDriver() {
   return driver;
 }
 
-async function makeHost({ label, extensions, projectTrusted = true, userConfig, mode = "print", ui = {}, driver, retry, persisted = false, noTools = "all" }) {
+async function makeHost({ label, extensions, projectTrusted = true, userConfig, mode = "print", ui = {}, driver, retry, compaction, persisted = false, noTools = "all" }) {
   const root = path.join(TMP, label);
   const agentDir = path.join(root, "agent");
   const probeFile = path.join(root, "probe.jsonl");
@@ -359,7 +359,7 @@ async function makeHost({ label, extensions, projectTrusted = true, userConfig, 
   process.env.PI_NOTIFY_LOG_FILE = pluginFile;
 
   const settingsManager = sdk.SettingsManager.inMemory(
-    { retry: retry ?? { enabled: false, maxRetries: 0 } },
+    { retry: retry ?? { enabled: false, maxRetries: 0 }, ...(compaction ? { compaction } : {}) },
     { projectTrusted },
   );
   const loader = new sdk.DefaultResourceLoader({
@@ -666,9 +666,9 @@ await step("D /reload 后不重复投递（旧实例失效、新实例不叠加�
   assert.ok(all.length >= 3, "至少应有 3 次投递（成功×2 + reload 后×1）");
 });
 
-await step("F 失败运行投递 1 条 run_failed(error)", async () => {
+await step("F 失败运行投递 1 条 run_failed(error)，保留已入账成本", async () => {
   await host.useModel("probe-fail", "fail-model");
-  const delta = await host.prompt("hi");
+  const delta = await withEnv({ PROBE_COST_USD: "0.25" }, () => host.prompt("hi"));
   assert.equal(delta.deliveries.length, 1, `期望 1 条投递，实际 ${delta.deliveries.length} 条`);
   assert.equal(delta.deliveries[0].kind, "run_failed");
   assert.match(oscTitle(delta.osc.osc777[0]), /运行失败/);
@@ -682,6 +682,8 @@ await step("F 失败运行投递 1 条 run_failed(error)", async () => {
     "run_settled(status=failed)",
   );
   assert.equal(settled.stopReason, "error");
+  assert.equal(settled.costUsd, 0.25);
+  assert.equal(settled.sessionCostUsd, host.session.getSessionStats().cost);
   await host.useModel("probe-fake", "fake-model");
 });
 
@@ -2016,6 +2018,19 @@ const machineConfig = {
   api: { enabled: true, url: `http://127.0.0.1:${hookPort}/machine`, secretEnv: "PI_NOTIFY_TEST_WEBHOOK_SECRET", maxRetries: 0 },
 };
 const machineRows = () => hookRequests.filter((row) => row.url === "/machine").map((row) => ({ ...row, message: JSON.parse(row.body) }));
+const machineMessagesSince = (index) => machineRows().slice(index).map((row) => row.message);
+function assertCosts(host, since, costUsd, sessionCostUsd, status = "completed") {
+  // This is the SDK method the interactive /session command actually calls.
+  assert.equal(host.session.getSessionStats().cost, sessionCostUsd, "Pi 原生会话成本");
+  const messages = machineMessagesSince(since);
+  const final = messages.filter((message) => message.type === "run.settled");
+  assert.equal(final.length, 1);
+  assert.equal(final[0].data.status, status);
+  assert.equal(final[0].data.costUsd, costUsd);
+  assert.equal(final[0].snapshot.lastRun.costUsd, costUsd);
+  assert.equal(final[0].snapshot.sessionCostUsd, sessionCostUsd);
+  return messages;
+}
 const machineHost = await makeHost({ label: "machine", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], userConfig: machineConfig, mode: "tui", driver: createUiDriver(), persisted: true });
 await machineHost.useModel("probe-fake", "fake-model");
 
@@ -2084,48 +2099,95 @@ const retryHost = await makeHost({ label: "machine-retry", extensions: [PROBE_EN
 await retryHost.useModel("probe-retry", "retry-model");
 await step("N4 宿主真实重试：多个 agent_start、只一次 run.started/settled、完整成本", async () => {
   const before = machineRows().length;
-  process.env.PROBE_COST_USD = "0.25";
-  const delta = await retryHost.prompt(); delete process.env.PROBE_COST_USD;
-  assert.ok(delta.probe.filter((row) => row.ev === "agent_start").length >= 2);
-  const messages = machineRows().slice(before).map((row) => row.message);
+  const delta = await withEnv({ PROBE_COST_USD: "0.25" }, () => retryHost.prompt());
+  assert.equal(events(delta.probe).filter((event) => event === "agent_start").length, 2);
+  const messages = assertCosts(retryHost, before, 0.5, 0.5);
   assert.equal(messages.filter((row) => row.type === "run.started").length, 1);
-  const final = messages.filter((row) => row.type === "run.settled");
-  assert.equal(final.length, 1); assert.equal(final[0].data.status, "completed");
-  assert.equal(final[0].data.costUsd, 0.5);
 });
 await retryHost.dispose();
 
-await step("Pi 独立 Usage Entry 计入原生统计，不改变通知与 API 的助手消息成本口径", async () => {
+await step("原生成本：$0.25 助手 + $0.50 独立 Usage = $0.75；工具、晚到成本和分支历史不重复计费", async () => {
   const usageHost = await makeHost({
-    label: "machine-usage-entry", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], userConfig: machineConfig, persisted: true,
+    label: "machine-usage-entry", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], noTools: "builtin", persisted: true,
+    userConfig: { ...machineConfig, ...NO_COALESCE, enabled: true },
   });
   try {
     await usageHost.useModel("probe-fake", "fake-model");
-    const before = machineRows().length;
-    process.env.PROBE_COST_USD = "0.25";
-    process.env.PROBE_APPEND_USAGE = "1";
-    const delta = await usageHost.prompt();
-    assert.equal(delta.plugin.find((row) => row.event === "run_settled").sessionCostUsd, 0.25);
-    const settled = machineRows().slice(before).map((row) => row.message).filter((message) => message.type === "run.settled");
-    assert.equal(settled.length, 1);
-    assert.equal(settled[0].data.costUsd, 0.25);
-    assert.equal(settled[0].snapshot.sessionCostUsd, 0.25);
-    assert.equal(usageHost.session.getSessionStats().cost, 0.75);
+    let before = machineRows().length;
+    const delta = await withEnv({ PROBE_COST_USD: "0.25", PROBE_APPEND_USAGE: "1" }, () => usageHost.prompt());
+    assertCosts(usageHost, before, 0.75, 0.75);
+    assert.equal(delta.plugin.find((row) => row.event === "run_settled").sessionCostUsd, 0.75);
+    assert.match(oscTitle(delta.osc.osc777[0]), /\$0\.7500\]/);
 
     const sessionFile = usageHost.session.sessionFile;
-    assert.ok(sessionFile);
-    const usageEntries = readJsonl(sessionFile).filter((entry) => entry.type === "usage");
+    const manager = usageHost.session.sessionManager;
+    const usageEntries = manager.getEntries().filter((entry) => entry.type === "usage");
     assert.equal(usageEntries.length, 1);
     assert.equal(usageEntries[0].kind, "offline-child");
-    assert.equal(usageEntries[0].usage.cost.total, 0.5);
     const reopened = sdk.SessionManager.open(sessionFile);
     assert.deepEqual(reopened.getEntries().filter((entry) => entry.type === "usage"), usageEntries);
     assert.deepEqual(reopened.buildSessionContext().messages.map((message) => message.role), ["system", "user", "assistant"]);
+
+    // An independent charge booked after the previous settlement but before the next start.
+    const lateUsage = { ...usageEntries[0].usage, cost: { input: 0.125, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.125 } };
+    manager.appendUsage("offline-late", "probe-fake", "fake-model", lateUsage);
+    const firstAssistantId = manager.getEntries().find((entry) => entry.type === "message" && entry.message.role === "assistant").id;
+    before = machineRows().length;
+    await withEnv({ PROBE_COST_USD: "0.25", PROBE_TOOL_TURNS: "2", PROBE_TOOL_COST_USD: "0.125" }, () => usageHost.prompt());
+    const toolRun = assertCosts(usageHost, before, 1, 1.875); // 3 × assistant + 2 × tool, excluding the late charge.
+    assert.equal(toolRun.find((message) => message.type === "run.started").snapshot.sessionCostUsd, 0.875);
+    assert.equal(manager.getEntries().filter((entry) => entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage?.cost.total === 0.125).length, 2);
+
+    before = machineRows().length;
+    const branch = await withEnv({ PROBE_COST_USD: "0.5" }, () => usageHost.during(async () => {
+      const { summaryEntry } = await usageHost.session.navigateTree(firstAssistantId, { summarize: true });
+      assert.equal(summaryEntry?.usage?.cost.total, 0.5);
+    }));
+    assert.equal(branch.deliveries.length, 0);
+    assert.ok(!machineMessagesSince(before).some((message) => message.type === "run.settled"));
+    assert.equal(usageHost.session.getSessionStats().cost, 2.375); // Includes the now-inactive branch.
+
+    async function assertRestored(reason, transition) {
+      const before = machineRows().length;
+      await usageHost.during(transition);
+      const started = machineMessagesSince(before).find((message) => message.type === "session.started");
+      assert.equal(started?.data.reason, reason);
+      assert.equal(started.snapshot.sessionCostUsd, 2.375);
+      assert.equal(started.snapshot.sessionCostUsd, usageHost.session.getSessionStats().cost);
+    }
+    await assertRestored("reload", () => usageHost.session.reload());
+    await usageHost.during(() => usageHost.sessionRuntime.newSession());
+    await assertRestored("resume", () => usageHost.sessionRuntime.switchSession(sessionFile));
+    before = machineRows().length;
+    await withEnv({ PROBE_COST_USD: "0.25" }, () => usageHost.prompt());
+    assertCosts(usageHost, before, 0.25, 2.625);
+    assert.deepEqual(usageHost.runtimeErrors, []);
   } finally {
-    delete process.env.PROBE_APPEND_USAGE;
-    delete process.env.PROBE_COST_USD;
     await usageHost.dispose();
   }
+});
+
+await step("宿主真实溢出压缩重试与 agent_before_settle 继续：共用起始基线", async () => {
+  const compactHost = await makeHost({
+    label: "machine-compact-cost", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], userConfig: machineConfig,
+    compaction: { enabled: true, keepRecentTokens: 1 },
+  });
+  try {
+    await compactHost.useModel("probe-fake", "fake-model");
+    await withEnv({ PROBE_COST_USD: "0.5" }, () => compactHost.prompt("history for compaction"));
+    const before = machineRows().length;
+    const delta = await withEnv({ PROBE_COST_USD: "0.25", PROBE_OVERFLOW_ONCE: "1", PROBE_CONTINUE_ONCE: "1" },
+      () => compactHost.prompt("compact and retry"));
+    assert.equal(events(delta.probe).filter((event) => event === "agent_start").length, 3);
+    const messages = assertCosts(compactHost, before, 1.25, 1.75); // attempt, two summary calls, retry, continuation
+    assert.equal(messages.filter((message) => message.type === "run.started").length, 1);
+    const compaction = messages.find((message) => message.type === "compaction.settled");
+    assert.equal(compaction?.data.reason, "overflow");
+    assert.equal(compaction.data.status, "completed");
+    assert.equal(compaction.snapshot.sessionCostUsd, 1.25);
+    assert.equal(compactHost.session.sessionManager.getEntries().find((entry) => entry.type === "compaction")?.usage?.cost.total, 0.5);
+    assert.deepEqual(compactHost.runtimeErrors, []);
+  } finally { await compactHost.dispose(); }
 });
 
 const cancelHost = await makeHost({ label: "machine-cancel", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], userConfig: machineConfig });
@@ -2139,8 +2201,25 @@ await step("N5 宿主实际取消：run.settled aborted，保留最近取消结�
     await cancelHost.session.abort(); await prompt;
   });
   cancelHost.setModelDelay(undefined);
-  const final = machineRows().slice(before).map((row) => row.message).find((row) => row.type === "run.settled");
-  assert.equal(final.data.status, "aborted"); assert.equal(final.snapshot.lastRun.status, "aborted");
+  const messages = assertCosts(cancelHost, before, 0, 0, "aborted");
+  assert.equal(messages.find((row) => row.type === "run.settled").snapshot.lastRun.status, "aborted");
+
+  const beforeCharged = machineRows().length;
+  await withEnv({ PROBE_COST_USD: "0.25", PROBE_ABORT_BEFORE_SETTLE: "1" }, () => cancelHost.prompt());
+  assertCosts(cancelHost, beforeCharged, 0.25, 0.25, "aborted");
+});
+await step("原生 Usage 含无效成本：省略两项成本，仍完成结算并发出 API 结果", async () => {
+  cancelHost.session.sessionManager.appendUsage("invalid-fixture", "probe-fake", "fake-model", {
+    input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: NaN },
+  });
+  const before = machineRows().length;
+  await cancelHost.prompt();
+  const final = machineMessagesSince(before).find((row) => row.type === "run.settled");
+  assert.equal(final?.data.status, "completed");
+  assert.ok(!("costUsd" in final.data));
+  assert.ok(!("sessionCostUsd" in final.snapshot));
+  assert.deepEqual(cancelHost.runtimeErrors, []);
 });
 await cancelHost.dispose();
 

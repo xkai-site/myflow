@@ -98,7 +98,13 @@ function assistantText() {
   return process.env.PROBE_ASSISTANT_TEXT ?? "OK";
 }
 
-/** mode: "ok" | "error" */
+function fixtureUsage(cost: number) {
+  return {
+    input: 2, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 5,
+    cost: { input: cost, output: 0, cacheRead: 0, cacheWrite: 0, total: cost },
+  };
+}
+
 function buildStream(model, mode, toolTurn?: number) {
   const stream = createAssistantMessageEventStream();
   const delay = Number(process.env.PROBE_DELAY_MS ?? 0);
@@ -106,7 +112,7 @@ function buildStream(model, mode, toolTurn?: number) {
     ? (run) => setTimeout(run, delay)
     : (run) => queueMicrotask(run);
   schedule(() => {
-    if (mode === "error" || mode === "retry-error") {
+    if (mode === "error" || mode === "retry-error" || mode === "overflow") {
       stream.push({
         type: "error",
         reason: "error",
@@ -114,7 +120,8 @@ function buildStream(model, mode, toolTurn?: number) {
           content: [],
           stopReason: "error",
           errorMessage: mode === "retry-error" ? "429 Too Many Requests: rate limit (probe-retry)"
-            : "Mock provider failure: invalid_request_error (probe-fail)",
+            : mode === "overflow" ? "Input exceeds the model's maximum context length of 100000 tokens"
+              : "Mock provider failure: invalid_request_error (probe-fail)",
         }),
       });
       return;
@@ -151,6 +158,10 @@ function providerConfig(modelId, mode) {
     api: "openai-completions",
     models: [mockModel(modelId)],
     streamSimple(model, context) {
+      if (process.env.PROBE_OVERFLOW_ONCE === "1") {
+        delete process.env.PROBE_OVERFLOW_ONCE;
+        return buildStream(model, "overflow");
+      }
       const turns = Number(process.env.PROBE_TOOL_TURNS ?? 0);
       const priorTools = turns > 0
         ? context.messages.slice(context.messages.findLastIndex((message) => message.role === "user") + 1)
@@ -171,7 +182,11 @@ export default function probeExtension(pi) {
     label: "Offline probe tool",
     description: "Returns fixed text without IO",
     parameters: { type: "object", properties: {} },
-    async execute() { return { content: [{ type: "text", text: "PRIVATE TOOL RESULT" }], details: {} }; },
+    async execute() {
+      const cost = process.env.PROBE_TOOL_COST_USD;
+      return { content: [{ type: "text", text: "PRIVATE TOOL RESULT" }], details: {},
+        ...(cost !== undefined ? { usage: fixtureUsage(Number(cost)) } : {}) };
+    },
   });
 
   pi.registerCommand("probe-cmd", {
@@ -204,11 +219,16 @@ export default function probeExtension(pi) {
       kind: "offline-child",
       provider: "probe-fake",
       model: "fake-model",
-      usage: {
-        input: 2, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 5,
-        cost: { input: 0.5, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 },
-      },
+      usage: fixtureUsage(0.5),
     });
+  });
+
+  pi.on("agent_before_settle", (event, ctx) => {
+    if (process.env.PROBE_ABORT_BEFORE_SETTLE === "1") ctx.abort();
+    if (process.env.PROBE_CONTINUE_ONCE !== "1") return;
+    delete process.env.PROBE_CONTINUE_ONCE;
+    return { entries: [...event.entries, { type: "custom_message", customType: "probe-continue",
+      content: "Continue once", display: false }], continue: true };
   });
 
   pi.on("agent_settled", (_event, ctx) => {

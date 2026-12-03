@@ -65,6 +65,30 @@ function isAssistantStopReason(value: unknown): value is AssistantStopReason {
   );
 }
 
+/** Pi 1.8.0 exposes getSessionStats() to SDK hosts, not extensions. Match /session's
+ * cost sum over all entries (not the active branch or the compacted model context). */
+function sessionCostOf(ctx: ExtensionContext | undefined): number | undefined {
+  if (!ctx) return undefined;
+  try {
+    let total = 0;
+    for (const entry of ctx.sessionManager.getEntries()) {
+      let usage;
+      if (entry.type === "usage") usage = entry.usage;
+      else if (entry.type === "message" && entry.message.role === "assistant") usage = entry.message.usage;
+      else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) usage = entry.message.usage;
+      else if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) usage = entry.usage;
+      else continue;
+      const cost = usage?.cost?.total;
+      if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) return undefined;
+      total += cost;
+    }
+    return Number.isFinite(total) ? total : undefined;
+  } catch {
+    // A stale/unavailable context must not suppress run status or delivery.
+    return undefined;
+  }
+}
+
 /**
  * Use Pi's context usage and matching window (including the resolved model's window).
  * After compaction Pi may report unknown tokens until the next response.
@@ -167,9 +191,11 @@ export default function piNotification(pi: ExtensionAPI): void {
     reliable(createWebhookNotifier(id, (options ?? {}) as WebhookOptions, { log })));
 
   const service = createService({ config, registry, log, now: () => Date.now(), isSilenced: () => pi.getFlag("no-notify") === true });
+  let sessionContext: ExtensionContext | undefined;
   const runtime = createRuntime({
     config, service, log, now: () => Date.now(), instanceToken: INSTANCE_TOKEN,
     isSilenced: () => pi.getFlag("no-notify") === true || isDisabledByEnv(),
+    readSessionCost: () => sessionCostOf(sessionContext),
   });
   const lifecycle = runtime.lifecycle;
 
@@ -360,6 +386,7 @@ export default function piNotification(pi: ExtensionAPI): void {
     guard("session_start", () => {
       const sessionId = sessionIdOf(ctx) ?? "unknown";
       currentSessionId = sessionId;
+      sessionContext = ctx;
       try {
         sessionName = pi.getSessionName() || undefined;
       } catch {
@@ -401,6 +428,8 @@ export default function piNotification(pi: ExtensionAPI): void {
 
   pi.on("agent_start", (_event, ctx) => {
     guard("agent_start", () => {
+      // Pi's pre-prompt compaction and before_agent_start are already finished; the first
+      // agent request has not been sent. Only a new logical run samples a baseline.
       observe(ctx, "run_started");
     });
   });
@@ -413,13 +442,11 @@ export default function piNotification(pi: ExtensionAPI): void {
         role?: string;
         stopReason?: unknown;
         errorMessage?: unknown;
-        usage?: { cost?: { total?: unknown } };
       };
       if (message?.role !== "assistant") return;
       observe(ctx, "assistant_message", { assistant: {
         stopReason: isAssistantStopReason(message.stopReason) ? message.stopReason : undefined,
         ...(typeof message.errorMessage === "string" ? { errorMessage: message.errorMessage } : {}),
-        ...(typeof message.usage?.cost?.total === "number" ? { usageCostUsd: message.usage.cost.total } : {}),
       } });
     });
   });
@@ -481,7 +508,8 @@ export default function piNotification(pi: ExtensionAPI): void {
     guard("ui_prompt_end", () => observe(ctx, "ui_prompt_end", { uiPrompt: { kind: asPromptKind(event.kind) ?? "custom" } }));
   });
 
-  // Synchronous handle/enqueue: awaiting a sender here would block the next user input.
+  // Pi has appended finalized messages and in-run compaction by this boundary. Sample now,
+  // not during delivery: awaiting a sender here would block the next user input.
   pi.on("agent_settled", (event, ctx) => {
     guard("agent_settled", () => observe(ctx, "run_settled", {
       settled: { isIdle: isIdleOf(ctx), aborted: event.aborted === true },
@@ -494,6 +522,9 @@ export default function piNotification(pi: ExtensionAPI): void {
     try { await runtime.shutdown(event.reason); }
     catch (error) {
       log.log("error", "session_shutdown 处理失败（已忽略）", { error: error instanceof Error ? error.message : String(error) });
-    } finally { log.record({ event: "plugin_shutdown", instance: INSTANCE_TOKEN, reason: event.reason }); }
+    } finally {
+      sessionContext = undefined;
+      log.record({ event: "plugin_shutdown", instance: INSTANCE_TOKEN, reason: event.reason });
+    }
   });
 }

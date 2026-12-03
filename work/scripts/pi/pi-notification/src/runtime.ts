@@ -12,6 +12,8 @@ export interface RuntimeOptions {
   now(): number;
   instanceToken: string;
   isSilenced(): boolean;
+  /** Read the current native total synchronously; undefined when unavailable. */
+  readSessionCost?(): number | undefined;
   sender?: MessageSender;
 }
 
@@ -25,10 +27,17 @@ export function createRuntime(options: RuntimeOptions) {
   let promptSeq = 0;
   let labels: SignalEvent["labels"] = {};
 
+  function snapshotWithCost(sessionCostUsd: number | undefined) {
+    return { ...lifecycle.snapshot(), ...(sessionCostUsd !== undefined ? { sessionCostUsd } : {}) };
+  }
   function publish(signal: SignalEvent) {
-    const update = lifecycle.observe(signal);
+    // Share one on-demand sample between run accounting and the outgoing snapshot. Most signals
+    // (e.g. intermediate assistant messages) need neither. Never keep a running session total.
+    let sample: { cost: number | undefined } | undefined;
+    const readSessionCost = () => (sample ??= { cost: options.readSessionCost?.() }).cost;
+    const update = lifecycle.observe(signal, readSessionCost);
     if (update.facts.length > 0) {
-      const snapshot = publisher && lifecycle.snapshot();
+      const snapshot = publisher && snapshotWithCost(readSessionCost());
       for (const fact of update.facts) {
         seq += 1; // Observation sequence, including facts skipped while external output is disabled.
         if (snapshot) publisher?.publish(createEnvelope({ streamId: instanceToken, seq, sessionId: signal.sessionId,
@@ -50,7 +59,7 @@ export function createRuntime(options: RuntimeOptions) {
 
   return {
     lifecycle,
-    snapshot: () => lifecycle.snapshot(),
+    snapshot: () => snapshotWithCost(lifecycle.isStale() ? undefined : options.readSessionCost?.()),
     apiSnapshot: () => publisher?.snapshot() ?? { enabled: false, queued: 0, active: 0, delivered: 0, failed: 0, dropped: 0 },
     updateConfig,
     handle(signal: SignalEvent): void {
