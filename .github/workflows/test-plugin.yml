@@ -34,6 +34,9 @@ jobs:
           node-version: '24.22.1'
           package-manager-cache: false
 
+      - name: Check plugin manifest and lockfile
+        run: node ../../../../.github/scripts/check-plugin-lock.mjs .
+
       - name: Prepare isolated Pi 1.8.0 host
         env:
           PLUGIN: ${{ inputs.plugin }}

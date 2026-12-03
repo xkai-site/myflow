@@ -19,6 +19,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Test manifest / lockfile check
+        run: node --test .github/scripts/check-plugin-lock.test.mjs
+
       - id: select
         name: Select changed plugins
         shell: bash
@@ -28,7 +31,7 @@ jobs:
           # HEAD is the tested merge commit on a PR. An unavailable push base
           # (first push or rewritten history) requires testing all plugins.
           all=false
-          if ! git cat-file -e "$BASE^{commit}" || ! git diff --quiet "$BASE" HEAD -- .github/workflows; then
+          if ! git cat-file -e "$BASE^{commit}" || ! git diff --quiet "$BASE" HEAD -- .github/workflows .github/scripts; then
             all=true
           fi
 
