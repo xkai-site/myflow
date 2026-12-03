@@ -1,6 +1,14 @@
 # pi-usage-openai：迁移至 Pi 原生认证
 
-基线：MyFlow `079a6ca`，Pi / pi-ai 1.7.0，Node.js 24.22.1。本次工作树准备插件版本 `0.2.0`（登录来源变更），未打标签、推送分发仓库或启动发布。Git Package 入口及宿主依赖声明不变，没有新增运行依赖。
+基线：MyFlow `079a6ca`，Pi / pi-ai 1.7.0，Node.js 24.22.1。本次将插件升级至 `0.2.0`（登录来源变更）。Git Package 入口及宿主依赖声明不变，没有新增运行依赖。
+
+## 发布记录
+
+- MyFlow 源提交：`0ed588517cf0cb5b19f0bbfb98bf83baa9be6732`（`main`）。
+- 发布版本：`pi-usage-openai v0.2.0`。
+- [Actions 发布运行](https://github.com/xkai-site/myflow/actions/runs/47113119088)成功；Windows、Ubuntu、macOS 测试与发布作业均通过。
+- 分发提交：`c2eff099eba684bc884e0a87ad4ff42bfb97526b`；分发仓库 `main` 与 `v0.2.0` 标签均指向该提交。
+- Pi 1.7.0 干净 Profile 已安装公开 Git 包，安装 HEAD 与 `v0.2.0` 一致。真实 Pi 宿主对隔离 Git Package 的加载及命令/认证回归通过；未使用真实 OpenAI 账号。跨版本 `pi update` 尚未验收。
 
 ## 接口核实与职责
 
