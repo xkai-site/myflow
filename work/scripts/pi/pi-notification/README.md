@@ -384,11 +384,19 @@ HTTP 输出仅支持 http/https，拒绝内嵌 URL 凭据和重定向。配置�
 
 ```sh
 npm ci --legacy-peer-deps --ignore-scripts
-npm test          # 全部专项
-npm run test:api  # 单个专项，其余见 package.json
+npm run test:api          # 只改消息 API：先跑对应专项
+npm run test:unit         # 配置、状态、渠道及 SDK 定位等轻量测试
+npm run test:unit:serial  # 原 15 个专项逐个直跑，首错即停；不含 SDK 定位
+npm test                  # 完整回归；提交、CI 和发布前仍跑全套
 ```
 
 测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.1 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.7.0 宽度工具；UI 与宿主测试使用本机 Pi 1.7.0 SDK/CLI 及其依赖。
+
+`npm test` 先运行轻量组（含 SDK 定位，原生 `node --test`，最多 4 个文件进程），全部通过后再调度 UI、真实 SDK 生命周期和真实 CLI（最多 2 个文件进程）。SDK 定位也可以单独用 `npm run test:sdk-path` 验证。文件内的用例、Session 和 CLI 启停仍保序。不必为局部修改反复跑全套：例如改设置界面先跑 `test:ui`，改会话钩子先跑 `test:host`，涉及真实启动/退出再跑 `test:cli`。完整验证不要设置 `PI_SKIP_CLI`、专项筛选或快照更新变量。需要排查资源竞争时，可按旧顺序完整串跑：
+
+```sh
+npm run test:unit:serial && npm run test:sdk-path && npm run test:ui && npm run test:host && npm run test:cli
+```
 
 验收时建议将环境变量 `PI_SDK` 设为目标安装的 `pi-coding-agent/dist/index.js` 绝对路径，SDK 测试与 CLI 冒烟就会使用同一安装；也可在单个脚本后通过 `--` 传入 SDK 路径。`PI_BIN` 用于选择启动器，不与 `PI_SDK` 或 SDK 路径参数同时指定。如果 PATH 或 `PI_BIN` 选中的启动器没有可确认归属的 SDK，CLI 测试直接用该启动器，SDK 测试则报错，不会转用另一份托管安装。日志记录实际执行的 SDK、CLI 入口及版本。Git Bash 运行宿主测试时另设 `MSYS_NO_PATHCONV=1`。
 

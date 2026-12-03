@@ -2173,13 +2173,24 @@ await step("N8 print/json/rpc 宿主模式：HTTP 可用，不写额外 stdout",
   try {
     for (const mode of ["print", "json", "rpc"]) {
       const modeHost = await makeHost({ label: `machine-mode-${mode}`, extensions: [PROBE_ENTRY, PLUGIN_ENTRY], userConfig: machineConfig, mode });
-      await modeHost.useModel("probe-fake", "fake-model");
-      const before = machineRows().length;
-      const outputCursor = stdoutChunks.length;
-      await modeHost.prompt();
-      assert.equal(machineRows().slice(before).filter((row) => row.message.type === "run.settled").length, 1);
-      assert.equal(stdoutChunks.slice(outputCursor).join(""), "", `${mode} API 不可写 stdout`);
-      await modeHost.dispose();
+      try {
+        await modeHost.useModel("probe-fake", "fake-model");
+        const before = machineRows().length;
+        const outputCursor = stdoutChunks.length;
+        const settled = () => machineRows().slice(before).filter((row) => row.message.type === "run.settled");
+        await modeHost.during(async () => {
+          await modeHost.session.prompt("hi");
+          // Log silence does not acknowledge HTTP. Observe the receiver before draining.
+          const deadline = performance.now() + 3000;
+          while (!settled().length && performance.now() < deadline) await sleep(25);
+        });
+        const receipts = settled();
+        assert.equal(receipts.length, 1, `${mode}: 预期回环服务收到一条 run.settled`);
+        assert.equal(receipts[0].message.sessionId, modeHost.session.sessionId);
+        assert.equal(stdoutChunks.slice(outputCursor).join(""), "", `${mode} API 不可写 stdout`);
+      } finally {
+        await modeHost.dispose();
+      }
     }
   } finally { setStdoutTTY(true); }
 });

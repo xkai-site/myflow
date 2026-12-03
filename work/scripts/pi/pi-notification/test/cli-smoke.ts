@@ -1,20 +1,8 @@
 /**
- * Real-CLI smoke test: `pi -e` loads the extension and exits without errors.
- *
- * Two cheapest possible paths are run with the **real `pi` executable**, fully offline and with no
- * LLM call:
- *
- *   G bare `/probe-cmd`: proves that a pure command enters no agent lifecycle under the real CLI,
- *     so a configured notification plugin delivers nothing for such a task.
- *   H fake provider plus a real prompt: proves the judgement chain works end to end under the real
- *     CLI and that the quit path really flushes (short-timeout flush in `session_shutdown`).
- *
- * Two hard assertions related to the plugin:
- *   - With stdout piped not a single escape byte may be written: under `pi -p` that stream is the
- *     caller's data, not a display.
- *   - Outside a TTY the local channel degrades to noop but must leave a `channel_degraded`
- *     record stating why.
- * For the same reason this script never raises a real system notification.
+ * Offline smoke tests for the real Pi CLI, using fake providers/SMTP and loopback HTTP.
+ * Covers command dispatch, run lifecycle and quit flushing, config display and persistence,
+ * silence flags, and print/JSON stdout protocol. Piped local notifications must degrade to noop
+ * with a diagnostic, never emit terminal escapes or raise a real system notification.
  *
  * Git Bash requires `MSYS_NO_PATHCONV=1` on every child process, otherwise `/probe-cmd` is
  * rewritten into a Windows path and silently degrades into an ordinary prompt.
@@ -55,6 +43,9 @@ if (!resolvedLaunch) {
 const piLaunch = resolvedLaunch;
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-notify-cli-"));
 const AGENT_DIR = path.join(TMP, "agent");
+// Real CLI launches can reuse their temp caches, but must not race the concurrent SDK loader.
+const CLI_TEMP = path.join(TMP, "tmp");
+fs.mkdirSync(CLI_TEMP);
 fs.mkdirSync(AGENT_DIR, { recursive: true });
 fs.writeFileSync(path.join(AGENT_DIR, "settings.json"), "{}\n");
 fs.writeFileSync(path.join(AGENT_DIR, "models.json"), JSON.stringify({ providers: {} }));
@@ -141,6 +132,9 @@ function runPi({ label, args, userConfig, preserveConfig = false, asyncLaunch = 
     ...process.env,
     // Git Bash requirement: stop MSYS from rewriting `/cmd` as a Windows path.
     MSYS_NO_PATHCONV: "1",
+    TMPDIR: CLI_TEMP,
+    TEMP: CLI_TEMP,
+    TMP: CLI_TEMP,
     PI_CODING_AGENT_DIR: AGENT_DIR,
     PI_CODING_AGENT_SESSION_DIR: path.join(TMP, "sessions"),
     PI_OFFLINE: "1",
@@ -296,31 +290,37 @@ await step("H 假 provider + 真实 prompt：投递 1 条 run_completed", async 
   assert.match(degraded[0].reason ?? "", /TTY/);
 });
 
-await step("I /notify（单一入口）：真实 CLI 下可派发、退出干净、stdout 未被污染", async () => {
+await step("I /notify：纯命令派发一次，配置仅展示在 stderr，stdout 干净且不写盘", async () => {
+  const configFile = path.join(AGENT_DIR, "pi-notification", "config.json");
   const run = runPi({
     label: "notify-settings",
     args: ["--no-session", "--approve", ...EXTENSIONS, "-p", "/notify"],
   });
+  const configExists = fs.existsSync(configFile);
   assertCleanExit("I", run);
+  assert.ok(!configExists, `I: 非 TUI 的 /notify 不得创建配置文件 ${configFile}`);
 
   const viewRecords = run.plugin.filter((row) => row.event === "notify_settings_view");
-  assert.equal(viewRecords.length, 1, `I: /notify 未执行 [${run.plugin.map((r) => r.event)}]`);
-  assert.equal(viewRecords[0].mode, "print", "I: 非 TUI 应记录模式而不是打开组件");
+  assert.equal(viewRecords.length, 1, `I: /notify 应派发一次，实际 ${viewRecords.length} 次 [${run.plugin.map((r) => r.event)}]`);
+  assert.equal(viewRecords[0].mode, "print", "I: 非 TUI 应记录 print 模式而不是打开组件");
   // Status and config paths go to stderr; stdout stays with the caller.
-  assert.match(run.stderr, /投递统计/);
-  assert.match(run.stderr, /配置来源/);
-  assert.match(run.stderr, /用户默认: /);
-  assert.match(run.stderr, /设置界面仅 TUI 可用/);
+  assert.match(run.stderr, /投递统计/, "I: stderr 缺少投递统计");
+  assert.match(run.stderr, /配置来源/, "I: stderr 缺少配置来源");
+  assert.match(run.stderr, /用户默认: /, "I: stderr 缺少用户默认说明");
+  assert.match(run.stderr, /设置界面仅 TUI 可用/, "I: stderr 缺少仅 TUI 可用的提示");
+  assert.ok(run.stderr.includes(configFile), `I: stderr 未展示用户配置路径 ${configFile}`);
+  assert.match(run.stderr, /当前生效值/, "I: stderr 缺少当前生效值说明");
+  assert.match(run.stderr, /"quietHours"\s*:/, "I: stderr 的配置展示缺少 quietHours");
 
   // A pure command enters no agent lifecycle: same invariant as G, for the plugin's own command.
   const probeEvents = run.probe.map((row) => row.ev);
-  assert.ok(probeEvents.includes("session_start"), "I: 探针未加载");
+  assert.ok(probeEvents.includes("session_start"), "I: 探针未记录 session_start");
   for (const forbidden of ["agent_start", "settled_enter"]) {
     assert.ok(!probeEvents.includes(forbidden), `I: 纯命令却出现了 ${forbidden}`);
   }
   assert.equal(run.plugin.filter((row) => row.event === "delivery").length, 0, "I: 纯命令不应投递");
-  assert.ok(!run.stdout.includes(""), "I: stdout 被转义序列污染");
-  assert.ok(!fs.existsSync(path.join(AGENT_DIR, "pi-notification", "config.json")), "I: 非 TUI 的 /notify 不得写盘");
+  assert.doesNotMatch(run.stdout, /用户级配置|quietHours/, "I: stdout 混入了配置展示");
+  assert.doesNotMatch(run.stdout, /\u001b/, "I: stdout 被转义序列污染");
 });
 
 await step("I2 旧子命令在真实 CLI 下已移除：只给指路，不执行、不写盘", async () => {
@@ -428,17 +428,6 @@ await step("M2 稀疏用户默认跨进程生效：预置的单项默认决定�
   assert.ok(loaded?.sources?.some((item) => item.endsWith("config.json")), `M2: 未记录配置来源 ${JSON.stringify(loaded.sources)}`);
 });
 
-await step("N 非 TUI 的 /notify 在 stderr 输出路径/值，stdout 保持干净", async () => {
-  const run = runPi({ label: "config-view", args: ["--no-session", "--approve", ...EXTENSIONS, "-p", "/notify"] });
-  assertCleanExit("N", run);
-  assert.ok(run.stderr.includes(path.join(AGENT_DIR, "pi-notification", "config.json")));
-  assert.match(run.stderr, /当前生效值/);
-  assert.match(run.stderr, /quietHours/);
-  assert.doesNotMatch(run.stdout, /用户级配置|quietHours|\u001b/);
-  assert.ok(!run.probe.some((r) => r.ev === "agent_start"));
-  assert.ok(!fs.existsSync(path.join(AGENT_DIR, "pi-notification", "config.json")));
-});
-
 // Real print/json CLI pushes, with stdout remaining the host protocol rather than our API.
 const apiRequests: MessageEnvelope[] = [];
 const apiServer = http.createServer((req, res) => {
@@ -493,7 +482,7 @@ for (const item of failures) {
 }
 
 if (failures.length === 0) {
-  console.log("\n通过：真实 CLI 下 G/H（判定与管道纪律）+ I（单一入口命令面）+ J/K（配置真实生效）+ L（--no-notify）+ M/N（旧子命令不写盘、稀疏默认跨进程生效、非 TUI 展示）全部成立。");
+  console.log("\n通过：真实 CLI 的命令派发、生命周期与退出刷新、凭据隔离、配置与持久化、静默和 print/JSON 输出契约全部成立。");
   fs.rmSync(TMP, { recursive: true, force: true });
   process.exit(0);
 } else {

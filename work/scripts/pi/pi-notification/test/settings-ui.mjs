@@ -8,7 +8,11 @@ import { createRequire } from "node:module";
 import { resolvePiPackageEntry, resolveSdkEntry } from "./sdk-path.ts";
 const sdkEntry = resolveSdkEntry();
 const { createJiti } = createRequire(sdkEntry)("jiti");
-const jiti = createJiti(import.meta.url, { moduleCache: false, fsCache: false, alias: {
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "notify-ui-"));
+const cleanup = () => fs.rmSync(tmp, { recursive: true, force: true });
+// Imports can fail before the test body's finally. Never leave a shared or persistent cache.
+process.once("exit", cleanup);
+const jiti = createJiti(import.meta.url, { moduleCache: false, fsCache: path.join(tmp, "jiti"), alias: {
   "@earendil-works/pi-coding-agent": sdkEntry,
   "@earendil-works/pi-ai": resolvePiPackageEntry("@earendil-works/pi-ai", { sdkEntry }),
   "@earendil-works/pi-tui": resolvePiPackageEntry("@earendil-works/pi-tui", { sdkEntry }),
@@ -31,7 +35,6 @@ const { NotifySettingsComponent } = await jiti.import("../src/ui.ts");
 const { createService } = await jiti.import("../src/service.ts");
 const { evaluateRunOutcome } = await jiti.import("../src/rules.ts");
 const K = { up: "\x1b[A", down: "\x1b[B", enter: "\r", esc: "\x1b", space: " ", save: "\x13", test: "\x14", reload: "\x12", status: "\x0f" };
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "notify-ui-"));
 let serial = 0, passed = 0;
 const failures = [];
 async function step(name, run) { try { await run(); passed++; console.log(`  ✓ ${name}`); } catch (error) { failures.push({ name, error }); console.error(`  ✗ ${name}: ${error.stack}`); } }
@@ -137,14 +140,49 @@ function harness(raw, options = {}) {
 }
 const focusedLine = (h) => h.frame().find((line) => line.startsWith("→ ")) ?? "";
 function focus(h, label) {
-  // Drive the actual list and its scrolling; no row keys, candidate table or editor access.
-  for (let i = 0; i < 80; i++) h.press(K.up);
-  for (let i = 0; i < 100; i++) {
-    const line = focusedLine(h).replace(/^→ [✓ ]*\s*/, "");
-    if (line === label || line.startsWith(`${label}  `) || line.startsWith(`${label} ›`)) return;
-    h.press(K.down);
+  const matches = (row) => {
+    const text = row.replace(/^(?:→ |  )[✓ ]*\s*/, "");
+    return text === label || text.startsWith(`${label}  `) || text.startsWith(`${label} ›`);
+  };
+  let seenFirst = Infinity, seenLast = 0;
+  let remaining = 100;
+  let frame;
+  while (true) {
+    frame = h.frame().map(plain);
+    const focused = frame.findIndex((line) => line.startsWith("→ "));
+    if (focused < 0) break;
+    if (matches(frame[focused])) return;
+
+    // Menu and candidate rows share the focus column. The home section heading is not a row.
+    let first = focused, end = focused + 1;
+    while (frame[first - 1]?.startsWith("  ")) first--;
+    while (frame[end]?.startsWith("  ")) end++;
+    const rows = frame.slice(first, end);
+    const heading = frame[0] === "通知设置" ? rows.indexOf("  接收方式") : -1;
+    if (heading >= 0) rows.splice(heading, 1);
+    const offset = rows.findIndex((line) => line.startsWith("→ "));
+    let target = rows.findIndex(matches);
+    if (target < 0) {
+      // The range locates the visible rows even when labels repeat or are truncated.
+      // No range means the entire list is visible. Otherwise advance just past inspected rows.
+      const range = /^(\d+)–(\d+)\/(\d+)$/.exec(frame[end] ?? "");
+      if (!range) break;
+      const [, start, last, total] = range.map(Number);
+      if (last - start + 1 !== rows.length) break;
+      seenFirst = Math.min(seenFirst, start);
+      seenLast = Math.max(seenLast, last);
+      if (seenFirst > 1) target = seenFirst - 1 - start;
+      else if (seenLast < total) target = seenLast + 1 - start;
+      else break;
+    }
+    const delta = target - offset;
+    const distance = Math.abs(delta);
+    if (distance === 0 || distance > remaining) break;
+    const key = delta < 0 ? K.up : K.down;
+    for (let i = 0; i < distance; i++) h.press(key);
+    remaining -= distance;
   }
-  assert.fail(`Missing visible option ${label}:\n${h.frame().join("\n")}`);
+  assert.fail(`Missing visible option ${label}:\n${frame.join("\n")}`);
 }
 function row(h, label, open = false) { focus(h, label); if (open) h.press(K.enter); }
 function home(h) {
@@ -1253,17 +1291,7 @@ try {
           assert.doesNotMatch(frame.slice(page === "email-advanced" ? 1 : 0).join(""), /·/);
         }
       };
-      const themedRow = (label, open = false) => {
-        for (let i = 0; i < 80; i++) h.press(K.up);
-        for (let i = 0; i < 100; i++) {
-          const focused = h.frame().map(plain).find((line) => line.startsWith("→ ")) ?? "";
-          if (focused === `→ ${label}` || focused.startsWith(`→ ${label}  `) || focused.startsWith(`→ ${label} ›`)) {
-            if (open) h.press(K.enter); return;
-          }
-          h.press(K.down);
-        }
-        assert.fail(`Missing themed row ${label}`);
-      };
+      const themedRow = (label, open = false) => row(h, label, open);
       h.press(K.enter); h.press(K.enter); // Match the snapshot's explicit session override at its default value.
       check("home"); themedRow("提醒时机", true); check("reminders"); h.press(K.esc);
       themedRow("邮箱管理", true); check("email");
@@ -1290,6 +1318,9 @@ try {
     const h = harness({ enabled: false }); h.press(K.status); assert.equal(h.frame()[0], "状态与诊断"); row(h, "重新读取配置", true); assert.equal(h.calls.reload, 1);
     h.press(K.esc); h.press(K.test); assert.equal(h.calls.test.length, 1);
   });
-} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+} finally {
+  cleanup();
+  process.off("exit", cleanup);
+}
 console.log(`UI: ${passed} passed, ${failures.length} failed`);
 if (failures.length) process.exitCode = 1;

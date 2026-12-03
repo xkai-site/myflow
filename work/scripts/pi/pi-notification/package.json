@@ -1,6 +1,6 @@
 {
   "name": "pi-notification",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Pi extension: settled-run notifications and read-only HTTP message API",
   "type": "module",
   "license": "MIT",
@@ -8,8 +8,9 @@
   "scripts": {
     "test:routing": "node test/routing-contract.ts",
     "test:kiss": "npm run test:routing",
-    "test:unit": "node test/credentials.ts && node test/file-credentials.ts && node test/routing-contract.ts && node test/content.ts && node test/config-validation.ts && node test/settings-patch.mjs && node test/settings-model.mjs && node test/settings-actions.mjs && node test/registry-log.ts && node test/lifecycle-state.mjs && node test/terminal-channel.ts && node test/service-coalesce.mjs && node test/webhook-channel.mjs && node test/message-api.mjs && node test/email-channel.mjs",
-    "test": "npm run test:unit && npm run test:sdk-path && npm run test:ui && npm run test:host && npm run test:cli",
+    "test:unit": "node --test --test-concurrency=4 test/credentials.ts test/file-credentials.ts test/routing-contract.ts test/content.ts test/config-validation.ts test/settings-patch.mjs test/settings-model.mjs test/settings-actions.mjs test/registry-log.ts test/lifecycle-state.mjs test/terminal-channel.ts test/service-coalesce.mjs test/webhook-channel.mjs test/message-api.mjs test/email-channel.mjs test/sdk-path.test.ts",
+    "test:unit:serial": "node test/credentials.ts && node test/file-credentials.ts && node test/routing-contract.ts && node test/content.ts && node test/config-validation.ts && node test/settings-patch.mjs && node test/settings-model.mjs && node test/settings-actions.mjs && node test/registry-log.ts && node test/lifecycle-state.mjs && node test/terminal-channel.ts && node test/service-coalesce.mjs && node test/webhook-channel.mjs && node test/message-api.mjs && node test/email-channel.mjs",
+    "test": "npm run test:unit && node --test --test-concurrency=2 test/cli-smoke.ts test/host-lifecycle.mjs test/settings-ui.mjs",
     "test:sdk-path": "node --test test/sdk-path.test.ts",
     "test:content": "node test/content.ts",
     "test:config": "node test/config-validation.ts",
