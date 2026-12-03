@@ -133,4 +133,11 @@ B 只把 UI 原有 `notify-ui-*` 临时根提前创建，以 `tmp/jiti` 作为�
 - 对 A/B 的临时副本分别重复导入 `credentials.ts`：两个构造器不相等，外部副本的错误 `instanceof` 为假，`CredentialStoreError.is()` 双向为真、普通 Error 为假；将外部错误交给另一副本的 `createQqCredentials().read()`，分类仍是 `access_denied / connect / unavailable`。
 - 在首条 Jiti 导入前检查 `require.cache` 已装入原假 keyring，输入的假环境授权码已由原预加载清除；两版完整 UI 运行额外监视并禁止原生 keyring `dlopen`，尝试次数均为 0，原假 SMTP 用例照常通过。
 - 在临时根用同一 Jiti 实例导入测试 `.ts` 三次，源码等长且固定 mtime，依次写入 `1 / 1 / 2`：B 记录 **miss → hit → miss**，读取结果 `1 / 1 / 2`。另在缓存已产生文件后制造导入失败，退出 1，测试 TEMP 为空。所有独立直跑的成功轮也无 TEMP 遗留。
-- 实际工作区未插桩 `npm run test:ui` **15.08s，71/71**；`npm test` **96.91s，轻组 19 项与重组 3 文件全过**。全套耗时仅为验收，不作为整套加速比。未在 macOS/Linux 或远端 CI 重测；无新依赖、常驻探针、跨运行缓存或其他测试入口改动。
+- 实际工作区未插桩 `npm run test:ui` **15.08s，71/71**；`npm test` **96.91s，轻组 19 项与重组 3 文件全过**。全套耗时仅为验收，不作为整套加速比。无新依赖、常驻探针、跨运行缓存或其他测试入口改动。
+
+## 提交与发布验收
+
+- MyFlow 源提交：`89b5e26b102cdfe12e285b4791903c0369a6a89b`（已推送 `main`）；插件版本：`pi-notification 0.2.5`。
+- Actions：[Release one plugin #47068122231](https://github.com/xkai-site/myflow/actions/runs/47068122231) 成功；Windows、Ubuntu、macOS 测试及发布作业全部通过。
+- 分发仓库 `xkai-site/pi-notification` 的 `main` 与 `v0.2.5` 均指向 `72d25cfc20819a19237a9fa862441978256d8a61`，已核对远端 refs。
+- 本机完整 `npm test` 通过。消费端干净 Profile 安装及加载/更新验收未执行，仍待单独验证。
