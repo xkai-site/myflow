@@ -28,7 +28,7 @@ function installGitPackage(root: string, agentDir: string, cwd: string, sdkEntry
     GIT_CONFIG_GLOBAL: path.join(root, "gitconfig"),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: `url.${pathToFileURL(repo).href}.insteadOf`,
+    GIT_CONFIG_KEY_0: `url.${repo}.insteadOf`,
     GIT_CONFIG_VALUE_0: sourceUrl,
     GIT_ALLOW_PROTOCOL: "file",
     npm_config_offline: "true",
