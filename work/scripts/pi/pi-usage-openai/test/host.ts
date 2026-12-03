@@ -49,7 +49,7 @@ test("Pi 1.7.0 loads the Git package and owns Codex credential resolution and ro
   const sdk = process.env.PI_SDK;
   assert.ok(sdk, "Set PI_SDK to the installed Pi 1.7.0 dist/index.js");
   const sdkEntry = realpathSync(sdk);
-  const root = mkdtempSync(path.join(tmpdir(), "pi-usage-openai-host-"));
+  const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), "pi-usage-openai-host-"));
   let disposeHost: (() => Promise<void>) | undefined;
   t.after(async () => {
     try {
