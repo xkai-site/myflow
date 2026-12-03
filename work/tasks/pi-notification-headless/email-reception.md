@@ -1,6 +1,6 @@
 # pi-notification：邮箱管理与接收方式验收
 
-基线 MyFlow `da844e4` / 分发 `d2fd077`（v0.2.3）。这是未发布的工作区变更；[上一轮记录](./qq-email-tui.md)保留其当时的契约。
+基线 MyFlow `da844e4` / 分发 `d2fd077`（v0.2.3）；本次实现已随 MyFlow [`ee6021b`](https://github.com/xkai-site/myflow/commit/ee6021b8e0c89c6720e53d464dbd8be905f309f9) 发布为 [`v0.2.4`](https://github.com/xkai-site/pi-notification/tree/v0.2.4)，分发提交为 [`c90fa4f`](https://github.com/xkai-site/pi-notification/commit/c90fa4fb4c89b4eb44b3bd9643aa50b740d2fae8)。[上一轮记录](./qq-email-tui.md)保留其当时的契约。
 
 ## 实机报告与源码对照
 

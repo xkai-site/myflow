@@ -2,7 +2,7 @@
 
 裸 Linux 的无人值守存储已实现，见[实施与验收](./unattended-credentials-implementation.md)和[已确认设计](./unattended-credentials-design.md)。v0.2.3 的交互验收见 [QQ 邮箱连接与 TUI 验收](./qq-email-tui.md)；后续普通开启与接收路由的契约、画面及宿主验收见[邮箱管理与接收方式](./email-reception.md)。此前的 [Secret Service 实测](./secret-service-research.md)与[交互式加密文件探针](./bare-linux-vault-design.md)保留为调研记录。
 
-当前开发基于 MyFlow `da844e4`，为邮箱管理与接收方式调整，发布版本为 `0.2.4`。交互契约、实际画面与宿主测试场景见[邮箱管理与接收方式](./email-reception.md)；本次测试、发布及消费端验收记录见文末。承接 [Pi 1.7.0 兼容性验收](../pi-1.7.0-compatibility/README.md)和 [Git 分发验收](../pi-git-distribution/README.md)。未修改图片和视频插件。
+本次邮箱管理与接收方式调整基于 MyFlow [`ee6021b`](https://github.com/xkai-site/myflow/commit/ee6021b8e0c89c6720e53d464dbd8be905f309f9)，发布版本为 `0.2.4`。交互契约、实际画面与宿主测试场景见[邮箱管理与接收方式](./email-reception.md)；本次测试、发布及消费端验收记录见文末。承接 [Pi 1.7.0 兼容性验收](../pi-1.7.0-compatibility/README.md)和 [Git 分发验收](../pi-git-distribution/README.md)。未修改图片和视频插件。
 
 ## 交付边界
 
@@ -20,4 +20,6 @@
 
 - Windows x64、Node `24.22.1`、Pi SDK/CLI `1.7.0`，插件目录执行 `npm test`：单元、SDK 路径、UI（71 项）、宿主生命周期及 CLI 冒烟全部通过。测试使用隔离 Profile、假凭据和模拟 SMTP；未访问用户凭据库或发送真实邮件。`test/file-credentials.ts` 的 Linux 文件系统专项因当前平台而跳过。
 - 本次改动的交互契约、TUI 布局及模拟正常提醒旅程见[邮箱管理与接收方式](./email-reception.md)。
-- MyFlow 源提交、Plugin CI、发布 Actions、分发提交/标签及消费端安装/更新验收：待推送与发布后补记。
+- MyFlow 源提交 [`ee6021b`](https://github.com/xkai-site/myflow/commit/ee6021b8e0c89c6720e53d464dbd8be905f309f9) 已推送 `main`；[Plugin CI](https://github.com/xkai-site/myflow/actions/runs/47016465653) 的 Windows、Ubuntu、macOS 矩阵全通过。[v0.2.4 独立发布](https://github.com/xkai-site/myflow/actions/runs/47016798586) 测试与发布作业均成功。
+- 分发仓库 `main` 与 [`v0.2.4`](https://github.com/xkai-site/pi-notification/tree/v0.2.4) 均指向 [`c90fa4f`](https://github.com/xkai-site/pi-notification/commit/c90fa4fb4c89b4eb44b3bd9643aa50b740d2fae8)；符合插件子树分发后的提交哈希与源提交不同。
+- Windows x64、Pi 1.7.0：隔离 `--agent-dir` 全新执行 `pi install git:github.com/xkai-site/pi-notification`，安装 HEAD 与 v0.2.4 标签一致；`pi --mode rpc --no-session` 的 `get_commands` 返回 `/notify`，来源为该 Git 包中的 `extensions/index.ts`。已验证首发安装与加载；跨版本 `pi update` 待下一版本发布后验收。未发真实通知或访问用户凭据库。
