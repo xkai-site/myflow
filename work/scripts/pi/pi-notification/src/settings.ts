@@ -409,17 +409,7 @@ export const SETTING_CATEGORIES: readonly SettingCategory[] = [
     kind: "rules",
     summary: (config) => `${routingExceptions(config).length} 类单独设置接收方式`,
   },
-  {
-    id: "providers",
-    label: "接收方式开关",
-    kind: "fields",
-    group: "渠道",
-    summary: (config) =>
-      config.providers
-        .filter((entry) => entry.enabled)
-        .map((entry) => channelLabel(entry.id))
-        .join("、") || "无启用渠道",
-  },
+
   { id: "emailAdvanced", label: "邮箱主题", kind: "fields", group: "邮箱专业", summary: () => "主题前缀" },
   {
     id: "rules",
@@ -451,25 +441,11 @@ export const SETTING_CATEGORIES: readonly SettingCategory[] = [
     },
   },
   {
-    id: "channels",
-    label: "接收方式",
-    kind: "fields",
-    group: "接收",
-    summary: (config) =>
-      `${
-        config.channels
-          .map((id) => {
-            const provider = config.providers.find((entry) => entry.id === id);
-            return `${channelLabel(id)}${!provider ? "（未找到）" : !provider.enabled ? "（已关闭）" : ""}`;
-          })
-          .join("、") || "未选择"
-      }${routingExceptions(config).length ? "（有提醒单独设置）" : ""}`,
-  },
-  {
+
     id: "professional",
     label: "专业设置",
     kind: "sections",
-    sections: ["channels", "expertRules", "providers", "emailAdvanced"],
+    sections: ["expertRules", "emailAdvanced"],
     summary: () => "",
   },
   {

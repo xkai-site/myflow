@@ -58,7 +58,7 @@ export class SecretPrompt {
   render(width: number, focused: boolean): string[] {
     return [
       ...(!this.#value ? wrapTextWithAnsi("粘贴授权码…", width) : []),
-      `› ${"●".repeat(Math.min(this.#value.length, Math.max(0, width - 3)))}${focused ? CURSOR_MARKER : ""}${renderFakeCursor(" ")}`,
+      `› ${"●".repeat(Math.min(this.#value.length, Math.max(0, width - 3)))}${focused ? CURSOR_MARKER + renderFakeCursor(" ") : ""}`,
       ...(this.#error ? wrapTextWithAnsi(this.#error, width) : []),
     ];
   }

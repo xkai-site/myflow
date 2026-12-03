@@ -35,6 +35,7 @@ export interface SettingsRestriction { label: string; reason: string }
 export interface SettingsTestResult extends ActionResult { unsubscribe?: () => void }
 export interface SettingsHost {
   config(): NotificationConfig;
+  emailDeclaredEnabled(): boolean;
   userRaw(): unknown;
   runtimeState(): { degraded?: boolean; configError?: boolean; quiet?: boolean; terminalIssue?: string; channelIssues?: string[] };
   sessionOverride(item: SettingItem): unknown;
@@ -44,7 +45,7 @@ export interface SettingsHost {
   saveDefault(item: SettingItem): ActionResult;
   saveChanges(items: readonly SettingItem[]): ActionResult;
   channelActivation(id: string): ChannelActivation;
-  enableChannel(id: string): ActionResult;
+  enableChannel(id: string, confirmUnified?: boolean): ActionResult;
   test(channels?: string[], onProgress?: (progress: TestProgress) => void): SettingsTestResult;
   testEmail(onProgress?: (progress: TestProgress) => void): SettingsTestResult;
   credentialState(): CredentialStatus;
@@ -249,10 +250,10 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
 
   const applyPatch = (item: SettingItem, patch: SettingPatch): ActionResult => {
     const next = applySettingPatch(deps.overlay(), item, patch);
-    const checked = applyOverlay(deps.config(), next);
+    const checked = applyOverlay(deps.declared(), next);
     if (checked.problems.length) return failed(`未应用${item.label}。请检查配置。`, checked.problems.map((problem) => `${problem.path}: ${problem.message}`));
     const issue = checkActivation(checked.config,
-      patchOperations(patch).flatMap((op) => op.kind === "providers" && op.value ? [op.id] : []), declaredOn(deps.config()));
+      patchOperations(patch).flatMap((op) => op.kind === "providers" && op.value ? [op.id] : []), deps.declared());
     if (issue) return issue;
     deps.setOverlay(next);
     return { ok: true, message: "" };
@@ -280,6 +281,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
   return {
     config: () => deps.config(),
     userRaw: () => deps.userRaw(),
+    emailDeclaredEnabled: () => deps.declared().providers.some((provider) => provider.id === "email" && provider.enabled),
     runtimeState: () => {
       const terminal = selectTerminalChannel(createDefaultTerminalIo().environment());
       return { degraded: deps.configLoad().degraded, configError: deps.configLoad().errors.length > 0, quiet: deps.service().isQuietHours(), channelIssues: channelProblems(deps.config()).map((entry) => entry.id),
@@ -293,17 +295,22 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
       return applyPatch(item, item.patch(value));
     },
 
-    channelActivation: (id) => activation(deps.config(), id),
+    channelActivation: (id) => forcedOff(deps) ? { kind: "blocked", message: "强制静默期间无法开启通知。" } : activation(deps.config(), id),
 
-    enableChannel(id) {
+    enableChannel(id, confirmUnified = false) {
       // Confirmation is not authority: recheck current prerequisites before committing.
+      if (forcedOff(deps)) return blocked("强制静默期间无法开启通知。");
       const current = deps.config();
       const plan = activation(current, id);
       if (plan.kind === "blocked") return blocked(plan.message);
       if (plan.kind === "email") return blocked(emailActivationMessage(), "email");
+      if (plan.kind === "routing") return blocked(plan.message, "email");
+      if (plan.addUnified && !confirmUnified) return blocked("加入统一接收选择前需要确认。");
       const item = buildSettingItems(current).find((entry) => entry.providerId === id && !entry.providerOptionPath)!;
+      const opening = !item.read(current);
+      if (!opening && !plan.addUnified) return { ok: true, message: "" };
       return applyPatch(item, { kind: "compound", operations: [
-        { kind: "providers", id, value: true },
+        ...(opening ? [{ kind: "providers" as const, id, value: true }] : []),
         ...(plan.addUnified ? [{ kind: "path" as const, path: "channels", value: [...current.channels, id] }] : []),
       ] });
     },

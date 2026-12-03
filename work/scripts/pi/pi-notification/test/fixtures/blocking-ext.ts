@@ -2,8 +2,8 @@
  * Blocking control fixture.
  *
  * Loaded next to the notification plugin, it deliberately awaits inside `agent_settled`. If the
- * "settle does not block" assertion is really effective, installing this must widen the interval
- * between `settled_enter` and the next `agent_start` significantly.
+ * "settle does not block" assertion is effective, the same hook-dispatch timer must detect
+ * this wait.
  *
  * Without this control group that assertion would only look like it passed; it would not show that
  * the measurement can detect blocking at all.

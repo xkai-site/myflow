@@ -79,7 +79,8 @@ try {
     const before = fs.readFileSync(h.file, "utf8"), rules = structuredClone(h.current().rules);
     assert.deepEqual(h.host.channelActivation("terminal"), { kind: "ready", addUnified: true });
     assert.equal(h.commits(), 0);
-    assert.equal(h.host.enableChannel("terminal").ok, true);
+    assert.equal(h.host.enableChannel("terminal").ok, false);
+    assert.equal(h.host.enableChannel("terminal", true).ok, true);
     assert.equal(h.commits(), 1);
     assert.deepEqual(h.current().channels, ["terminal"]);
     assert.equal(h.current().providers.find((provider) => provider.id === "terminal").enabled, true);
@@ -115,7 +116,7 @@ try {
     const h = harness({ channels: [], providers: [{ id: "email", type: "email", enabled: false,
       options: { from: "fake@qq.com", to: ["reader@example.com"] } }] });
     process.env.PI_NOTIFY_QQ_SMTP_AUTH_CODE = "fake-test-only";
-    assert.deepEqual(h.host.channelActivation("email"), { kind: "ready", addUnified: false });
+    assert.deepEqual(h.host.channelActivation("email"), { kind: "ready", addUnified: true });
     delete process.env.PI_NOTIFY_QQ_SMTP_AUTH_CODE;
     assert.deepEqual(h.host.channelActivation("email"), { kind: "email", field: "credential" });
     const result = h.host.enableChannel("email");
@@ -137,6 +138,32 @@ try {
     assert.deepEqual(h.host.channelActivation("email"), { kind: "email", field: "from" });
     assert.equal(h.host.enableChannel("email").ok, false);
     assert.equal(h.commits(), 1);
+  });
+  step("Email confirmation uses live rules, destinations, credentials and silence rather than replaying an old patch", () => {
+    const credentials = createQqCredentials({ get: () => "test-code" }, () => undefined);
+    const raw = { channels: ["terminal"], providers: [{ id: "email", type: "email", enabled: false,
+      options: { from: "sender@qq.com", to: ["reader@example.com"] } }], rules: { runAborted: { enabled: false, channels: ["email"] } } };
+    for (const change of ["custom", "disabled", "used", "destinations", "silenced"]) {
+      const h = harness(raw, credentials);
+      assert.deepEqual(h.host.channelActivation("email"), { kind: "ready", addUnified: true });
+      const rules = Object.keys(h.current().rules);
+      if (change === "custom") {
+        for (const key of rules) h.host.setValue(h.item(`rules.${key}.channels`), []);
+      } else if (change === "disabled") {
+        for (const key of rules) h.host.setValue(h.item(`rules.${key}.enabled`), false);
+      } else if (change === "used") h.host.setValue(h.item("rules.runFailed.channels"), ["email"]);
+      else if (change === "destinations") h.host.setValue(h.item("channels"), []);
+      else h.silence();
+      const before = h.overlay();
+      const result = h.host.enableChannel("email", true);
+      if (change === "used" || change === "destinations") {
+        assert.equal(result.ok, true);
+        assert.deepEqual(h.current().channels, change === "used" ? ["terminal"] : ["email"]);
+      } else {
+        assert.equal(result.ok, false);
+        assert.deepEqual(h.overlay(), before);
+      }
+    }
   });
   step("Every email enable entry checks prerequisites; destination edits never open gates", () => {
     const options = { from: "fake@qq.com", to: ["reader@example.com"] };
@@ -177,6 +204,9 @@ try {
     const routes = structuredClone(h.current().rules);
     assert.equal(h.host.saveCredential("fake-new").ok, true);
     assert.equal(h.current().providers.find((p) => p.id === "email").enabled, false);
+    assert.equal(h.host.enableChannel("email").ok, false);
+    assert.equal(h.host.enableChannel("email", true).ok, true);
+    assert.deepEqual(h.current().channels, ["email"]);
     for (let i = 0; i < 2; i++) {
       assert.equal(h.host.enableChannel("email").ok, true);
       assert.equal(h.host.setValue(h.item("provider:email"), false).ok, true);

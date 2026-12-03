@@ -200,10 +200,38 @@ async function waitForProbeEvent(host, ev, timeoutMs = 3000) {
   }
 }
 
+// A quiet log is not a delivery acknowledgement: DNS/transport startup can outlast
+// the quiet interval. Wait for this run's receipts where the test asserts external IO.
+async function promptForReceipts(host, count) {
+  return host.during(async () => {
+    const before = deliveries(readJsonl(host.pluginFile)).length;
+    await host.session.prompt("offline delivery");
+    const deadline = Date.now() + 5000;
+    while (deliveries(readJsonl(host.pluginFile)).length < before + count && Date.now() < deadline) await sleep(25);
+  });
+}
+
 function findBy(list, predicate, describe) {
   const found = list.find(predicate);
   assert.ok(found, `未找到期望的记录: ${describe}`);
   return found;
+}
+
+/** Time the real hook dispatch, not the SDK work or fixture drains around it. */
+async function measureHook(host, type, run) {
+  const runner = host.session.extensionRunner;
+  const emit = runner.emit;
+  const spans = [];
+  runner.emit = (event) => {
+    if (event.type !== type) return emit.call(runner, event);
+    const start = performance.now();
+    return emit.call(runner, event).finally(() => { spans.push({ start, end: performance.now() }); });
+  };
+  try {
+    return { delta: await run(), spans };
+  } finally {
+    runner.emit = emit;
+  }
 }
 
 let failures = 0;
@@ -286,7 +314,16 @@ function createUiDriver() {
       let result;
       const component = factory(tui, theme, keybindings, (value) => { result = value; });
       for (const key of driver.keys) {
-        component.handleInput(key);
+        if (typeof key === "object") {
+          const focused = () => component.render(80).find((line) => line.startsWith("→ "))?.slice(2).trim();
+          for (let n = 0; n < 24; n++) component.handleInput(K.up);
+          for (let n = 0; n < 24; n++) {
+            const label = focused();
+            if (label === key.row || label?.startsWith(key.row + "  ") || label?.startsWith(key.row + " ›")) break;
+            component.handleInput(K.down);
+          }
+          assert.ok(focused()?.startsWith(key.row), `未找到 ${key.row}: ${component.render(80).join("\n")}`);
+        } else component.handleInput(key);
         driver.renders.push(component.render(80));
       }
       return Promise.resolve(result);
@@ -552,7 +589,6 @@ await step("P0 控制字符清洗 / 脱敏", () => {
 const NO_COALESCE = { version: 1, coalesce: { windowMs: 0, cooldownMs: 0 } };
 
 const host = await makeHost({ label: "main", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], userConfig: NO_COALESCE });
-const session0 = host.session;
 
 await step("P1 加载无错误，且 session_start 被绑定触发", () => {
   assert.deepEqual(host.loadErrors, []);
@@ -573,7 +609,6 @@ await step("A 纯 /probe-cmd 不产生 agent 生命周期，也不产生通知",
 });
 
 let firstDedupeKey;
-let bSettledMono;
 await step("B 一次成功运行恰好投递 1 条 run_completed（并真的写出 1 条 OSC）", async () => {
   await host.useModel("probe-fake", "fake-model");
   const delta = await host.prompt("hi");
@@ -593,37 +628,25 @@ await step("B 一次成功运行恰好投递 1 条 run_completed（并真的写�
   assert.equal(delta.notifies, 1, "应恰好写出 1 条终端通知");
   assert.match(oscTitle(delta.osc.osc777[0]), /已完成/);
   firstDedupeKey = delta.deliveries[0].dedupeKey;
-  bSettledMono = findBy(delta.probe, (row) => row.ev === "settled_enter", "settled_enter").mono;
 });
 
-await step("C settled 内不阻塞：下一次 run 在 250ms 内启动（取 3 次最小值）", async () => {
-  // `host.prompt()` is deliberately avoided because it drains first, which would turn the
-  // "settle to next run" interval into a waiting period and measure the wait instead of blocking.
-  // The minimum of several samples is taken because a single sample is skewed by GC and scheduling
-  // jitter, which once produced a false failure at 265ms.
-  const samples = [];
-  const deliveriesPerRun = [];
-  for (let i = 0; i < 3; i += 1) {
-    host.resetCursors();
-    await session0.prompt("hi");
-    await host.drain();
-    const probe = host.probe();
-    const osc = nextOscNotifications();
-    const started = findBy(probe, (row) => row.ev === "agent_start", "agent_start");
-    samples.push(started.mono - bSettledMono);
-    deliveriesPerRun.push(deliveries(host.plugin()).length);
-    assert.equal(osc.osc777.length, 1, "每次运行都应恰好写出 1 条终端通知");
-  }
-  const best = Math.min(...samples);
-  assert.ok(
-    best < 250,
-    `settled→下一次 run 间隔过大（最小 ${best.toFixed(0)}ms，样本 [${samples.map((n) => n.toFixed(0))}]），说明 handler 内有阻塞`,
-  );
-  console.log(`    （实测最小间隔 ${best.toFixed(0)}ms，样本 [${samples.map((n) => n.toFixed(0)).join(", ")}]）`);
+await step("C settled 钩子不阻塞：连续三轮各小于 250ms、各投递一次", async () => {
+  const { delta, spans } = await measureHook(host, "agent_settled", () => host.during(async () => {
+    for (let i = 0; i < 3; i += 1) await host.session.prompt("hi");
+  }));
+  assert.equal(spans.length, 3, "应派发三次 agent_settled");
+  const samples = spans.map(({ start, end }) => end - start);
+  const measured = samples.map((ms) => ms.toFixed(1)).join(", ");
+  assert.ok(samples.every((ms) => ms < 250), `agent_settled 派发超时：[${measured}] ms`);
+  console.log(`    agent_settled 派发：[${measured}] ms`);
 
-  assert.deepEqual(deliveriesPerRun, [1, 1, 1], "每次运行都应恰好投递 1 条");
+  assert.equal(delta.deliveries.length, 3, "每次运行都应恰好投递 1 条");
+  assert.equal(delta.osc.osc777.length, 3, "每次运行都应恰好写出 1 条终端通知");
+  const settled = delta.plugin.filter((row) => row.event === "run_settled");
+  assert.deepEqual(delta.deliveries.map((row) => row.dedupeKey),
+    settled.map((row) => `${row.sessionId}:${row.runId}:run_completed`));
   const keys = deliveries(readJsonl(host.pluginFile)).map((row) => row.dedupeKey);
-  assert.equal(new Set(keys).size, keys.length, "两次运行的去重键必须不同");
+  assert.equal(new Set(keys).size, keys.length, "每次运行的去重键必须不同");
 });
 
 await step("D /reload 后不重复投递（旧实例失效、新实例不叠加）", async () => {
@@ -708,21 +731,18 @@ const control = await makeHost({
   userConfig: NO_COALESCE,
 });
 
-await step(`对照 settled 内阻塞 ${BLOCK_MS}ms → 下一次 run 显著推迟`, async () => {
+await step(`对照：计时能检出 settled 钩子内的 ${BLOCK_MS}ms 等待`, async () => {
   await control.useModel("probe-fake", "fake-model");
-  const first = await control.prompt("hi");
-  const settledAt = findBy(first.probe, (row) => row.ev === "settled_enter", "settled_enter").mono;
-  assert.equal(first.deliveries.length, 1, "对照组的一次运行仍应只投递 1 条（阻塞发生在插件之后）");
-  assert.equal(first.notifies, 1, "对照组也应恰好写出 1 条终端通知");
-
-  const second = await control.prompt("hi");
-  const started = findBy(second.probe, (row) => row.ev === "agent_start", "agent_start");
-  const gap = started.mono - settledAt;
-  assert.ok(gap > 1000, `对照组未体现阻塞（${gap.toFixed(0)}ms），说明"不阻塞"断言没有区分度`);
-  console.log(`    （对照间隔 ${gap.toFixed(0)}ms，用于证明测量有效）`);
-
-  await control.dispose();
+  const { delta, spans } = await measureHook(control, "agent_settled", () => control.prompt("hi"));
+  assert.equal(spans.length, 1);
+  const [{ start, end }] = spans;
+  const elapsed = end - start;
+  assert.ok(elapsed > 1000, `对照组未体现钩子内的等待（${elapsed.toFixed(1)}ms）`);
+  console.log(`    agent_settled 派发（阻塞对照）：${elapsed.toFixed(1)} ms`);
+  assert.equal(delta.deliveries.length, 1, "对照组的一次运行仍应只投递 1 条（阻塞发生在插件之后）");
+  assert.equal(delta.notifies, 1, "对照组也应恰好写出 1 条终端通知");
 });
+await control.dispose();
 
 // ---------------------------------------------------------------------------
 // Host 3: config loading - the file is really read, and a broken config degrades instead of
@@ -1298,7 +1318,7 @@ await step("J13e 控制中心批量保存：真实命令事务、范围取消、
   const driver = createUiDriver();
   const host = await makeHost({ label: "batch-defaults", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", userConfig: NO_COALESCE, driver });
   const drive = async (keys) => { driver.setKeys(keys); return host.command("/notify"); };
-  const saveRow = Array(6).fill(K.down);
+  const saveRow = [{ row: "保存为默认设置" }];
   const module = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "settings.ts")).href);
   const items = module.buildSettingItems(configModule.loadConfig({ agentDir: host.agentDir }).config);
   try {
@@ -1371,8 +1391,8 @@ await step("J13g 真实 Pi 宿主复用凭据核心，缺码/写入失败/重新
   try {
     const before = fs.readFileSync(host.userConfigPath, "utf8");
     await drive([...email, K.enter]);
-    assert.match(driver.lastLines.join(""), /QQ 邮箱未连接.*连接 QQ 邮箱/);
-    const failed = await drive([...email, K.enter, K.enter, "fake-host-private-code", K.enter]);
+    assert.match(driver.lastLines.join(""), /连接 QQ 邮箱.*发件 QQ 邮箱.*授权码/);
+    const failed = await drive([...email, K.enter, "fake-host-private-code", K.enter]);
     assert.match(driver.lastLines.join(""), /保存.*失败/);
     assert.doesNotMatch(JSON.stringify(driver.renders) + JSON.stringify(failed.plugin), /fake-host-private-code/);
     assert.equal(fs.readFileSync(host.userConfigPath, "utf8"), before);
@@ -1396,7 +1416,7 @@ await step("J13g 真实 Pi 宿主复用凭据核心，缺码/写入失败/重新
       const reloaded = await fresh.during(() => fresh.session.reload());
       assert.equal(reloaded.deliveries.length, 0);
       freshDriver.setKeys([K.esc]); await fresh.command("/notify");
-      assert.match(freshDriver.lastLines.join(""), /邮箱通知  关闭/, "重新创建插件的 /reload 也不能绕过前置检查");
+      assert.match(freshDriver.lastLines.join(""), /邮箱通知  声明开启（运行时已关闭）/, "重新创建插件的 /reload 也不能绕过前置检查");
       assert.equal(fresh.readUserConfigRaw().providers[0].enabled, true, "只阻止本次启用，不改用户文件");
       assert.deepEqual(fresh.runtimeErrors, []);
     } finally { await fresh.dispose(); }
@@ -1418,7 +1438,7 @@ await step("J13h 邮箱被运行时关闭后，恢复无关字段不被邮箱不
   try {
     assert.equal(host.readUserConfigRaw().providers[0].enabled, true, "文件仍是用户的邮箱声明");
     await drive([K.esc]);
-    assert.match(driver.lastLines.join("\n"), /邮箱通知  关闭/, "缺少授权码时运行时邮箱必须关闭");
+    assert.match(driver.lastLines.join("\n"), /邮箱通知  声明开启（运行时已关闭）/, "缺少授权码时运行时邮箱必须关闭");
     // Enter changes an unrelated field for this conversation only.
     await drive(keysAlongRoute(module, items, "content.mode", { open: true, after: [K.up, K.enter] }));
     // “a” follows the disk default again; the untouched email declaration must not be read as an activation.
@@ -1427,7 +1447,7 @@ await step("J13h 邮箱被运行时关闭后，恢复无关字段不被邮箱不
       `恢复无关默认被邮箱牵连: ${JSON.stringify(followed.plugin.filter((row) => row.event === "log"))}`);
     assert.equal(host.readUserConfigRaw().providers[0].enabled, true, "恢复无关默认不得改写邮箱声明");
     await drive([K.esc]);
-    assert.match(driver.lastLines.join("\n"), /邮箱通知  关闭/, "恢复无关默认后邮箱仍必须不可用");
+    assert.match(driver.lastLines.join("\n"), /邮箱通知  声明开启（运行时已关闭）/, "恢复无关默认后邮箱仍必须不可用");
     // “d” restores an unrelated built-in default through the file transaction, with the same guard.
     const restored = await drive(keysAlongRoute(module, items, "content.mode", { open: false, after: ["?", "d", K.down, K.enter] }));
     assert.ok(restored.plugin.some((row) => row.event === "notify_default_removed" && row.item === "content.mode"),
@@ -1435,7 +1455,7 @@ await step("J13h 邮箱被运行时关闭后，恢复无关字段不被邮箱不
     assert.equal(host.readUserConfigRaw().content?.mode, undefined, "无关字段的用户默认应被移除");
     assert.equal(host.readUserConfigRaw().providers[0].enabled, true, "恢复无关默认不得改写邮箱声明");
     await drive([K.esc]);
-    assert.match(driver.lastLines.join("\n"), /邮箱通知  关闭/, "恢复无关内置默认后邮箱仍必须不可用");
+    assert.match(driver.lastLines.join("\n"), /邮箱通知  声明开启（运行时已关闭）/, "恢复无关内置默认后邮箱仍必须不可用");
     assert.deepEqual(host.runtimeErrors, []);
   } finally { await host.dispose(); }
 });
@@ -1488,6 +1508,115 @@ async function withEnv(values, run) {
     }
   }
 }
+
+// Both journeys enter through /notify and settle a real offline Agent session. Only the
+// external vault, DNS and SMTP edges are fixtures; no manual submission or route patch.
+for (const existing of [true, false]) await step(existing ? "邮箱旅程：修复 v0.2.3 未使用渠道" : "邮箱旅程：从空 Profile 连接并启用", async () => {
+  const require = createRequire(import.meta.url);
+  const binding = require("@napi-rs/keyring"); // isolate-keyring preloaded before the plugin
+  const dns = require("node:dns/promises");
+  const mail = require("nodemailer");
+  const original = { Entry: binding.Entry, lookup: dns.lookup, createTransport: mail.createTransport };
+  const code = "fixture-journey-only";
+  let saved = existing ? code : null;
+  const fileConfirmation = process.platform === "linux" && !existing;
+  binding.Entry = class {
+    constructor() { if (fileConfirmation) throw new Error("No DBus session or Secret Service provider found"); }
+    getPassword() { return saved; }
+    setPassword(value) { saved = value; }
+  };
+  dns.lookup = async () => [{ address: "203.0.113.10", family: 4 }];
+  syncBuiltinESMExports();
+  const accepted = [];
+  mail.createTransport = (options) => {
+    assert.ok(options.auth.pass === code);
+    return { async sendMail(message) {
+      accepted.push({ to: message.to, subject: message.subject });
+      return { accepted: [message.to], rejected: [] };
+    } };
+  };
+  const driver = createUiDriver();
+  const label = existing ? "email-repair" : "email-first";
+  let host;
+  try {
+    host = await makeHost({ label, extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", persisted: true, driver,
+      userConfig: existing ? { ...NO_COALESCE, channels: ["terminal"], providers: [{ id: "email", type: "email", enabled: true,
+        options: { from: "sender@qq.com", to: ["reader@example.com"] } }] } : undefined });
+    const drive = async (keys) => {
+      driver.setKeys(keys);
+      const result = await host.command("/notify");
+      assert.equal(result.deliveries.length, 0);
+      assert.ok(!JSON.stringify(driver.renders).includes(code));
+      return driver.lastLines.join("\n");
+    };
+    const open = (row) => [{ row }, K.enter];
+    const run = async (expectEmail, routed = expectEmail) => {
+      await host.useModel("probe-fake", "fake-model");
+      const before = accepted.length;
+      const delta = await promptForReceipts(host, expectEmail ? 2 : 1);
+      const submit = delta.plugin.find((entry) => entry.event === "submit");
+      assert.equal(submit?.kind, "run_completed");
+      assert.deepEqual(submit.channels, routed ? ["terminal", "email"] : ["terminal"]);
+      assert.ok(delta.probe.some((row) => row.ev === "settled_enter" && row.isIdle));
+      const results = delta.deliveries.filter((row) => row.kind === "run_completed" && row.ok && !row.skipped);
+      assert.deepEqual(results.map((row) => row.providerId).sort(), expectEmail ? ["email", "terminal"] : ["terminal"]);
+      assert.equal(accepted.length - before, expectEmail ? 1 : 0);
+      if (expectEmail) {
+        assert.equal(accepted.at(-1).to, "reader@example.com");
+        assert.match(accepted.at(-1).subject, /^\[Pi\]已完成/);
+        console.log(`    ${label}: agent_settled → run_completed → ${results.map((row) => row.providerId).join(", ")}；模拟 SMTP 已接受 ${accepted.at(-1).to}`);
+      }
+    };
+    let previous;
+    if (existing) {
+      // Another existing session has explicitly opted out. Saving the repair must not reopen it.
+      await drive(open("邮箱通知"));
+      await run(false);
+      previous = host.session.sessionFile;
+      await host.during(() => host.sessionRuntime.newSession());
+      await run(false);
+      const unused = await drive(open("邮箱管理"));
+      assert.match(unused, /当前没有提醒通过邮箱发送/);
+      assert.match(unused, /→ 设置接收方式/);
+      if (process.env.PI_NOTIFY_ACCEPTANCE_FRAMES === "1") console.log(unused);
+      await drive([...open("邮箱管理"), ...open("设置接收方式"), K.down, K.enter]);
+    } else {
+      assert.match(await drive(open("邮箱通知")), /发件 QQ 邮箱[\s\S]*粘贴授权码/);
+      const keys = [...open("邮箱通知"), "sender@qq.com", "\t", code, K.enter];
+      if (fileConfirmation) keys.push(K.up, K.enter);
+      keys.push("reader@example.com", K.enter, K.down, K.enter);
+      assert.match(await drive(keys), /邮箱通知  开启/);
+      assert.equal(host.readUserConfigRaw(), undefined);
+    }
+    await run(true);
+    await host.during(() => host.session.reload());
+    assert.match(await drive(open("邮箱管理")), /接收提醒：运行完成/);
+    const unsaved = host.session.sessionFile;
+    await host.during(() => host.sessionRuntime.newSession());
+    assert.match(await drive(open("邮箱管理")), existing ? /当前没有提醒通过邮箱发送/ : /下一步：填写发件/);
+    await host.during(() => host.sessionRuntime.switchSession(unsaved));
+    const review = await drive(open("保存为默认设置"));
+    assert.match(review, /统一接收选择/);
+    if (!existing) assert.match(review, /邮箱通知：开启/);
+    await drive([...open("保存为默认设置"), K.down, K.enter]);
+    assert.deepEqual(host.readUserConfigRaw().channels, ["terminal", "email"]);
+    assert.equal(host.readUserConfigRaw().rules, undefined);
+    await host.during(() => host.sessionRuntime.newSession());
+    await run(true);
+    if (previous) {
+      await host.during(() => host.sessionRuntime.switchSession(previous));
+      await run(false, true);
+    }
+    assert.ok(!fs.readFileSync(host.pluginFile, "utf8").includes(code));
+    assert.deepEqual(host.runtimeErrors, []);
+  } finally {
+    await host?.dispose();
+    binding.Entry = original.Entry;
+    dns.lookup = original.lookup;
+    mail.createTransport = original.createTransport;
+    syncBuiltinESMExports();
+  }
+});
 
 await step("R 实际宿主：旧配置简要，显式完整仅邮件发送多轮工具后的最终回复", async () => {
   const require = createRequire(import.meta.url);
@@ -1756,6 +1885,8 @@ await s6.dispose();
 // ---------------------------------------------------------------------------
 
 const hookRequests = [];
+const heldMachineRequest = Promise.withResolvers();
+let machineRequestHeld = false;
 const hookServer = http.createServer((req, res) => {
   let body = "";
   req.on("data", (chunk) => {
@@ -1763,7 +1894,11 @@ const hookServer = http.createServer((req, res) => {
   });
   req.on("end", () => {
     hookRequests.push({ url: req.url, method: req.method, headers: req.headers, body });
-    if (req.url === "/machine-hang") return; // Deliberate backpressure, released by publisher disposal.
+    if (req.url === "/machine-hang" && !machineRequestHeld) {
+      machineRequestHeld = true;
+      heldMachineRequest.resolve(res);
+      return; // Hold only the old stream's first request; do not stall the new stream's teardown.
+    }
     res.writeHead(202, { "content-type": "text/plain" });
     res.end("accepted");
   });
@@ -1797,7 +1932,7 @@ const webhookHost = await makeHost({
 await webhookHost.useModel("probe-fail", "fail-model");
 
 await step("M1 webhook 端到端：真实 POST + HMAC 签名 + 日志不复现 query/密钥", async () => {
-  const delta = await webhookHost.prompt("hi");
+  const delta = await promptForReceipts(webhookHost, 1);
   assert.equal(delta.deliveries.length, 1, `期望 1 条投递，实际 ${JSON.stringify(delta.deliveries)}`);
   assert.equal(delta.deliveries[0].providerId, "hook");
   assert.equal(delta.deliveries[0].ok, true);
@@ -1988,17 +2123,51 @@ await step("N6 强制静默零外发，但观察 waiting 仍更新", async () =>
 });
 await silentMachineHost.dispose(); delete process.env.PI_NOTIFY_DISABLE;
 
-const slowMachineHost = await makeHost({ label: "machine-slow", extensions: [PROBE_ENTRY, PLUGIN_ENTRY],
-  userConfig: { ...machineConfig, api: { ...machineConfig.api, url: `http://127.0.0.1:${hookPort}/machine-hang`, timeoutMs: 5000 } } });
-await slowMachineHost.useModel("probe-fake", "fake-model");
-await step("N7 慢 HTTP 不阻塞后续运行或非 quit 切换", async () => {
-  const started = performance.now();
-  await slowMachineHost.session.prompt("one"); await slowMachineHost.session.prompt("two");
-  assert.ok(performance.now() - started < 1500, "若 hook 等待 HTTP 将耗尽 5s 预算");
-  const reloadStart = performance.now(); await slowMachineHost.session.reload();
-  assert.ok(performance.now() - reloadStart < 1500);
+await step("N7 在途 HTTP 不阻塞后续运行，reload 的关闭钩子取消旧请求", async () => {
+  const url = `http://127.0.0.1:${hookPort}/machine-hang`;
+  const timeoutMs = 5000;
+  const fetch = globalThis.fetch;
+  let signal;
+  globalThis.fetch = (input, init) => {
+    if (input === url) signal ??= init.signal;
+    return fetch(input, init);
+  };
+  let slowMachineHost;
+  try {
+    slowMachineHost = await makeHost({ label: "machine-slow", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], userConfig: {
+      ...machineConfig, api: { ...machineConfig.api, url, timeoutMs },
+      // A reload incorrectly taking the quit/flush path must exceed the hook budget.
+      shutdownFlushMs: timeoutMs,
+    } });
+    await slowMachineHost.useModel("probe-fake", "fake-model");
+    const receiptTimer = setTimeout(() => heldMachineRequest.reject(new Error("慢 HTTP 请求未到达回环服务")), timeoutMs);
+    const response = await heldMachineRequest.promise.finally(() => clearTimeout(receiptTimer));
+    assert.ok(signal && !signal.aborted && !response.destroyed, "必须先有真实在途请求");
+    let abortedAt;
+    signal.addEventListener("abort", () => { abortedAt = performance.now(); }, { once: true });
+
+    const started = performance.now();
+    await slowMachineHost.session.prompt("one");
+    await slowMachineHost.session.prompt("two");
+    const promptMs = performance.now() - started;
+    assert.equal(events(slowMachineHost.probe()).filter((event) => event === "settled_enter").length, 2);
+    assert.ok(!signal.aborted && !response.destroyed, "两轮必须在首个 HTTP 请求仍挂起时完成");
+    assert.ok(promptMs < 1500, `两轮运行共 ${promptMs.toFixed(1)}ms`);
+
+    const reloadStart = performance.now();
+    const { spans } = await measureHook(slowMachineHost, "session_shutdown", () => slowMachineHost.session.reload());
+    const reloadMs = performance.now() - reloadStart;
+    assert.equal(spans.length, 1, "reload 应恰好派发一次 session_shutdown");
+    const [{ start, end }] = spans;
+    const shutdownMs = end - start;
+    console.log(`    两轮运行 ${promptMs.toFixed(1)} ms；session_shutdown ${shutdownMs.toFixed(1)} ms；reload 总计 ${reloadMs.toFixed(1)} ms`);
+    assert.ok(shutdownMs < 1500, `关闭钩子不应等待 HTTP（${shutdownMs.toFixed(1)}ms）`);
+    assert.ok(abortedAt >= start && abortedAt <= end, "旧请求必须在关闭钩子内取消，而不是稍后超时");
+  } finally {
+    globalThis.fetch = fetch;
+    await slowMachineHost?.dispose();
+  }
 });
-await slowMachineHost.dispose();
 await step("N8 print/json/rpc 宿主模式：HTTP 可用，不写额外 stdout", async () => {
   setStdoutTTY(false);
   try {

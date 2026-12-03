@@ -91,7 +91,9 @@ step("Email setup focuses connection, missing address, channel or test according
   email.options.to = ["reader@example.com"];
   assert.equal(emailSetup(config, local).next, "enable");
   email.enabled = true;
-  assert.deepEqual(emailSetup(config, local), { label: "已配置", next: undefined });
+  assert.deepEqual(emailSetup(config, local), { label: "QQ 邮箱已连接", next: "route", hint: "当前没有提醒通过邮箱发送" });
+  config.channels.push("email");
+  assert.equal(emailSetup(config, local).next, undefined);
   const injected = { ...local, source: "environment" };
   assert.equal(emailSetup(config, injected).label, "已配置 · 由启动环境提供");
   const invalid = emailSetup(config, { ...injected, state: "read-failed" });

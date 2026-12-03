@@ -133,6 +133,7 @@ export function controlStatus(
 
 export type ChannelActivation =
   | { kind: "ready"; addUnified: boolean }
+  | { kind: "routing"; target: "rules" | "timing"; message: string }
   | { kind: "email"; field: EmailRequirement }
   | { kind: "blocked"; message: string };
 export function channelActivation(
@@ -146,5 +147,14 @@ export function channelActivation(
     return { kind: "blocked", message: "此接收方式暂不可用。请查看配置详情。" };
   const missing = id === "email" && provider.type === "email" ? emailRequirement(provider, hasCredential) : undefined;
   if (missing) return { kind: "email", field: missing };
-  return { kind: "ready", addUnified: id !== "email" && !config.channels.includes(id) && !rulesUsingChannel(config, id).length };
+  if (id === "email") {
+    if (enabledChannelUsage(config, id)) return { kind: "ready", addUnified: false };
+    const active = Object.values(config.rules).filter((rule) => rule.enabled);
+    if (!active.length) return { kind: "routing", target: "timing", message: "没有开启的提醒规则，请先选择提醒时机。" };
+    if (!active.some((rule) => rule.channels === "inherit")) {
+      return { kind: "routing", target: "rules", message: "已开启的提醒均有独立接收方式，请选择要发送到邮箱的规则。" };
+    }
+    return { kind: "ready", addUnified: true };
+  }
+  return { kind: "ready", addUnified: !config.channels.includes(id) && !rulesUsingChannel(config, id).length };
 }

@@ -7,8 +7,8 @@
  *  2. the `/probe-cmd` command, used to verify that a pure command produces no agent lifecycle;
  *  3. event tracing: hook activity plus a monotonic timestamp is appended to `PROBE_LOG` as JSONL.
  *
- * That trace is the only clock source for asserting how soon the next run starts, so `mono` uses
- * `process.hrtime` rather than wall-clock time.
+ * The trace includes a monotonic timestamp so phase timings can be diagnosed independently of
+ * the wall clock.
  */
 
 import { appendFileSync } from "node:fs";
