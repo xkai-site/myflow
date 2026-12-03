@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { queryCodexUsage } from "./codex-auth.ts";
 import { formatCodexUsage, parseCodexUsage } from "./codex-usage.ts";
+import { queryCodexUsage } from "./usage-service.ts";
 
 export default function (pi: ExtensionAPI) {
   const animations = new Set<ReturnType<typeof setInterval>>();
@@ -29,8 +29,7 @@ export default function (pi: ExtensionAPI) {
           animation = setInterval(updateProgress, 180);
           animations.add(animation);
         }
-        // A refresh may rotate the shared login token. Let it finish, but never use old UI after shutdown.
-        const response = await queryCodexUsage();
+        const response = await queryCodexUsage(ctx.modelRegistry);
         if (!closed) ctx.ui.notify(formatCodexUsage(parseCodexUsage(response)), "info");
       } catch (error) {
         if (!closed) {

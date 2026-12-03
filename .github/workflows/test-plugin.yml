@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.plugin == 'pi-notification' && '["windows-2025","ubuntu-24.04","macos-15"]' || '["windows-2025"]') }}
+        os: ${{ fromJSON((inputs.plugin == 'pi-notification' || inputs.plugin == 'pi-usage-openai') && '["windows-2025","ubuntu-24.04","macos-15"]' || '["windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -35,7 +35,6 @@ jobs:
           package-manager-cache: false
 
       - name: Prepare isolated Pi 1.7.0 host
-        if: inputs.plugin != 'pi-usage-openai'
         env:
           PLUGIN: ${{ inputs.plugin }}
         run: |
@@ -59,8 +58,8 @@ jobs:
         if: inputs.plugin != 'pi-edit-fallback'
         run: npm test
 
-      - name: Run image host tests
-        if: inputs.plugin == 'pi-image-generation'
+      - name: Run extension host tests
+        if: inputs.plugin == 'pi-image-generation' || inputs.plugin == 'pi-usage-openai'
         run: npm run test:host
 
       - name: Run edit tests, host regression and typecheck offline

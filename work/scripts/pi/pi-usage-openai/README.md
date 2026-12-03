@@ -1,6 +1,6 @@
 # pi-usage-openai
 
-Pi 扩展：使用现有 Codex ChatGPT 登录查询 ChatGPT / Codex 订阅用量，不查询 OpenAI Platform API 用量或账单。仅提供 `/usage-openai` 命令，不注册对话模型 provider、工具或 OAuth 登录流程。
+Pi 扩展：使用 Pi 原生 `openai-codex` 的订阅 OAuth 登录查询 ChatGPT / Codex 订阅用量。仅提供 `/usage-openai` 命令，不查询 OpenAI Platform API 用量或账单，也不注册模型、工具或登录流程。
 
 ## 安装
 
@@ -21,29 +21,20 @@ Pi 本地安装引用该源码目录，后续加载仍需保留此路径。已�
 
 ## 使用
 
-在 Pi 中运行：
+1. 在当前 Pi Profile 中运行 `/login`，选择 `openai-codex` 并完成订阅 OAuth 登录。
+2. 运行 `/usage-openai`。即使当前对话使用 Claude 或其他 Provider，也能查询，无需切换模型或推理等级。
 
-```text
-/usage-openai
-```
+从旧版升级后，不再需要安装或登录 Codex CLI，也不再使用 `CODEX_HOME` 或外部 Codex 凭据文件。登录、存储与按有效期续期均由 Pi 管理。额度接口若返回 401，插件不重试、不强制续期；请在 Pi 中通过 `/login` 重新登录 `openai-codex` 后再查询。
 
-扩展读取当前 `CODEX_HOME/auth.json`（默认 `~/.codex/auth.json`）中的 ChatGPT 凭据，校验 access token 中的账号 ID 与文件一致，再向 `https://chatgpt.com/backend-api/wham/usage` 查询。查询和续期均不启动 Codex CLI；无需续期时不写文件。
+目前仅支持 `openai-codex` 的订阅 OAuth。新版 `openai` Provider 的 Sign in with ChatGPT 登录与现有额度接口的兼容性尚未验证；OpenAI Platform API Key 也不支持。插件不会回退到这些认证来源。
 
-- Access token 到期或距到期不超过 60 秒时，使用同文件中的 refresh token 自动续期。若查询先返回 401，则至多续期一次并重查一次；服务明确报告会话已撤销或失效时，不尝试续期。
-- 续期成功后会将新 token 和 `last_refresh` 原子写回同一 `auth.json`，以保留轮换后的 refresh token。无需改配置，但续期需要登录文件目录可写。插件不处理系统钥匙串；首次登录或凭据真正失效后，仍须通过 Codex 登录。网络错误、未知 401 和 refresh token 过期、已使用或撤销会分别提示。
-- 插件会重读文件，尽量避免覆盖其他进程写入的新登录，并在同一 Pi 进程内合并并发续期；它与 Codex 或其他 Pi 进程没有共享锁。避免多个进程同时续期同一份凭据，以免发生轮换冲突。
-
-命令显示接口可识别的套餐、用量窗口及重置时间；不会发起模型生成请求，也不会输出原始响应或凭据。`wham/usage`、Codex OAuth 客户端及其凭据文件格式都不是面向第三方插件的稳定契约，可能随上游变化；结果也不保证涵盖全部订阅额度。
+命令显示接口可识别的套餐、用量窗口及重置时间，不会发起模型生成请求，也不会输出原始响应或凭据。额度来自 `https://chatgpt.com/backend-api/wham/usage`，这是可能随上游变化的内部接口，不是 OpenAI 承诺长期支持的第三方 API，也不保证涵盖全部订阅额度。
 
 ## 开发与测试
 
-在本插件目录执行 PowerShell：
+在本插件目录使用 Node.js 24.22.1 执行 `npm test`。离线测试覆盖认证适配、额度解析、错误处理，以及会话关闭后停止进度动画并丢弃迟到的界面更新。不需要安装 Pi SDK 或编译。
 
-```powershell
-npm test
-```
-
-测试使用临时登录文件、合成 token 与模拟 fetch，覆盖认证读取、续期及错误处理、用量解析、命令注册，以及会话替换后停止进度动画并丢弃迟到的界面更新。使用支持直接运行 TypeScript 的 Node.js，本插件已在 Node.js 24.22.1 验证；运行测试无需真实账号、Pi SDK 或编译步骤。源码与测试均包含在本插件目录中。
+宿主验证需 Git 和真实 Pi 1.7.0：将 `PI_SDK` 设为该安装的 `@earendil-works/pi-coding-agent/dist/index.js` 的绝对路径，再执行 `npm run test:host`。测试把独立 Git 包安装到临时 Profile 并实际运行命令，通过合成凭据和模拟网络验证 Pi 的认证解析、续期及落盘，不使用真实账号或 Codex CLI 登录文件。
 
 ## 许可证
 
