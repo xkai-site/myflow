@@ -7,7 +7,7 @@
   "scripts": {
     "test": "npm run test:unit && npm run test:host",
     "test:unit": "node --test test/*.test.ts",
-    "test:host": "node test/output-preview.ts",
+    "test:host": "node --test test/host-lifecycle.ts && node test/output-preview.ts",
     "test:adapters": "node --test test/adapters.test.ts"
   },
   "keywords": [

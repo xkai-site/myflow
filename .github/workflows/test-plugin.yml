@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((inputs.plugin == 'pi-notification' || inputs.plugin == 'pi-usage-openai') && '["windows-2025","ubuntu-24.04","macos-15"]' || '["windows-2025"]') }}
+        os: [windows-2025, ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -34,7 +34,7 @@ jobs:
           node-version: '24.22.1'
           package-manager-cache: false
 
-      - name: Prepare isolated Pi 1.7.0 host
+      - name: Prepare isolated Pi 1.8.0 host
         env:
           PLUGIN: ${{ inputs.plugin }}
         run: |
@@ -42,7 +42,7 @@ jobs:
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             host="$(cygpath -am "$RUNNER_TEMP")/pi-host"
           fi
-          packages=(@earendil-works/pi-coding-agent@1.7.0)
+          packages=(@earendil-works/pi-coding-agent@1.8.0)
           if [[ "$PLUGIN" == pi-edit-fallback ]]; then
             packages+=(typescript@5.9.3 @types/node@24)
             echo "PI_TSC=$host/node_modules/typescript/bin/tsc" >> "$GITHUB_ENV"

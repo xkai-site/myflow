@@ -45,7 +45,7 @@ try {
   const ai: typeof import("@earendil-works/pi-ai") = await import(pathToFileURL(path.resolve(path.dirname(sdkEntry), "../../pi-ai/dist/index.js")).href);
   const hostPackage = JSON.parse(readFileSync(path.join(path.dirname(sdkEntry), "..", "package.json"), "utf8"));
   console.log(`Host: Pi ${hostPackage.version}, ${process.version}, ${process.platform}`);
-  assert.equal(hostPackage.version, "1.7.0", "Host regression tests require the exact Pi 1.7.0 SDK");
+  assert.equal(hostPackage.version, "1.8.0", "Host regression tests require the exact Pi 1.8.0 SDK");
 
   if (existsSync(installed)) {
     assert.equal(readFileSync(installed, "utf8"), readFileSync(source, "utf8"));
@@ -209,8 +209,8 @@ try {
 
   // Use Pi's real renderer chain, including native success diffs and error previews.
   const renderersEntry = path.join(path.dirname(sdkEntry), "core", "tools", "renderers", "index.js");
-  assert.ok(existsSync(renderersEntry), "Pi 1.7.0 must expose built-in renderers");
-  assert.equal(typeof sdk.ToolExecutionComponent, "function", "Pi 1.7.0 must export ToolExecutionComponent");
+  assert.ok(existsSync(renderersEntry), "Pi 1.8.0 must expose built-in renderers");
+  assert.equal(typeof sdk.ToolExecutionComponent, "function", "Pi 1.8.0 must export ToolExecutionComponent");
   const { withBuiltInRenderers }: {
     withBuiltInRenderers(name: string, definition: ReturnType<AgentSession["getToolDefinition"]>): ToolRenderers | undefined;
   } = await import(pathToFileURL(renderersEntry).href);
@@ -268,7 +268,7 @@ try {
     }
   }
   assert.match(textOf(result), /Edit recovery:/, "the model-facing result retains the hint");
-  console.log("PASS Pi 1.7.0 real renderer chain: stable native error and diff output at 40/70/110 columns, collapsed/expanded");
+  console.log("PASS Pi 1.8.0 real renderer chain: stable native error and diff output at 40/70/110 columns, collapsed/expanded");
   const bashRenderers = session.extensionRunner.resolveToolRenderers("bash", () => withBuiltInRenderers("bash", session.getToolDefinition("bash")));
   assert.ok(bashRenderers?.renderResult, "Unrelated bash renderer must remain available");
 

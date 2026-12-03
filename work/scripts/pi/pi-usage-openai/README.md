@@ -4,7 +4,7 @@ Pi 扩展：使用 Pi 原生 `openai-codex` 的订阅 OAuth 登录查询 ChatGPT
 
 ## 安装
 
-以 **Pi 1.7.0** 为兼容基线。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
+以 **Pi 1.8.0** 为兼容基线。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
 
 ```sh
 pi install git:github.com/xkai-site/pi-usage-openai
@@ -34,7 +34,7 @@ Pi 本地安装引用该源码目录，后续加载仍需保留此路径。已�
 
 在本插件目录使用 Node.js 24.22.1 执行 `npm test`。离线测试覆盖认证适配、额度解析、错误处理，以及会话关闭后停止进度动画并丢弃迟到的界面更新。不需要安装 Pi SDK 或编译。
 
-宿主验证需 Git 和真实 Pi 1.7.0：将 `PI_SDK` 设为该安装的 `@earendil-works/pi-coding-agent/dist/index.js` 的绝对路径，再执行 `npm run test:host`。测试把独立 Git 包安装到临时 Profile 并实际运行命令，通过合成凭据和模拟网络验证 Pi 的认证解析、续期及落盘，不使用真实账号或 Codex CLI 登录文件。
+宿主验证需 Git 和真实 Pi 1.8.0：将 `PI_SDK` 设为该安装的 `@earendil-works/pi-coding-agent/dist/index.js` 的绝对路径，再执行 `npm run test:host`。测试在临时 Profile 中安装并升级独立 Git 包，实际运行命令，用合成凭据和模拟网络验证 Pi 的认证解析、续期及落盘；另用不创建 Session 的 `ModelRuntime` 验证原生认证和独立模型请求。不使用真实账号或 Codex CLI 登录文件。
 
 ## 许可证
 

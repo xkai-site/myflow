@@ -198,6 +198,19 @@ export default function probeExtension(pi) {
     if (event.message?.role !== "assistant") return;
     log("assistant_stop", { stopReason: event.message.stopReason ?? null });
   });
+  pi.on("turn_end", () => {
+    if (process.env.PROBE_APPEND_USAGE !== "1") return;
+    pi.appendUsage({
+      kind: "offline-child",
+      provider: "probe-fake",
+      model: "fake-model",
+      usage: {
+        input: 2, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 5,
+        cost: { input: 0.5, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 },
+      },
+    });
+  });
+
   pi.on("agent_settled", (_event, ctx) => {
     let isIdle;
     try {

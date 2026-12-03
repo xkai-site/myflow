@@ -2095,6 +2095,39 @@ await step("N4 宿主真实重试：多个 agent_start、只一次 run.started/s
 });
 await retryHost.dispose();
 
+await step("Pi 独立 Usage Entry 计入原生统计，不改变通知与 API 的助手消息成本口径", async () => {
+  const usageHost = await makeHost({
+    label: "machine-usage-entry", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], userConfig: machineConfig, persisted: true,
+  });
+  try {
+    await usageHost.useModel("probe-fake", "fake-model");
+    const before = machineRows().length;
+    process.env.PROBE_COST_USD = "0.25";
+    process.env.PROBE_APPEND_USAGE = "1";
+    const delta = await usageHost.prompt();
+    assert.equal(delta.plugin.find((row) => row.event === "run_settled").sessionCostUsd, 0.25);
+    const settled = machineRows().slice(before).map((row) => row.message).filter((message) => message.type === "run.settled");
+    assert.equal(settled.length, 1);
+    assert.equal(settled[0].data.costUsd, 0.25);
+    assert.equal(settled[0].snapshot.sessionCostUsd, 0.25);
+    assert.equal(usageHost.session.getSessionStats().cost, 0.75);
+
+    const sessionFile = usageHost.session.sessionFile;
+    assert.ok(sessionFile);
+    const usageEntries = readJsonl(sessionFile).filter((entry) => entry.type === "usage");
+    assert.equal(usageEntries.length, 1);
+    assert.equal(usageEntries[0].kind, "offline-child");
+    assert.equal(usageEntries[0].usage.cost.total, 0.5);
+    const reopened = sdk.SessionManager.open(sessionFile);
+    assert.deepEqual(reopened.getEntries().filter((entry) => entry.type === "usage"), usageEntries);
+    assert.deepEqual(reopened.buildSessionContext().messages.map((message) => message.role), ["system", "user", "assistant"]);
+  } finally {
+    delete process.env.PROBE_APPEND_USAGE;
+    delete process.env.PROBE_COST_USD;
+    await usageHost.dispose();
+  }
+});
+
 const cancelHost = await makeHost({ label: "machine-cancel", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], userConfig: machineConfig });
 await cancelHost.useModel("probe-fake", "fake-model");
 await step("N5 宿主实际取消：run.settled aborted，保留最近取消结果", async () => {

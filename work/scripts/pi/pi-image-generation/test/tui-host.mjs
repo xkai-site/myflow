@@ -510,7 +510,11 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
   assert.ok(view.render(120).join('\n').includes(dark.fg('success','图片已生成')));
   mutable.fg=(color,text)=>light.fg(color,text);view.invalidate();
   const changed=view.render(120).join('\n');assert.ok(changed.includes(light.fg('success','图片已生成')));
-  assert.equal(changed.split('\n').map(line=>stripTerminalSequences(line).trimEnd()).join('').split(entry.path).length-1,1);
+  const plainChanged=changed.split('\n').map(line=>stripTerminalSequences(line).trimEnd()).join('');
+  const url=pathToFileURL(entry.path).href;
+  assert.equal(plainChanged.split(url).length-1,1);
+  // A POSIX path is also a substring of its file URL; count the two renderings separately.
+  assert.equal(plainChanged.replace(url,'').split(entry.path).length-1,1);
   assert.match(changed,/当前终端不支持图片预览/);
   await t.test('historical result paths, fallback and Kitty preview render in both themes and all widths',async()=>{
    const previewPath=path.join(dir,'.pi','generated-images','历史图片 空格 # 预览测试.png');
