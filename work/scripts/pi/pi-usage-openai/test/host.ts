@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -19,6 +18,9 @@ import { AUTO_RELOAD_CONFIRMED, ensureState, load, readConfig, save, tryLock } f
 import { localZone } from "../src/schedule.ts";
 
 const exec = promisify(execFile);
+const temporary = process.env.PI_USAGE_OPENAI_HOST_TMP;
+assert.ok(temporary, "Run the host tests with npm run test:host");
+
 function timeOverOneHourAway(): string {
   return `${String((new Date().getHours() + 2) % 24).padStart(2, "0")}:00`;
 }
@@ -98,15 +100,14 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
   const sdk = process.env.PI_SDK;
   assert.ok(sdk, "Set PI_SDK to the installed Pi 1.8.0 dist/index.js");
   const sdkEntry = realpathSync(sdk);
-  const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), "pi-usage-openai-host-"));
+  const root = mkdtempSync(path.join(temporary, "git-host-"));
   let disposeHost: (() => Promise<void>) | undefined;
   let stopWorker: (() => Promise<void>) | undefined;
   t.after(async () => {
     try {
       await stopWorker?.();
-      await disposeHost?.();
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await disposeHost?.();
     }
   });
   const cwd = path.join(root, "workspace");
@@ -463,9 +464,8 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
   assert.deepEqual(extensionErrors, []);
 });
 
-test("bundled Pi accepts its native file storage, not a custom store with matching path fields", async (t) => {
-  const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), "pi-warmup-bundled-"));
-  t.after(() => rmSync(root, { force: true, recursive: true }));
+test("bundled Pi accepts its native file storage, not a custom store with matching path fields", async () => {
+  const root = mkdtempSync(path.join(temporary, "bundled-"));
   const sdkEntry = realpathSync.native(process.env.PI_SDK!);
   const bundle = path.join(path.dirname(sdkEntry), "bundle", "index.js");
   const sdk = await import(pathToFileURL(bundle).href) as typeof import("@earendil-works/pi-coding-agent");
@@ -498,7 +498,7 @@ test("bundled Pi accepts its native file storage, not a custom store with matchi
 });
 
 test("installed Worker survives its controller, owns a kernel lock across upgrades and recovers explicitly", async (t) => {
-  const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), "pi-warmup-worker-"));
+  const root = mkdtempSync(path.join(temporary, "git-worker-"));
   const sdkEntry = realpathSync.native(process.env.PI_SDK!);
   const agentDir = path.join(root, "profile");
   const cwd = path.join(root, "outside-repo");
@@ -515,10 +515,8 @@ test("installed Worker survives its controller, owns a kernel lock across upgrad
   seed("worker-account");
   changeStartTime(dir, timeOverOneHourAway());
   t.after(async () => {
-    try {
-      stopBackground(dir);
-      await until(() => backgroundState(dir).running ? undefined : true, "cleanup: Worker still owns its lock");
-    } finally { rmSync(root, { force: true, recursive: true }); }
+    stopBackground(dir);
+    await until(() => backgroundState(dir).running ? undefined : true, "cleanup: Worker still owns its lock");
   });
   const controller = pathToFileURL(path.join(installed, "src", "controller.ts")).href;
   const launcher = path.join(root, "parent.mjs");
@@ -598,7 +596,7 @@ assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGHUP, status
 });
 
 test("real child processes use Pi's OAuth lock and finish a rotation even when stopped", async (t) => {
-  const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), "pi-warmup-rotation-"));
+  const root = mkdtempSync(path.join(temporary, "rotation-"));
   const authPath = path.join(root, "auth.json");
   const sdkEntry = realpathSync.native(process.env.PI_SDK!);
   const dir = stateDir(authPath);
@@ -623,10 +621,8 @@ test("real child processes use Pi's OAuth lock and finish a rotation even when s
   `);
   let childExit: Promise<unknown> | undefined;
   t.after(async () => {
-    try {
-      stopBackground(dir);
-      await childExit;
-    } finally { rmSync(root, { force: true, recursive: true }); }
+    stopBackground(dir);
+    await childExit;
   });
   changeStartTime(dir, timeOverOneHourAway());
   const starting = startBackground({ dir, authPath, sdkEntry }, { account: accountKey(account) }, readConfig(dir).revision, {
@@ -663,7 +659,7 @@ test("real child processes use Pi's OAuth lock and finish a rotation even when s
 });
 
 for (const mode of ["observe", "authorized", "credits"] as const) test(`scheduled Worker: ${mode}`, async (t) => {
-  const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), "pi-warmup-scheduled-"));
+  const root = mkdtempSync(path.join(temporary, "scheduled-"));
   const authPath = path.join(root, "auth.json");
   const sdkEntry = realpathSync.native(process.env.PI_SDK!);
   const dir = stateDir(authPath);
@@ -725,7 +721,8 @@ for (const mode of ["observe", "authorized", "credits"] as const) test(`schedule
   `);
   let childExit: Promise<unknown> | undefined;
   t.after(async () => {
-    try { stopBackground(dir); await childExit; } finally { rmSync(root, { force: true, recursive: true }); }
+    stopBackground(dir);
+    await childExit;
   });
   ensureState(dir);
   const permission = mode === "observe" ? "observe" : AUTO_RELOAD_CONFIRMED;
