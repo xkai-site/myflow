@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { lstat, mkdtemp, realpath, rm, writeFile, readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile, readFile, readdir, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { getProvider, readTestConfig } from './config-helpers.ts';
@@ -10,7 +10,8 @@ import { sanitizeError } from '../src/http.ts';
 const config = await readTestConfig();
 
 test('saved Key persists, overrides fallback without mixing headers, deletion restores fallback', async () => {
- const dir = await mkdtemp(path.join(tmpdir(), 'image-auth-'));
+ // macOS tmpdir() can be under /var, which the credential path guard rejects as a symlink.
+ const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'image-auth-'));
  let calls = 0;
  const registry = {
   getProvider: () => ({baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'}),
@@ -19,27 +20,6 @@ test('saved Key persists, overrides fallback without mixing headers, deletion re
  };
  try {
   const provider = getProvider(config,'qwen');
-  if (process.platform === 'darwin') {
-   const canonical = await realpath(dir);
-   console.log('credential fixture paths:', { tmpdir: tmpdir(), realTmpdir: await realpath(tmpdir()), dir, canonical });
-   for (const base of new Set([dir, canonical])) {
-    const file = getCredentialPath(base);
-    const root = path.parse(file).root;
-    let current = root;
-    for (const part of file.slice(root.length).split(path.sep)) {
-     current = path.join(current, part);
-     try {
-      const stats = await lstat(current);
-      console.log('credential path lstat:', current, { directory: stats.isDirectory(), symlink: stats.isSymbolicLink() });
-     } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-      console.log('credential path lstat:', current, 'ENOENT');
-     }
-    }
-   }
-   assert.equal(await readSavedKey(canonical, provider.id), undefined);
-   console.log('canonical fixture credential read returned missing as expected');
-  }
   assert.equal((await resolveImageAuth(provider,dir,registry,{})).apiKey,'legacy-key');
   await saveImageKey(dir,provider.id,'saved-key');
   assert.equal(await readSavedKey(dir,provider.id),'saved-key');
@@ -57,6 +37,23 @@ test('saved Key persists, overrides fallback without mixing headers, deletion re
   assert.equal((await getAccountStatus(provider,dir,registry,{})).configured,false);
   await assert.rejects(resolveImageAuth(provider,dir,registry,{}),/no fallback/);
  } finally { await rm(dir,{recursive:true,force:true}); }
+});
+test('saved keys cannot be read or updated through a linked profile directory', async () => {
+ const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'image-auth-link-'));
+ try {
+  const profile = path.join(dir, 'profile');
+  const alias = path.join(dir, 'linked-profile');
+  await saveImageKey(profile, 'qwen', 'original-key');
+  const file = getCredentialPath(profile);
+  const before = await readFile(file);
+  await symlink(profile, alias, process.platform === 'win32' ? 'junction' : 'dir');
+
+  await assert.rejects(readSavedKey(alias, 'qwen'), /no fallback or overwrite/);
+  await assert.rejects(saveImageKey(alias, 'qwen', 'replacement-key'), /Could not update image credentials/);
+  assert.deepEqual(await readFile(file), before);
+ } finally {
+  await rm(dir, { recursive: true, force: true });
+ }
 });
 test('OpenAI resolves fresh each request and never creates image credential file',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'image-oauth-')); let count=0;
