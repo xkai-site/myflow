@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm, writeFile, readFile, readdir } from 'node:fs/promises';
+import { lstat, mkdtemp, realpath, rm, writeFile, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { getProvider, readTestConfig } from './config-helpers.ts';
@@ -19,6 +19,27 @@ test('saved Key persists, overrides fallback without mixing headers, deletion re
  };
  try {
   const provider = getProvider(config,'qwen');
+  if (process.platform === 'darwin') {
+   const canonical = await realpath(dir);
+   console.log('credential fixture paths:', { tmpdir: tmpdir(), realTmpdir: await realpath(tmpdir()), dir, canonical });
+   for (const base of new Set([dir, canonical])) {
+    const file = getCredentialPath(base);
+    const root = path.parse(file).root;
+    let current = root;
+    for (const part of file.slice(root.length).split(path.sep)) {
+     current = path.join(current, part);
+     try {
+      const stats = await lstat(current);
+      console.log('credential path lstat:', current, { directory: stats.isDirectory(), symlink: stats.isSymbolicLink() });
+     } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      console.log('credential path lstat:', current, 'ENOENT');
+     }
+    }
+   }
+   assert.equal(await readSavedKey(canonical, provider.id), undefined);
+   console.log('canonical fixture credential read returned missing as expected');
+  }
   assert.equal((await resolveImageAuth(provider,dir,registry,{})).apiKey,'legacy-key');
   await saveImageKey(dir,provider.id,'saved-key');
   assert.equal(await readSavedKey(dir,provider.id),'saved-key');
