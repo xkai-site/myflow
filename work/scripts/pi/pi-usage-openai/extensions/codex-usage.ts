@@ -14,13 +14,34 @@ export interface UsageWindow {
   resetAfterSeconds?: number;
 }
 
+export interface QuotaWindow extends UsageWindow {
+  id: "rate_limit.primary_window" | "rate_limit.secondary_window";
+  durationSeconds?: number;
+  resetPrecisionMs?: number;
+  conflicting: boolean;
+}
+
+export interface SubscriptionQuota {
+  limit: "allowed" | "blocked" | "unknown";
+  creditsZero: boolean;
+  fiveHour: QuotaWindow | "absent" | "incomplete";
+  week: QuotaWindow | "absent" | "incomplete";
+}
+
 export interface UsageSummary {
   planType?: string;
   windows: UsageWindow[];
+  subscription?: SubscriptionQuota;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function noAvailableCredits(credits: unknown): boolean {
+  if (!isRecord(credits) || credits.has_credits !== false || credits.unlimited !== false || credits.overage_limit_reached === true) return false;
+  const balance = credits.balance;
+  return balance === 0 || (typeof balance === "string" && balance === balance.trim() && /^0+(?:\.0+)?$/.test(balance));
 }
 
 function validPercent(value: unknown): number | undefined {
@@ -49,24 +70,32 @@ function windowLabel(seconds: unknown, fallback: string): string {
   return fallback;
 }
 
-function parseWindow(value: unknown, fallback: string): UsageWindow | undefined {
+function parseWindow(value: unknown, fallback: string, feature = false) {
   if (!isRecord(value)) return undefined;
-  let usedPercent = validPercent(value.used_percent);
-  if (usedPercent === undefined) {
-    const percentLeft = validPercent(value.percent_left);
-    if (percentLeft !== undefined) usedPercent = 100 - percentLeft;
-  }
+  const used = validPercent(value.used_percent);
+  const left = validPercent(value.percent_left);
+  const usedPercent = used ?? (left === undefined ? undefined : 100 - left);
   const resetAtMs = parseResetAt(value.reset_at);
   const after = value.reset_after_seconds;
   const resetAfterSeconds = typeof after === "number" && Number.isFinite(after) && after >= 0
     ? after : undefined;
-  const limitSeconds = value.limit_window_seconds;
-  if (usedPercent === undefined && resetAtMs === undefined && resetAfterSeconds === undefined) return undefined;
-  return {
-    label: windowLabel(limitSeconds, fallback),
+  const seconds = value.limit_window_seconds;
+  const durationSeconds = typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined;
+  const window: UsageWindow = {
+    label: feature ? fallback : windowLabel(seconds, fallback),
     ...(usedPercent !== undefined ? { usedPercent } : {}),
     ...(resetAtMs !== undefined ? { resetAtMs } : {}),
     ...(resetAfterSeconds !== undefined ? { resetAfterSeconds } : {}),
+  };
+  // 仅 canonical wham/usage 的整数 epoch 秒/毫秒参与自动判断。ISO 字符串仅展示。
+  const resetPrecisionMs = resetAtMs !== undefined && Number.isSafeInteger(value.reset_at) && typeof value.reset_at === "number"
+    ? (value.reset_at < 100_000_000_000 ? 1000 : 1) : undefined;
+  return {
+    window, durationSeconds, resetPrecisionMs,
+    conflicting: (used !== undefined && left !== undefined && Math.abs(used - (100 - left)) > 1e-6)
+      || ("used_percent" in value && used === undefined)
+      || ("percent_left" in value && left === undefined)
+      || ("reset_after_seconds" in value && resetAfterSeconds === undefined),
   };
 }
 
@@ -75,11 +104,34 @@ export function parseCodexUsage(data: CodexUsageResponse): UsageSummary {
   const planType = typeof data.plan_type === "string" && data.plan_type.trim()
     ? data.plan_type.trim() : undefined;
   const windows: UsageWindow[] = [];
-  const rateLimits = [data.rate_limit ?? data.rate_limits].filter(isRecord);
-  for (const rateLimit of rateLimits) {
-    for (const [key, fallback] of [["primary_window", "主要窗口"], ["secondary_window", "次要窗口"]] as const) {
-      const window = parseWindow(rateLimit[key], fallback);
-      if (window && !windows.some((item) => item.label === window.label)) windows.push(window);
+  const rateLimit = data.rate_limit ?? data.rate_limits;
+  let subscription: SubscriptionQuota | undefined;
+  const addDisplay = (window?: UsageWindow) => {
+    if (window && (window.usedPercent !== undefined || window.resetAtMs !== undefined || window.resetAfterSeconds !== undefined)
+        && !windows.some((item) => item.label === window.label)) windows.push(window);
+  };
+  if (isRecord(rateLimit)) {
+    const slots = ([["primary_window", "主要窗口"], ["secondary_window", "次要窗口"]] as const).map(([key, fallback]) => {
+      const parsed = parseWindow(rateLimit[key], fallback);
+      addDisplay(parsed?.window);
+      if (!parsed) return rateLimit[key] === null ? null : undefined;
+      const { window, ...metadata } = parsed;
+      return { ...window, ...metadata, id: `rate_limit.${key}` as const };
+    });
+    if (rateLimit === data.rate_limit) {
+      const target = (duration: number): SubscriptionQuota["fiveHour"] => {
+        const matches = slots.filter((slot) => slot?.durationSeconds === duration);
+        if (slots.some((slot) => slot !== null && slot?.durationSeconds === undefined) || matches.length > 1) return "incomplete";
+        return matches[0] ?? "absent";
+      };
+      subscription = {
+        limit: rateLimit.allowed === false || rateLimit.limit_reached === true || data.request_blocked === true ||
+          (isRecord(data.spend_control) && data.spend_control.reached === true)
+          ? "blocked" : rateLimit.allowed === true && rateLimit.limit_reached === false ? "allowed" : "unknown",
+        creditsZero: noAvailableCredits(data.credits),
+        fiveHour: target(18_000),
+        week: target(604_800),
+      };
     }
   }
   // Keep named feature limits separate so distinct quotas remain visible.
@@ -89,16 +141,20 @@ export function parseCodexUsage(data: CodexUsageResponse): UsageSummary {
       const label = [value.name, value.limit_name, value.feature].find(
         (item): item is string => typeof item === "string" && item.trim().length > 0,
       )?.trim() ?? `附加窗口 ${index + 1}`;
-      const window = parseWindow(value.rate_limit ?? value, label);
-      if (window && !windows.some((item) => item.label === window.label)) windows.push(window);
+      const feature = value.rate_limit ?? value;
+      if (isRecord(feature) && ("primary_window" in feature || "secondary_window" in feature)) {
+        addDisplay(parseWindow(feature.primary_window, `${label} · 主要窗口`, true)?.window);
+        addDisplay(parseWindow(feature.secondary_window, `${label} · 次要窗口`, true)?.window);
+      } else {
+        addDisplay(parseWindow(feature, label, true)?.window);
+      }
     }
   }
   // Also accept explicitly named five_hour and weekly window fields.
   for (const [key, fallback] of [["five_hour", "5 小时窗口"], ["weekly", "7 天窗口"]] as const) {
-    const window = parseWindow(data[key], fallback);
-    if (window && !windows.some((item) => item.label === window.label)) windows.push(window);
+    addDisplay(parseWindow(data[key], fallback)?.window);
   }
-  return { ...(planType ? { planType } : {}), windows };
+  return { ...(planType ? { planType } : {}), windows, ...(subscription ? { subscription } : {}) };
 }
 
 function formatPercent(value: number): string {

@@ -1,12 +1,37 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+import { zstdDecompressSync } from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { codexToken } from "./fixtures.ts";
+import { accountKey } from "../extensions/usage-service.ts";
+import { approvedIdentity, hostProfile, stateDir } from "../src/pi-runtime.ts";
+import { requestWarmup, WARMUP_MODEL } from "../src/requester.ts";
+import { AccountChanged } from "../src/policy.ts";
+import { backgroundState, changeStartTime, startBackground, stopBackground } from "../src/controller.ts";
+import { AUTO_RELOAD_CONFIRMED, ensureState, load, readConfig, save, tryLock } from "../src/state.ts";
+import { localZone } from "../src/schedule.ts";
+
+const exec = promisify(execFile);
+function timeOverOneHourAway(): string {
+  return `${String((new Date().getHours() + 2) % 24).padStart(2, "0")}:00`;
+}
+
+async function until<T>(read: () => T | undefined, message: string): Promise<T> {
+  const deadline = performance.now() + 12_000;
+  do {
+    const value = read();
+    if (value !== undefined) return value;
+    await sleep(75);
+  } while (performance.now() < deadline);
+  assert.fail(message);
+}
 
 const sourceUrl = "https://example.invalid/myflow/pi-usage-openai";
 const usageUrl = "https://chatgpt.com/backend-api/wham/usage";
@@ -17,10 +42,15 @@ function installGitPackage(root: string, agentDir: string, cwd: string, sdkEntry
   const repo = path.join(root, "source");
   mkdirSync(repo);
   const plugin = fileURLToPath(new URL("../", import.meta.url));
-  cpSync(path.join(plugin, "extensions"), path.join(repo, "extensions"), { recursive: true });
+  for (const dir of ["extensions", "src"]) cpSync(path.join(plugin, dir), path.join(repo, dir), { recursive: true });
   const manifest = path.join(repo, "package.json");
+  const lock = path.join(repo, "package-lock.json");
   const currentManifest = readFileSync(path.join(plugin, "package.json"), "utf8");
-  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(currentManifest), version: "0.0.0" }));
+  const currentLock = readFileSync(path.join(plugin, "package-lock.json"), "utf8");
+  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(currentManifest), version: "0.2.99" }));
+  const priorLock = JSON.parse(currentLock);
+  priorLock.version = priorLock.packages[""].version = "0.2.99";
+  writeFileSync(lock, JSON.stringify(priorLock));
 
   // 用 Git 的 URL 重写测试真实安装流程，不访问 GitHub，不修改全局配置。
   const env = {
@@ -34,7 +64,6 @@ function installGitPackage(root: string, agentDir: string, cwd: string, sdkEntry
     GIT_CONFIG_VALUE_0: sourceUrl,
     GIT_ALLOW_PROTOCOL: "file",
     npm_config_offline: "true",
-    npm_config_cache: path.join(root, "npm-cache"),
   };
   const git = (args: string[], dir = repo) => execFileSync("git", args, { cwd: dir, env, timeout: 30_000, encoding: "utf8" }).trim();
   const commit = (message: string) => {
@@ -53,13 +82,16 @@ function installGitPackage(root: string, agentDir: string, cwd: string, sdkEntry
   const oldHead = git(["rev-parse", "HEAD"], installed);
   assert.equal(oldHead, git(["rev-parse", "HEAD"]));
 
-  writeFileSync(manifest, currentManifest);
-  commit("Current test package");
-  runPi("update");
-  const newHead = git(["rev-parse", "HEAD"], installed);
-  assert.notEqual(newHead, oldHead);
-  assert.equal(newHead, git(["rev-parse", "HEAD"]));
-  return installed;
+  const update = () => {
+    writeFileSync(manifest, currentManifest);
+    writeFileSync(lock, currentLock);
+    commit("Current test package");
+    runPi("update");
+    const newHead = git(["rev-parse", "HEAD"], installed);
+    assert.notEqual(newHead, oldHead);
+    assert.equal(newHead, git(["rev-parse", "HEAD"]));
+  };
+  return { installed, update };
 }
 
 test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and rotation", async (t) => {
@@ -68,8 +100,10 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
   const sdkEntry = realpathSync(sdk);
   const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), "pi-usage-openai-host-"));
   let disposeHost: (() => Promise<void>) | undefined;
+  let stopWorker: (() => Promise<void>) | undefined;
   t.after(async () => {
     try {
+      await stopWorker?.();
       await disposeHost?.();
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -78,7 +112,8 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
   const cwd = path.join(root, "workspace");
   const agentDir = path.join(root, "profile");
   mkdirSync(cwd);
-  const installed = installGitPackage(root, agentDir, cwd, sdkEntry);
+  const { installed, update } = installGitPackage(root, agentDir, cwd, sdkEntry);
+  update();
 
   // 仅使用临时 Profile 和合成凭据。测试进程不联系模型或 OpenAI 服务。
   process.env.PI_OFFLINE = "1";
@@ -88,7 +123,7 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
   const account = "fixture-account";
   const oldToken = codexToken(account);
   const newToken = codexToken("rotated-account");
-  const authPath = path.join(agentDir, "auth.json");
+  const authPath = path.join(agentDir, "sdk-specific-auth.json");
   const credentials = {
     anthropic: { type: "api_key", key: "fixture-anthropic-key" },
     openai: { type: "oauth", access: codexToken("other-provider"), refresh: "fixture-openai-refresh", expires: Date.now() + 3_600_000 },
@@ -139,8 +174,9 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
 
   const sdkUrl = pathToFileURL(sdkEntry).href;
   const {
-    VERSION, createAgentSession, SessionManager, ModelRuntime, readStoredCredential,
+    VERSION, createAgentSession, SessionManager, ModelRuntime, ModelRegistry, readStoredCredential, getPackageDir,
   } = await import(sdkUrl) as typeof import("@earendil-works/pi-coding-agent");
+  const sdkApi = { VERSION, getPackageDir, ModelRegistry, ModelRuntime };
   assert.equal(VERSION, "1.8.0");
   const modelRuntime = await ModelRuntime.create({ authPath, modelsPath: null, refreshOnCreate: false });
   const model = modelRuntime.getModels("anthropic")[0];
@@ -156,11 +192,16 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
   const loaded = extensionsResult.extensions.filter((extension) => extension.commands.has("usage-openai"));
   assert.equal(loaded.length, 1);
   assert.equal(loaded[0].path, path.join(installed, "extensions", "index.ts"));
+  assert.ok(loaded[0].commands.has("usage-openai-warmup"));
 
   const notices: { message: string; level: string | undefined }[] = [];
   const extensionErrors: unknown[] = [];
-  const ui: Pick<ExtensionUIContext, "setWidget" | "notify"> = {
+  let select: ExtensionUIContext["select"] = async () => assert.fail("usage lookup must not open a menu");
+  let confirm: ExtensionUIContext["confirm"] = async () => true;
+  const ui: Pick<ExtensionUIContext, "setWidget" | "notify" | "select" | "confirm"> = {
     setWidget() {},
+    select: (...args) => select(...args),
+    confirm: (...args) => confirm(...args),
     notify(message, level) { notices.push({ message, level }); },
   };
   await session.bindExtensions({
@@ -245,10 +286,481 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
     assert.deepEqual(requests, [oauthUrl, responsesUrl]);
     assert.equal(session.model, model);
     assert.deepEqual(session.messages, []);
+    const bound = accountKey("rotated-account");
+    let sends = 0;
+    let receipts = 0;
+    const guard = (send: () => Promise<Response>) => { receipts++; return send(); };
+    const opts = { runtime: standalone, account: bound, commitAndSend: guard };
+    const guarded = await requestWarmup({ ...opts, transport: async (url, init) => {
+      sends++;
+      assert.equal(init?.redirect, "error");
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get("authorization"), `Bearer ${newToken}`);
+      assert.equal(headers.get("chatgpt-account-id"), "rotated-account");
+      assert.equal(headers.has("session-id"), false);
+      const decoded = headers.get("content-encoding") === "zstd"
+        ? zstdDecompressSync(init?.body as Buffer).toString("utf8") : String(init?.body);
+      const payload = JSON.parse(decoded);
+      assert.equal(payload.model, "gpt-6-luna");
+      assert.equal(payload.max_output_tokens, 16);
+      assert.equal(payload.reasoning?.effort, "none");
+      assert.equal(payload.service_tier, undefined);
+      assert.equal(payload.tools, undefined);
+      assert.equal(payload.prompt_cache_key, undefined);
+      assert.match(decoded, /Reply only OK\./);
+      assert.doesNotMatch(decoded, /Offline fixture|Check standalone runtime|AGENTS\.md/);
+      return fetch(url, init);
+    } });
+    assert.equal(guarded?.stop, "stop");
+    assert.deepEqual(guarded?.tokens, { input: 5, output: 3, cacheRead: undefined, cacheWrite: undefined, reasoning: undefined });
+    assert.equal(sends, 1);
+    assert.equal(receipts, 1);
+    for (const [label, transport, status] of [
+      ["421", async () => new Response("do not resend", { status: 421 }), 421],
+      ["429", async () => new Response("private failure", { status: 429 }), 429],
+      ["transmission uncertainty", async () => { throw new Error("private failure"); }, undefined],
+    ] as const) {
+      let attempts = 0;
+      const result = await requestWarmup({ ...opts, transport: async () => { attempts++; return transport(); } });
+      assert.equal(attempts, 1, label);
+      assert.equal(result?.httpStatus, status);
+      assert.equal(result?.stop, "error");
+      assert.doesNotMatch(JSON.stringify(result), /private failure|do not resend/);
+    }
+    const unavailable = t.mock.method(standalone, "getPhysicalModel", (_provider: string, id: string) => {
+      assert.equal(id, WARMUP_MODEL, "must not try a fallback model");
+      return undefined;
+    });
+    try {
+      assert.equal(await requestWarmup({ ...opts, transport: async () => assert.fail("unexpected send") }), undefined);
+      assert.equal(unavailable.mock.callCount(), 1);
+    } finally { unavailable.mock.restore(); }
+    const getAuth = standalone.getAuth.bind(standalone);
+    const swapped = t.mock.method(standalone, "getAuth", async (...args: Parameters<typeof standalone.getAuth>) => {
+      const actual = await getAuth(...args);
+      if (typeof args[0] !== "string") seedCodex(codex);
+      return actual;
+    });
+    try {
+      await assert.rejects(requestWarmup({ ...opts, transport: async () => assert.fail("sent using stale authorization") }), AccountChanged);
+      assert.equal(receipts, 4);
+    } finally {
+      swapped.mock.restore();
+      seedCodex({ ...codex, access: newToken, refresh: "rotated-refresh" });
+    }
   } finally {
     await standalone.settleCredentialWrites();
   }
   const settled = readStoredCredential("openai-codex", authPath);
   assert.equal(settled?.type, "oauth");
   assert.deepEqual([settled.access, settled.refresh], [newToken, "rotated-refresh"]);
+
+  const registry = new ModelRegistry(modelRuntime);
+  const profile = await hostProfile(sdkApi, registry);
+  assert.equal(profile.authPath, authPath);
+  const custom = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false, credentials: {
+    async read() { return undefined; }, async list() { return []; },
+    async modify() { assert.fail("custom storage must not be granted background access"); }, async delete() {},
+  } });
+  await assert.rejects(hostProfile(sdkApi, new ModelRegistry(custom)), /不支持自定义/);
+  await modelRuntime.setRuntimeApiKey("openai-codex", oldToken);
+  await checkUsage("error", /订阅登录/);
+  await modelRuntime.removeRuntimeApiKey("openai-codex");
+
+  const modelsPath = path.join(agentDir, "models.json");
+  const configure = (provider: object) => writeFileSync(modelsPath, JSON.stringify({ providers: { "openai-codex": provider } }));
+  configure({ modelOverrides: { [WARMUP_MODEL]: { cost: { input: 0 } } } });
+  const withCost = await ModelRuntime.create({ authPath, modelsPath, refreshOnCreate: false, allowModelNetwork: false });
+  try {
+    const costRegistry = new ModelRegistry(withCost);
+    const costProfile = await hostProfile(sdkApi, costRegistry);
+    const identity = await approvedIdentity(costProfile, sdkApi, costRegistry);
+    assert.equal(identity.account, accountKey("rotated-account"));
+    assert.equal(identity.models?.path, modelsPath);
+    configure({ modelOverrides: { [WARMUP_MODEL]: { headers: { "X-Fixture": "blocked" } } } });
+    await assert.rejects(approvedIdentity(costProfile, sdkApi, costRegistry), /不支持自定义/);
+  } finally { await withCost.settleCredentialWrites(); }
+
+  const dir = stateDir(authPath);
+  changeStartTime(dir, timeOverOneHourAway());
+  stopWorker = async () => {
+    stopBackground(dir);
+    await until(() => backgroundState(dir).running ? undefined : true, "TUI worker did not stop");
+  };
+  const requestCount = requests.length;
+  const initialConfig = readConfig(dir);
+  select = async (title, options) => {
+    assert.match(title, /^额度预热/);
+    assert.ok(options.includes("退出管理"));
+    return "退出管理";
+  };
+  await session.prompt("/usage-openai-warmup");
+  assert.deepEqual(readConfig(dir), initialConfig);
+  assert.equal(backgroundState(dir).running, false);
+  assert.equal(requests.length, requestCount, "opening warmup management must not query usage or generate");
+
+  let menuCount = 0;
+  select = async (title, options) => {
+    assert.match(title, /^额度预热/);
+    menuCount++;
+    if (menuCount === 1) return options.find((option) => option.startsWith("启用只读"));
+    if (menuCount === 2) {
+      assert.match(title, /运行中/);
+      assert.match(title, /下次检查/);
+      assert.match(title, /授权模式：只读/);
+      assert.ok(!options.some((option) => option.startsWith("启用自动预热")));
+      return "停止后台";
+    }
+    assert.doesNotMatch(title, /下次检查/);
+    return "退出管理";
+  };
+  await session.prompt("/usage-openai-warmup");
+  assert.equal(menuCount, 3, JSON.stringify(notices.slice(-3)));
+  assert.equal(readConfig(dir).enabled, false);
+  await until(() => backgroundState(dir).running ? undefined : true, "read-only TUI worker did not stop");
+  const confirmations: [string, string][] = [];
+  confirm = async (title, message) => {
+    confirmations.push([title, message]);
+    return confirmations.length === 2;
+  };
+  let lastMenu: string[] = [];
+  menuCount = 0;
+  select = async (title, options) => {
+    assert.match(title, /^额度预热/);
+    menuCount++;
+    lastMenu = [title, ...options];
+    if (menuCount <= 2) {
+      assert.equal(readConfig(dir).enabled, false);
+      assert.equal(readConfig(dir).permission, "observe");
+      const option = options.find((option) => option.startsWith("启用自动预热"));
+      assert.ok(option, `${title}: ${options.join(", ")}`);
+      return option;
+    }
+    assert.match(title, /授权模式：自动预热/);
+    assert.match(title, /插件无法检测你后来打开自动充值/);
+    assert.equal(readConfig(dir).permission, AUTO_RELOAD_CONFIRMED);
+    return "退出管理";
+  };
+  await session.prompt("/usage-openai-warmup");
+  assert.equal(menuCount, 3, JSON.stringify({ confirmations, lastMenu, notices: notices.slice(-3) }));
+  assert.equal(confirmations.length, 2);
+  for (const [title, message] of confirmations) {
+    assert.match(title, /自动充值已关闭/);
+    assert.match(message, /插件无法检测你后来打开自动充值/);
+    assert.match(message, /这不是零费用保证/);
+  }
+  await stopWorker();
+  assert.equal(requests.length, requestCount);
+  assert.equal(readConfig(dir).permission, "observe");
+  assert.deepEqual(session.messages, []);
+  assert.deepEqual(extensionErrors, []);
+});
+
+test("bundled Pi accepts its native file storage, not a custom store with matching path fields", async (t) => {
+  const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), "pi-warmup-bundled-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const sdkEntry = realpathSync.native(process.env.PI_SDK!);
+  const bundle = path.join(path.dirname(sdkEntry), "bundle", "index.js");
+  const sdk = await import(pathToFileURL(bundle).href) as typeof import("@earendil-works/pi-coding-agent");
+  const modular = await import(pathToFileURL(sdkEntry).href) as typeof sdk;
+  assert.notEqual(sdk.ModelRuntime, modular.ModelRuntime, "test must exercise the bundled CLI's class identity");
+
+  const authPath = path.join(root, "custom-auth.json");
+  const contents = JSON.stringify({ anthropic: { type: "api_key", key: "fixture-key" } });
+  writeFileSync(authPath, contents);
+  const options = { modelsPath: null, refreshOnCreate: false, allowModelNetwork: false };
+  const native = await sdk.ModelRuntime.create({ ...options, authPath });
+  const credentials = {
+    authPath, storage: { authPath },
+    async read() { assert.fail("profile detection must not read the custom store"); },
+    async list() { return []; },
+    async modify() { assert.fail("profile detection must not write credentials"); },
+    async delete() { assert.fail("profile detection must not delete credentials"); },
+  };
+  const custom = await sdk.ModelRuntime.create({ ...options, credentials });
+  try {
+    const profile = await hostProfile(sdk, new sdk.ModelRegistry(native));
+    assert.equal(profile.authPath, authPath);
+    assert.equal(profile.sdkEntry, sdkEntry);
+    assert.equal(profile.dir, stateDir(authPath));
+    await assert.rejects(hostProfile(sdk, new sdk.ModelRegistry(custom)), /不支持自定义/);
+    assert.equal(readFileSync(authPath, "utf8"), contents);
+  } finally {
+    await Promise.all([native.settleCredentialWrites(), custom.settleCredentialWrites()]);
+  }
+});
+
+test("installed Worker survives its controller, owns a kernel lock across upgrades and recovers explicitly", async (t) => {
+  const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), "pi-warmup-worker-"));
+  const sdkEntry = realpathSync.native(process.env.PI_SDK!);
+  const agentDir = path.join(root, "profile");
+  const cwd = path.join(root, "outside-repo");
+  mkdirSync(cwd);
+  mkdirSync(agentDir);
+  const authPath = path.join(agentDir, "custom-auth.json");
+  const dir = stateDir(authPath);
+  const { installed, update } = installGitPackage(root, agentDir, cwd, sdkEntry);
+  const profile = { authPath, sdkEntry, dir };
+  const identity = { account: accountKey("worker-account") };
+  const seed = (account: string) => writeFileSync(authPath, JSON.stringify({ "openai-codex": {
+    type: "oauth", access: codexToken(account), refresh: "fixture-refresh", expires: Date.now() + 3_600_000,
+  } }));
+  seed("worker-account");
+  changeStartTime(dir, timeOverOneHourAway());
+  t.after(async () => {
+    try {
+      stopBackground(dir);
+      await until(() => backgroundState(dir).running ? undefined : true, "cleanup: Worker still owns its lock");
+    } finally { rmSync(root, { force: true, recursive: true }); }
+  });
+  const controller = pathToFileURL(path.join(installed, "src", "controller.ts")).href;
+  const launcher = path.join(root, "parent.mjs");
+  writeFileSync(launcher, `
+    import { backgroundState, startBackground } from ${JSON.stringify(controller)};
+    const profile = ${JSON.stringify(profile)};
+    const identity = ${JSON.stringify(identity)};
+    try {
+      console.log(await startBackground(profile, identity, backgroundState(profile.dir).config.revision));
+    } catch { console.log('busy'); }
+    if (process.argv[2] === 'hold-terminal') setInterval(() => {}, 1000);
+  `);
+  const run = async () => (await exec(process.execPath, [launcher], { cwd, timeout: 15_000 })).stdout.trim();
+  const concurrent = await Promise.all([run(), run()]);
+  assert.equal(concurrent.filter((result) => result === "ready").length, 1, concurrent.join(","));
+  assert.ok(concurrent.includes("busy") || concurrent.includes("starting"));
+  const old = backgroundState(dir);
+  assert.equal(old.status?.version, "0.2.99");
+  assert.equal(old.status?.phase, "waiting");
+  assert.equal(old.running, true, "original controllers have already exited");
+  assert.equal(tryLock(dir, "worker"), undefined);
+
+  update();
+  const fresh = await import(`${controller}?updated`) as typeof import("../src/controller.ts");
+  assert.notEqual(fresh.VERSION, old.status?.version);
+  assert.equal(fresh.backgroundState(dir).status?.id, old.status?.id);
+  assert.equal(await run(), "busy");
+  fresh.stopBackground(dir);
+  await until(() => !backgroundState(dir).running && backgroundState(dir).status?.phase === "stopped" ? true : undefined, "old Worker did not gracefully stop");
+  assert.equal(readConfig(dir).enabled, false);
+  if (process.platform === "linux") {
+    // 不能用单纯父进程退出代替关闭终端：给控制器分配实际 controlling PTY，再关闭 master。
+    await exec("python3", ["-c", `
+import os, pty, select, signal, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], sys.argv[2], 'hold-terminal'])
+try:
+    text = b''
+    while b'\\r\\n' not in text:
+        if not select.select([fd], [], [], 10)[0]:
+            raise TimeoutError('controller did not report readiness')
+        text += os.read(fd, 4096)
+    assert b'ready' in text, text
+finally:
+    os.close(fd)
+_, status = os.waitpid(pid, 0)
+assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGHUP, status
+`, process.execPath, launcher], { cwd, timeout: 15_000 });
+    assert.equal(backgroundState(dir).running, true, "Worker survives losing the original controlling terminal");
+  } else {
+    assert.equal(await run(), "ready");
+  }
+  const firstRun = backgroundState(dir);
+  assert.equal(firstRun.status?.version, fresh.VERSION);
+  assert.notEqual(firstRun.status?.id, old.status?.id);
+
+  process.kill(firstRun.status!.pid, "SIGKILL");
+  await until(() => backgroundState(dir).running ? undefined : true, "kernel did not release the crashed Worker's lock");
+  assert.equal(backgroundState(dir).config.enabled, true);
+  assert.equal(backgroundState(dir).status!.id, firstRun.status!.id, "status does not falsely declare a new worker");
+  assert.equal(await run(), "ready");
+  assert.notEqual(backgroundState(dir).status?.id, firstRun.status?.id);
+
+  seed("another-account");
+  const now = new Date();
+  const start = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const release = tryLock(dir, "control")!;
+  try {
+    const config = readConfig(dir);
+    save(dir, "config", { ...config, revision: "account-switch-fixture", notBefore: 0, schedule: { ...config.schedule, start, zone: localZone() } });
+  } finally { release(); }
+  const paused = await until(() => !backgroundState(dir).running && backgroundState(dir).status?.phase === "paused"
+    ? backgroundState(dir) : undefined, "changed account did not pause the old authorization");
+  assert.equal(paused.config.account, identity.account);
+  assert.match(paused.status!.reason!, /账号已变更/);
+});
+
+test("real child processes use Pi's OAuth lock and finish a rotation even when stopped", async (t) => {
+  const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), "pi-warmup-rotation-"));
+  const authPath = path.join(root, "auth.json");
+  const sdkEntry = realpathSync.native(process.env.PI_SDK!);
+  const dir = stateDir(authPath);
+  const account = "same-worker-account";
+  const rotated = codexToken(account);
+  const marker = path.join(root, "oauth-count");
+  const preload = path.join(root, "fetch.mjs");
+  const worker = fileURLToPath(new URL("../src/worker.ts", import.meta.url));
+  writeFileSync(authPath, JSON.stringify({ "openai-codex": {
+    type: "oauth", access: codexToken(account), refresh: "one-use", expires: Date.now() + 20_000,
+  } }));
+  writeFileSync(preload, `
+    import { appendFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    globalThis.fetch = async (url, init) => {
+      if (String(url) !== ${JSON.stringify(oauthUrl)}) throw new Error('unexpected request');
+      if (new URLSearchParams(String(init?.body)).get('refresh_token') !== 'one-use') throw new Error('unexpected refresh');
+      appendFileSync(${JSON.stringify(marker)}, 'refresh\\n');
+      await sleep(1200);
+      return Response.json({ access_token: ${JSON.stringify(rotated)}, refresh_token: 'saved-once', expires_in: 3600 });
+    };
+  `);
+  let childExit: Promise<unknown> | undefined;
+  t.after(async () => {
+    try {
+      stopBackground(dir);
+      await childExit;
+    } finally { rmSync(root, { force: true, recursive: true }); }
+  });
+  changeStartTime(dir, timeOverOneHourAway());
+  const starting = startBackground({ dir, authPath, sdkEntry }, { account: accountKey(account) }, readConfig(dir).revision, {
+    launchWorker(_profile, launch, onError) {
+      const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, worker, authPath, sdkEntry, launch.id], {
+        cwd: root, stdio: "ignore", detached: true, windowsHide: true,
+      });
+      child.once("error", onError);
+      childExit = new Promise((resolve) => { child.once("close", resolve); });
+    },
+  });
+  await until(() => {
+    try { return readFileSync(marker, "utf8"); } catch { return undefined; }
+  }, "worker never started OAuth");
+  const second = exec(process.execPath, ["--import", pathToFileURL(preload).href, "--input-type=module", "-e", `
+    import assert from 'node:assert/strict';
+    import { ModelRuntime } from ${JSON.stringify(pathToFileURL(sdkEntry).href)};
+    const runtime = await ModelRuntime.create({ authPath: ${JSON.stringify(authPath)}, modelsPath: null, refreshOnCreate: false });
+    try {
+      const auth = await runtime.getAuth('openai-codex');
+      assert.equal(auth?.source, 'OAuth');
+      assert.equal(auth?.auth.apiKey, ${JSON.stringify(rotated)});
+    } finally { await runtime.settleCredentialWrites(); }
+  `], { cwd: root, timeout: 15_000 });
+  stopBackground(dir);
+  await starting;
+  assert.equal(await childExit, 0);
+  await second;
+  assert.equal(readFileSync(marker, "utf8"), "refresh\n");
+  const stored = JSON.parse(readFileSync(authPath, "utf8"))["openai-codex"];
+  assert.equal(stored.refresh, "saved-once");
+  assert.equal(backgroundState(dir).status?.phase, "stopped");
+  assert.equal(backgroundState(dir).running, false);
+});
+
+for (const mode of ["observe", "authorized", "credits"] as const) test(`scheduled Worker: ${mode}`, async (t) => {
+  const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), "pi-warmup-scheduled-"));
+  const authPath = path.join(root, "auth.json");
+  const sdkEntry = realpathSync.native(process.env.PI_SDK!);
+  const dir = stateDir(authPath);
+  const account = accountKey("read-only-worker");
+  const preload = path.join(root, "clock-network.mjs");
+  const events = path.join(root, "events");
+  const worker = fileURLToPath(new URL("../src/worker.ts", import.meta.url));
+  const day = new Date(2026, 6, 10, 5).getTime();
+  writeFileSync(authPath, JSON.stringify({ "openai-codex": {
+    type: "oauth", access: codexToken("read-only-worker"), refresh: "not-used", expires: day + 3_600_000,
+  } }));
+  writeFileSync(preload, `
+    import assert from 'node:assert/strict';
+    import { EventEmitter } from 'node:events';
+    import { appendFileSync, readFileSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { Readable } from 'node:stream';
+    import https from 'node:https';
+    const started = performance.now();
+    const real = performance.now.bind(performance);
+    const clock = () => Math.round((real() - started) * 10);
+    Date.now = () => ${day} + clock();
+    Object.defineProperty(performance, 'now', { value: clock });
+    let anchor;
+    https.request = (url, options, onResponse) => {
+      appendFileSync(${JSON.stringify(events)}, 'POST\\n');
+      assert.equal(${JSON.stringify(mode)}, 'authorized');
+      assert.equal(url, ${JSON.stringify(responsesUrl)});
+      assert.equal(options.method, 'POST');
+      const history = JSON.parse(readFileSync(${JSON.stringify(path.join(dir, "history.json"))}, 'utf8'));
+      assert.equal(history.executions.filter(entry => entry.submittedAt !== undefined).length, 1);
+      assert.equal(anchor, undefined);
+      anchor = Math.round(Date.now() / 1000);
+      const req = new EventEmitter();
+      req.end = () => {
+        const event = { type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 16, output_tokens: 5 } } };
+        const res = Readable.from([Buffer.from('data: ' + JSON.stringify(event) + '\\n\\n')]);
+        res.statusCode = 200;
+        res.rawHeaders = ['Content-Type', 'text/event-stream'];
+        onResponse(res);
+      };
+      return req;
+    };
+    syncBuiltinESMExports();
+    globalThis.fetch = async (url, init) => {
+      if (String(url) !== ${JSON.stringify(usageUrl)} || init?.method !== 'GET') throw new Error('unexpected request');
+      appendFileSync(${JSON.stringify(events)}, 'GET\\n');
+      const now = Math.round(Date.now() / 1000);
+      return Response.json({
+        plan_type: 'plus',
+        credits: { has_credits: ${mode === "credits"}, unlimited: false, balance: '${mode === "credits" ? "1.00" : "0.00"}' },
+        rate_limit: {
+          allowed: true, limit_reached: false,
+          primary_window: { limit_window_seconds: 18000, used_percent: 0, reset_at: (anchor ?? now) + 18000, reset_after_seconds: (anchor ?? now) + 18000 - now },
+          secondary_window: { limit_window_seconds: 604800, used_percent: 24, reset_at: now + 170000 },
+        },
+      });
+    };
+  `);
+  let childExit: Promise<unknown> | undefined;
+  t.after(async () => {
+    try { stopBackground(dir); await childExit; } finally { rmSync(root, { force: true, recursive: true }); }
+  });
+  ensureState(dir);
+  const permission = mode === "observe" ? "observe" : AUTO_RELOAD_CONFIRMED;
+  save(dir, "config", { ...readConfig(dir), enabled: true, account, permission });
+  save(dir, "history", { executions: [], anchor: { account, evidence: {
+    id: "rate_limit.primary_window", used: 32, precisionMs: 1000, observedAt: day - 120_000, resetAt: day - 60_000,
+  } } });
+  assert.equal(await startBackground({ authPath, sdkEntry, dir }, { account }, "initial", {
+    permission,
+    launchWorker(_profile, launch, onError) {
+      const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, worker, authPath, sdkEntry, launch.id], {
+        cwd: root, stdio: "ignore", detached: true, windowsHide: true,
+      });
+      child.once("error", onError);
+      childExit = new Promise((resolve) => { child.once("close", resolve); });
+    },
+  }), "ready");
+  const diagnostics = await until(() => load(dir, "history")?.latest, "scheduled worker never checked observed windows");
+  const history = load(dir, "history")!;
+  assert.equal(history.executions.length, 1);
+  const samples = history.observation?.samples ?? [];
+  assert.equal(samples.length, 3);
+  assert.ok(samples.every((s) => s.id === "rate_limit.primary_window" && s.precisionMs === 1000));
+  assert.ok(samples.every((s) => s.receivedAt !== undefined && s.receivedAt >= s.at));
+  assert.equal(backgroundState(dir).observedAt, samples[2].at);
+  assert.doesNotMatch(readFileSync(path.join(dir, "history.json"), "utf8"), /read-only-worker|not-used|header\./);
+  if (mode === "authorized") {
+    assert.equal(diagnostics.outcome, "confirmed");
+    assert.equal(diagnostics.httpStatus, 200);
+    assert.equal(diagnostics.stop, "stop");
+    assert.equal(diagnostics.model, WARMUP_MODEL);
+    assert.equal(diagnostics.tokens?.output, 5);
+    assert.ok(history.executions[0].submittedAt);
+    assert.equal(samples[2].resetAt, samples[0].resetAt);
+    assert.equal(readFileSync(events, "utf8"), "GET\nGET\nGET\nPOST\nGET\nGET\nGET\n");
+  } else {
+    assert.match(diagnostics.reason, mode === "observe" ? /仅允许只读/ : /Credits 非零/);
+    assert.equal(history.executions[0].submittedAt, undefined);
+    assert.ok(samples.every((s) => s.resetAfter === 18_000));
+    assert.ok(samples[2].resetAt! > samples[0].resetAt!);
+    assert.equal(readFileSync(events, "utf8"), "GET\nGET\nGET\n");
+  }
+  stopBackground(dir);
+  assert.equal(await childExit, 0);
 });

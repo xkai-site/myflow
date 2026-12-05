@@ -1,12 +1,15 @@
 {
   "name": "pi-usage-openai",
-  "version": "0.2.0",
-  "description": "Pi extension to query current OpenAI/Codex account usage",
+  "version": "0.3.0",
+  "description": "Pi extension for OpenAI/Codex usage and independent quota warmup",
   "type": "module",
   "license": "MIT",
   "scripts": {
     "test": "node --test test/*.test.ts",
     "test:host": "node --test test/host.ts"
+  },
+  "dependencies": {
+    "fs-native-extensions": "1.6.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

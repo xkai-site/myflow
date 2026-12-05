@@ -1,0 +1,190 @@
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { localZone, validTime, type Schedule } from "./schedule.ts";
+import type { WindowEvidence } from "./windows.ts";
+
+// 命名与文件布局是跨版本协议。持锁文件永不替换或删除；由内核在退出时释放。
+export const PROTOCOL = 1;
+const require = createRequire(import.meta.url);
+export const AUTO_RELOAD_CONFIRMED = "user-confirmed-auto-reload-off";
+
+export interface Config {
+  protocol: typeof PROTOCOL;
+  enabled: boolean;
+  permission: "observe" | typeof AUTO_RELOAD_CONFIRMED;
+  revision: string;
+  account?: string;
+  schedule: Schedule;
+  notBefore: number;
+  models?: { path: string; digest: string };
+}
+
+export interface Result {
+  outcome: "confirmed" | "active" | "skipped" | "failed" | "unconfirmed";
+  reason: string;
+  at: number;
+  model?: string;
+  stop?: string;
+  httpStatus?: number;
+  durationMs?: number;
+  tokens?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; reasoning?: number };
+}
+
+export interface Execution {
+  day: string;
+  key: string;
+  account: string;
+  // 存在 submittedAt 即可能已发出。没有 result 代表上一个进程未完成记录。
+  submittedAt?: number;
+  before?: WindowEvidence;
+  reconciled?: boolean;
+  result?: Result;
+}
+
+export interface QuotaSample {
+  at: number;
+  receivedAt?: number;
+  id?: WindowEvidence["id"];
+  resetAt?: number;
+  resetAfter?: number;
+  precisionMs?: number;
+  used?: number;
+}
+
+export interface History {
+  anchor?: { account: string; evidence: WindowEvidence };
+  observation?: { account: string; samples: QuotaSample[] };
+  executions: Execution[];
+  latest?: Result;
+}
+
+export interface Launch { id: string; revision: string; at: number; version: string }
+export interface Status {
+  id: string;
+  version: string;
+  pid: number;
+  updatedAt: number;
+  phase: "checking" | "waiting" | "sending" | "verifying" | "stopping" | "paused" | "stopped" | "failed";
+  next?: number;
+  reason?: string;
+}
+
+function missing(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+export function ensureState(dir: string): void {
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+  }
+  const stat = lstatSync(dir);
+  if (!stat.isDirectory() || (process.platform !== "win32" && (stat.uid !== process.getuid!() || (stat.mode & 0o077)))) {
+    throw new Error("预热数据目录必须是当前用户的私有本地目录。");
+  }
+}
+
+export function tryLock(dir: string, name: "worker" | "control"): (() => void) | undefined {
+  const { tryLock, unlock } = require("fs-native-extensions") as {
+    tryLock(fd: number): boolean; unlock(fd: number): void;
+  };
+  const fd = openSync(join(dir, `${name}.lock`), "a+", 0o600);
+  try {
+    if (tryLock(fd)) return () => {
+      try { unlock(fd); } finally { closeSync(fd); }
+    };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  closeSync(fd);
+  return undefined;
+}
+
+interface Files { config: Config; history: History; launch: Launch; status: Status }
+
+// 每个文件只有一个写入所有者（control 或 worker）。固定临时名使崩溃遗留文件也是有界的。
+export function save<K extends keyof Files>(dir: string, name: K, value: Files[K]): void {
+  const file = join(dir, `${name}.json`);
+  const temp = `${file}.tmp`;
+  rmSync(temp, { force: true });
+  const fd = openSync(temp, "wx", 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify(value));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(temp, file);
+  if (process.platform !== "win32") {
+    const parent = openSync(dir, "r");
+    try {
+      fsyncSync(parent);
+    } catch (error) {
+      // 部分 macOS 文件系统不支持目录 fsync。进程崩溃仍可见原子重命名；不承诺断电落盘。
+      if (process.platform !== "darwin" || !(error instanceof Error && "code" in error &&
+          (error.code === "EINVAL" || error.code === "ENOTSUP"))) throw error;
+    } finally { closeSync(parent); }
+  }
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+const hash = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const time = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+const text = (value: unknown) => typeof value === "string" && value.length > 0;
+const optional = (value: unknown, valid: (value: unknown) => boolean) => value === undefined || valid(value);
+const windowId = (value: unknown) => value === "rate_limit.primary_window" || value === "rate_limit.secondary_window";
+const precision = (value: unknown) => value === 1000 || value === 1;
+const percent = (value: unknown) => typeof value === "number" && value >= 0 && value <= 100;
+const evidence = (value: unknown) => object(value) && windowId(value.id) &&
+  time(value.observedAt) && time(value.resetAt) && precision(value.precisionMs) && percent(value.used);
+const sample = (value: unknown) => object(value) && time(value.at) && optional(value.receivedAt, time) && optional(value.id, windowId) &&
+  optional(value.resetAt, (n) => typeof n === "number" && Number.isFinite(n) && n > 0) &&
+  optional(value.resetAfter, (n) => typeof n === "number" && Number.isFinite(n) && n >= 0) &&
+  optional(value.precisionMs, precision) && optional(value.used, percent);
+const result = (value: unknown) => object(value) && typeof value.outcome === "string" &&
+  ["confirmed", "active", "skipped", "failed", "unconfirmed"].includes(value.outcome) &&
+  text(value.reason) && time(value.at) && optional(value.model, text) && optional(value.stop, text) && optional(value.durationMs, time) &&
+  optional(value.httpStatus, (status) => typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) &&
+  optional(value.tokens, (tokens) => object(tokens) && ["input", "output", "cacheRead", "cacheWrite", "reasoning"].every((key) => optional(tokens[key], time)));
+
+const validators: { [K in keyof Files]: (value: Record<string, unknown>) => boolean } = {
+  config: (v) => v.protocol === PROTOCOL && typeof v.enabled === "boolean" &&
+    (v.permission === "observe" || v.permission === AUTO_RELOAD_CONFIRMED) && text(v.revision) &&
+    (v.enabled ? hash(v.account) : optional(v.account, hash)) && time(v.notBefore) && object(v.schedule) &&
+    (v.schedule.mode === "daily" || v.schedule.mode === "continuous") && validTime(v.schedule.start) &&
+    validTime(v.schedule.end) && text(v.schedule.zone) && optional(v.models, (m) => object(m) && text(m.path) && hash(m.digest)),
+  history: (v) => Array.isArray(v.executions) && v.executions.every((e) => object(e) &&
+    typeof e.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.day) && text(e.key) && hash(e.account) &&
+    (e.submittedAt === undefined ? result(e.result) : time(e.submittedAt) && evidence(e.before) && optional(e.reconciled, (v) => typeof v === "boolean") && optional(e.result, result))) &&
+    optional(v.anchor, (a) => object(a) && hash(a.account) && evidence(a.evidence)) &&
+    optional(v.observation, (o) => object(o) && hash(o.account) && Array.isArray(o.samples) && o.samples.length <= 3 && o.samples.every(sample)) &&
+    optional(v.latest, result),
+  launch: (v) => text(v.id) && text(v.version) && text(v.revision) && time(v.at),
+  status: (v) => text(v.id) && text(v.version) && time(v.pid) && time(v.updatedAt) && optional(v.next, time) && optional(v.reason, text) &&
+    typeof v.phase === "string" && ["checking", "waiting", "sending", "verifying", "stopping", "paused", "stopped", "failed"].includes(v.phase),
+};
+
+export function load<K extends keyof Files>(dir: string, name: K): Files[K] | undefined {
+  let raw: string;
+  try { raw = readFileSync(join(dir, `${name}.json`), "utf8"); } catch (error) {
+    if (missing(error)) return undefined;
+    throw error;
+  }
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (object(data) && validators[name](data)) return data as unknown as Files[K];
+  } catch { /* 不传播损坏文件的内容。 */ }
+  throw new Error(`预热状态文件无效或版本不兼容：${name}.json。`);
+}
+
+export function readConfig(dir: string): Config {
+  return load(dir, "config") ?? {
+    protocol: PROTOCOL, enabled: false, permission: "observe", revision: "initial",
+    schedule: { mode: "daily", start: "05:00", end: "00:00", zone: localZone() }, notBefore: 0,
+  };
+}

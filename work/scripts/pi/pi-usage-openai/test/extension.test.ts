@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionCommandContext, SessionShutdownEvent } from
 import extension from "../extensions/index.ts";
 import { codexToken, registryFixture } from "./fixtures.ts";
 
-test("registers only the /usage-openai command and no model provider", () => {
+test("registers separate usage and warmup commands without adding a provider", () => {
   const commands: string[] = [];
   const api = {
     registerCommand(name: string) { commands.push(name); },
@@ -13,7 +13,38 @@ test("registers only the /usage-openai command and no model provider", () => {
   };
 
   extension(api as never);
-  assert.deepEqual(commands, ["usage-openai"]);
+  assert.deepEqual(commands, ["usage-openai", "usage-openai-warmup"]);
+});
+
+test("in non-interactive mode usage reads once and warmup management does not access authentication", async (t) => {
+  const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
+  extension({
+    registerCommand(name: string, options: Parameters<ExtensionAPI["registerCommand"]>[1]) { commands.set(name, options); },
+    on() {},
+  } as never);
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal(init.method, "GET");
+    return Response.json({ plan_type: "plus" });
+  });
+  const notices: string[] = [];
+  let authReads = 0;
+  const ctx = {
+    hasUI: false,
+    modelRegistry: registryFixture(async () => {
+      authReads++;
+      return { auth: { apiKey: codexToken("fixture-account") }, source: "OAuth" };
+    }),
+    ui: {
+      notify(message: string) { notices.push(message); },
+      select() { assert.fail("non-interactive command must not open a selection menu"); },
+    },
+  } as unknown as ExtensionCommandContext;
+  await commands.get("usage-openai")!.handler("", ctx);
+  assert.match(notices[0], /套餐：plus/);
+  await commands.get("usage-openai-warmup")!.handler("", ctx);
+  assert.match(notices[1], /请在 Pi 交互界面运行/);
+  assert.equal(authReads, 1);
+  assert.equal(fetch.mock.callCount(), 1);
 });
 
 test("session replacement stops the spinner and ignores a late usage reply", async (t) => {
@@ -28,7 +59,9 @@ test("session replacement stops the spinner and ignores a late usage reply", asy
   let command!: CommandOptions;
   let shutdown!: (event: SessionShutdownEvent) => void;
   extension({
-    registerCommand(_name: string, value: CommandOptions) { command = value; },
+    registerCommand(name: string, value: CommandOptions) {
+      if (name === "usage-openai") command = value;
+    },
     on(_event: string, handler: typeof shutdown) { shutdown = handler; },
   } as never);
   let stale = false;

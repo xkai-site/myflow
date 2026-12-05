@@ -18,13 +18,16 @@ test("parses plan and both known rate-limit windows", () => {
       secondary_window: { used_percent: 75.5, limit_window_seconds: 604_800, reset_after_seconds: 3_600 },
     },
   });
-  assert.deepEqual(summary, {
-    planType: "plus",
-    windows: [
-      { label: "5 小时窗口", usedPercent: 20, resetAtMs: 1_735_700_000_000 },
-      { label: "7 天窗口", usedPercent: 75.5, resetAfterSeconds: 3_600 },
-    ],
+  assert.equal(summary.planType, "plus");
+  assert.deepEqual(summary.windows, [
+    { label: "5 小时窗口", usedPercent: 20, resetAtMs: 1_735_700_000_000 },
+    { label: "7 天窗口", usedPercent: 75.5, resetAfterSeconds: 3_600 },
+  ]);
+  assert.deepEqual(summary.subscription?.fiveHour, {
+    ...summary.windows[0], id: "rate_limit.primary_window", durationSeconds: 18_000,
+    conflicting: false, resetPrecisionMs: 1000,
   });
+  assert.equal(summary.subscription?.limit, "unknown");
   const output = formatCodexUsage(summary, NOW);
   assert.match(output, /套餐：plus/);
   assert.match(output, /已用 20%/);
@@ -95,8 +98,24 @@ test("ignores malformed, out-of-range, missing and unknown window fields", () =>
       secondary_window: null,
     },
   });
-  assert.deepEqual(summary, { windows: [] });
+  assert.deepEqual(summary.windows, []);
+  assert.deepEqual(summary.subscription, { limit: "unknown", creditsZero: false, fiveHour: "incomplete", week: "incomplete" });
   assert.match(formatCodexUsage(summary, NOW), /暂未识别到套餐或用量窗口/);
+});
+
+test("requires explicit zero Credits with both flags false; optional overage and spend blocks dominate", () => {
+  const rate_limit = { allowed: true, limit_reached: false };
+  const zero = { has_credits: false, unlimited: false, balance: "0.00" };
+  const read = (credits: unknown) => parseCodexUsage({ rate_limit, credits }).subscription?.creditsZero;
+  for (const balance of [0, "0", "0.00"]) assert.equal(read({ ...zero, balance }), true);
+  for (const balance of [undefined, null, "", " ", "0\n", "1e-999", "0.00000000001", "10", 1, false]) {
+    assert.equal(read({ ...zero, balance }), false);
+  }
+  for (const credits of [undefined, null, [], {}, { ...zero, has_credits: true }, { ...zero, has_credits: "false" },
+    { ...zero, unlimited: true }, { ...zero, unlimited: undefined }, { ...zero, overage_limit_reached: true }]) {
+    assert.equal(read(credits), false);
+  }
+  assert.equal(parseCodexUsage({ rate_limit, credits: zero, spend_control: { reached: true } }).subscription?.limit, "blocked");
 });
 
 test("fetches with bearer token and account ID without exposing them in errors", async () => {

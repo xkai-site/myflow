@@ -5,7 +5,7 @@
 ## 测试与发布
 
 - PR 测试合并结果，推送到 MyFlow `main` 测试本次推送涉及的插件。插件目录外的普通文档不触发插件测试；工作流、共用检查脚本（`.github/scripts/`）变动或无法确定比较基线时测试全部。删除整个插件不会执行已不存在的测试，也不会删除分发仓库。
-- CI 和手动发布调用同一个 [测试工作流](../../.github/workflows/test-plugin.yml)：Node 24.22.1，宿主测试使用 Pi 1.8.0，五个插件均在 Windows、Linux 和 macOS 上运行。图片和 OpenAI 用量插件另跑 `test:host`，编辑插件用 `test:offline` 覆盖单测、宿主和类型检查，其余用各自的 `npm test`。不需要账号、付费模型或发布 Token。
+- CI 和手动发布调用同一个 [测试工作流](../../.github/workflows/test-plugin.yml)：Node 24.22.1，宿主测试使用 Pi 1.8.0，五个插件均在 Windows、Linux 和 macOS 上运行。图片和 OpenAI 用量插件另跑 `test:host`，编辑插件用 `test:offline` 覆盖单测、宿主和类型检查，其余用各自的 `npm test`。用量插件的宿主门禁也运行独立 Worker、Git 更新和合成 OAuth 并发测试；Linux 额外用 Python 3 分配 controlling PTY，验证关闭终端后的存活。不需要账号、付费模型或发布 Token。
 - 安装依赖前检查 Manifest / Lockfile。本地从 MyFlow 根目录运行 `node .github/scripts/check-plugin-lock.mjs work/scripts/pi/<插件名>`。有运行、开发或可选依赖时必须提交 `package-lock.json`；只有宿主 peer 依赖时可不带锁。有锁时，其顶层及 `packages[""]` 的 `name`、`version` 均须与清单一致；通过后仍由 `npm ci` 校验依赖树。
 - 在 MyFlow 提交目标插件及其版本号；版本取插件自身 `package.json` 的稳定 `X.Y.Z`，有 lockfile 时同步版本。首发可用现有版本，后续版本必须递增。无需给 MyFlow 打标签。
 - 在 Actions → **Release one plugin** → **Run workflow** 选择 `main` 和一个插件，或执行（以试点为例）：

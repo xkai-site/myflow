@@ -12,7 +12,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("usage-openai", {
-    description: "查询当前 Codex / ChatGPT 账号的用量",
+    description: "查询当前 Codex / ChatGPT 账号的用量和重置时间",
     handler: async (_args, ctx) => {
       if (closed) return;
       const widgetKey = "usage-openai-progress";
@@ -42,6 +42,23 @@ export default function (pi: ExtensionAPI) {
           animations.delete(animation);
         }
         if (!closed && ctx.hasUI) ctx.ui.setWidget(widgetKey, undefined);
+      }
+    },
+  });
+
+  pi.registerCommand("usage-openai-warmup", {
+    description: "管理 OpenAI 五小时额度预热的计划、状态和记录",
+    handler: async (_args, ctx) => {
+      if (closed) return;
+      if (!ctx.hasUI) {
+        ctx.ui.notify("请在 Pi 交互界面运行 /usage-openai-warmup 管理额度预热。", "warning");
+        return;
+      }
+      try {
+        const { manageWarmup } = await import("../src/warmup-ui.ts");
+        if (!closed) await manageWarmup(ctx, () => closed);
+      } catch {
+        if (!closed) ctx.ui.notify("无法加载后台预热管理，请检查 Pi 版本和插件安装。", "error");
       }
     },
   });

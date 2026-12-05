@@ -1,10 +1,10 @@
 # pi-usage-openai
 
-Pi 扩展：使用 Pi 原生 `openai-codex` 的订阅 OAuth 登录查询 ChatGPT / Codex 订阅用量。仅提供 `/usage-openai` 命令，不查询 OpenAI Platform API 用量或账单，也不注册模型、工具或登录流程。
+使用 Pi 原生 `openai-codex` 订阅 OAuth 查询 ChatGPT / Codex 用量（`/usage-openai`），并管理独立后台额度预热（`/usage-openai-warmup`）。**后台默认关闭。** 当前 Plus 账号可选择只读检查，或在确认自动充值关闭后明确授权自动预热。不查询 OpenAI Platform API 用量或账单，不注册模型、工具或登录流程。
 
 ## 安装
 
-以 **Pi 1.8.0** 为兼容基线。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
+以 **Pi 1.8.0** 为兼容基线；使用后台预热管理还需要在 **Node.js 24+** 上运行 Pi 的 npm 安装版。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
 
 ```sh
 pi install git:github.com/xkai-site/pi-usage-openai
@@ -17,24 +17,43 @@ pi update git:github.com/xkai-site/pi-usage-openai
 pi install .
 ```
 
-Pi 本地安装引用该源码目录，后续加载仍需保留此路径。已运行的 Pi 执行 `/reload`，或重启 Pi。
+Pi 本地安装引用该源码目录，后续加载仍需保留此路径。本地加载前在插件目录执行 `npm ci --legacy-peer-deps --ignore-scripts` 安装文件锁依赖。Git Package 由 Pi 安装运行依赖。已运行的 Pi 执行 `/reload`，或重启 Pi。
 
 ## 使用
 
 1. 在当前 Pi Profile 中运行 `/login`，选择 `openai-codex` 并完成订阅 OAuth 登录。
-2. 运行 `/usage-openai`。即使当前对话使用 Claude 或其他 Provider，也能查询，无需切换模型或推理等级。
+2. 运行 `/usage-openai` 查询一次额度并显示结果，不打开菜单。要刷新，再运行一次即可。即使当前对话使用 Claude 或其他 Provider，也无需切换模型或推理等级。
 
 从旧版升级后，不再需要安装或登录 Codex CLI，也不再使用 `CODEX_HOME` 或外部 Codex 凭据文件。登录、存储与按有效期续期均由 Pi 管理。额度接口若返回 401，插件不重试、不强制续期；请在 Pi 中通过 `/login` 重新登录 `openai-codex` 后再查询。
 
 目前仅支持 `openai-codex` 的订阅 OAuth。新版 `openai` Provider 的 Sign in with ChatGPT 登录与现有额度接口的兼容性尚未验证；OpenAI Platform API Key 也不支持。插件不会回退到这些认证来源。
 
-命令显示接口可识别的套餐、用量窗口及重置时间，不会发起模型生成请求，也不会输出原始响应或凭据。额度来自 `https://chatgpt.com/backend-api/wham/usage`，这是可能随上游变化的内部接口，不是 OpenAI 承诺长期支持的第三方 API，也不保证涵盖全部订阅额度。
+命令显示套餐、用量窗口及重置时间。非交互环境仍只查询并输出用量，不启停后台。额度来自 `https://chatgpt.com/backend-api/wham/usage`，这是可能随上游变化的内部接口，不保证涵盖全部订阅额度。插件不会输出凭据或原始响应。
+
+## 后台额度预热
+
+- 运行 `/usage-openai-warmup` 直接打开管理菜单，不先查询用量，也不立即触发预热。选择 **启用只读检查** 或 **启用自动预热 / 重新确认账号**。两者都需要确认；旧只读授权不会自动升级，切换模式前先停止正在运行的后台。可设置每日开始时间（默认 `05:00`）、查看实际后台状态、下次检查和最近记录。下次检查不是模型请求承诺。
+- 使用界面显示的系统本地时区；时区变化会暂停原计划。启用或改时间时取下一个尚未到达的计划，每日最多一次计划检查，允许在目标时间后最多 10 分钟且不跨日补查。夏令时跳过不存在的时刻，重复时刻只接受第一次。另有每小时一次的只读基线观测（每组最多三次），用于记录实际窗口边界。
+- 进程独立于 Pi Session。退出 Pi、切换 Session 或 `/reload` 不停止后台；在 **额度预热** 里明确关闭才停止。Linux 已实测关闭原 controlling PTY 后继续运行；Windows、macOS 生命周期由 CI 用例覆盖，仍待该版本实际运行。休眠时不保证检查，注销后不保证继续，关机或重启不会自动恢复。升级后仍运行的旧版本会继续持锁；在界面关闭并等它停止，再打开新版。只在一台设备上启用同一账号；没有跨设备去重。
+- 后台只继承实际可写的 Pi 文件认证存储，不使用 API Key 或会改变请求的 `openai-codex` 覆盖。本地模型成本显示不影响预热；后台始终使用内建模型。账号、模型配置文件或时区变更会暂停，重新启用需明确确认。后台使用继承的 `HTTPS_PROXY` / `NO_PROXY`（若设置），不禁用 TLS 校验。
+
+### 自动发送条件
+
+**插件无法检测你后来打开自动充值。** 只给你能确认自动充值关闭的 Plus 账号授权。如果要打开自动充值，先停止自动预热。此模式不是零费用保证，也不是服务端的「只走订阅」开关。
+
+只在已授权的 Pi Profile 和同一个 Plus 账号上发送。三次新鲜用量观测都须明确报告 Credits 余额为零、`has_credits=false`、`unlimited=false`、周额度低于 99% 且服务端允许请求；还须确认旧窗口自然到期并经过 60 秒，主五小时窗口尚未启动。`0%` 本身不代表未启动：必须看到绝对重置时间随采样后移、倒计时接近完整五小时。缺数据、额度不足、活动窗口、模型不可用或授权变更都会跳过。
+
+满足条件时，只向内建 **GPT-6 Luna** 发一个极短请求，不改用其他模型、不提前重置。先落盘可能提交凭证，再提交一次 SSE 请求并只读复核；有歧义不重发。在一个真实 Plus 账号上已验证此模型请求后主五小时窗口由漂移转为固定，这不是其他账号或未来服务行为的保证。**每日最多一次，连续模式不开放。**
+
+### 文件与恢复
+
+状态位于实际 Pi 凭据文件旁的 `pi-usage-openai-<作用域摘要>/`，不在工作区或包目录。`config.json` 是用户授权，`launch.json` / `status.json` 是进程状态，`history.json` 保留最近约 30 个机会、可信窗口边界、最近一组安全观测（窗口槽位、时间、精度及使用率）和未确认凭证。不会保存 OAuth Token、账号原文或完整响应。配置和记录原子写入；同机单实例由操作系统文件锁保证，心跳过期不抢锁。后台停止时等待 Pi 凭据写入结算，不强杀轮换中的进程。若文件损坏，后台不会生成请求；请保留备份并核查损坏原因，不要删除持锁文件或不明执行凭证来强制重启。安装目录是可替换的，状态目录要求位于当前用户的本地文件系统。
 
 ## 开发与测试
 
-在本插件目录使用 Node.js 24.22.1 执行 `npm test`。离线测试覆盖认证适配、额度解析、错误处理，以及会话关闭后停止进度动画并丢弃迟到的界面更新。不需要安装 Pi SDK 或编译。
+在插件目录执行 `npm ci --legacy-peer-deps --ignore-scripts` 和 `npm test`。离线测试覆盖解析、窗口识别、每日/连续日程、授权变更、请求凭证恢复和会话关闭，不需安装 Pi SDK 或编译。
 
-宿主验证需 Git 和真实 Pi 1.8.0：将 `PI_SDK` 设为该安装的 `@earendil-works/pi-coding-agent/dist/index.js` 的绝对路径，再执行 `npm run test:host`。测试在临时 Profile 中安装并升级独立 Git 包，实际运行命令，用合成凭据和模拟网络验证 Pi 的认证解析、续期及落盘；另用不创建 Session 的 `ModelRuntime` 验证原生认证和独立模型请求。不使用真实账号或 Codex CLI 登录文件。
+宿主验证需 Git、真实 Pi 1.8.0 和上述已缓存的 npm 依赖（Linux 终端测试还需 `python3`）。把 `PI_SDK` 设为该安装的 `@earendil-works/pi-coding-agent/dist/index.js` 绝对路径，再跑 `npm run test:host`。测试会从隔离的本地 Git 来源实际安装、更新和运行插件，验证独立 Worker、进程互斥、崩溃恢复、合成 OAuth 轮换及原生 SSE 的单次请求策略。使用模拟响应，不使用真实账号、不产生费用。
 
 ## 许可证
 
