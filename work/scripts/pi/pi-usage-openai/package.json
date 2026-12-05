@@ -6,7 +6,11 @@
   "license": "MIT",
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "test:host": "node test/run-host.ts"
+    "test:host": "node test/run-host.ts",
+    "typecheck": "node test/typecheck.ts"
+  },
+  "engines": {
+    "node": ">=24.5.0"
   },
   "dependencies": {
     "fs-native-extensions": "1.6.0"

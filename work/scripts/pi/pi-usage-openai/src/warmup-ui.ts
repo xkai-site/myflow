@@ -187,7 +187,7 @@ export async function manageWarmup(ctx: ExtensionCommandContext, closed: () => b
         }
       } else if (selected === "history") {
         await showHistory(ctx, dir, closed);
-      } else {
+      } else if (selected === "enable") {
         const approval = await choose(ctx, consentMenu(), { permission: true });
         if (closed() || approval !== "approve") continue;
         const progress = "usage-openai-warmup-progress";

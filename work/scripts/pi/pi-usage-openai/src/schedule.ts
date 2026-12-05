@@ -54,8 +54,8 @@ export function plan(schedule: Schedule, now: number, notBefore: number, boundar
     const day = localDay(now, offset);
     const start = atTime(day, schedule.start);
     if (start === undefined) continue;
-    let from = start;
-    // 每日一次只允许当日补查，不把午夜前的机会带到次日。
+    // 缓冲期只推迟机会的开始，不延长每日宽限期，也不跨日补查。
+    const from = Math.max(start, boundary === undefined ? start : boundary + BOUNDARY_BUFFER);
     const tomorrow = localDay(now, offset + 1);
     let until = Math.min(start + GRACE, new Date(tomorrow.getFullYear(), tomorrow.getMonth(), tomorrow.getDate()).getTime());
     let key = dayKey(day);
@@ -65,7 +65,6 @@ export function plan(schedule: Schedule, now: number, notBefore: number, boundar
       const nextStart = atTime(tomorrow, schedule.start);
       if (schedule.end === schedule.start || end === undefined || nextStart === undefined) continue;
       until = Math.min(end, nextStart - FIVE_HOURS - BOUNDARY_BUFFER);
-      from = Math.max(start, boundary === undefined ? start : boundary + BOUNDARY_BUFFER);
       key += `:${boundary ?? "start"}`;
     }
     if (start < notBefore || until <= from) continue;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -441,16 +441,43 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
   await until(() => backgroundState(dir).running ? undefined : true, "read-only worker did not stop");
 
   const approval = /^开启自动预热\n/;
+  const confirm = "我已了解费用风险，继续开启";
   const checkConsent = (title: string, options: string[]) => {
     assert.equal(readConfig(dir).permission, "observe");
-    assert.equal(options[0], "暂不开启");
-    assert.equal(title, "开启自动预热\n退出 Pi 后仍会运行。");
+    assert.deepEqual(options, ["暂不开启", confirm]);
+    assert.match(title, /退出 Pi 后仍会运行/);
+    assert.match(title, /每日计划.*最多尝试一次预热请求/);
+    assert.match(title, /费用风险/);
+    assert.match(title, /无法检测或关闭 Codex 自动充值/);
+    assert.match(title, /可能触发充值.*额外费用/);
+    assert.match(title, /建议关闭 Codex 自动充值，Credits 余额非零时会跳过预热/);
   };
+  const beforeConsent = readConfig(dir);
+  const beforeLaunch = load(dir, "launch");
   await navigate(
     [home, "开启自动预热"],
     [approval, "暂不开启", checkConsent],
-    [home, "开启自动预热", () => assert.equal(readConfig(dir).enabled, false)],
-    [approval, "开启预热", checkConsent],
+    [home, "退出"],
+  );
+  assert.deepEqual(readConfig(dir), beforeConsent);
+  assert.deepEqual(load(dir, "launch"), beforeLaunch);
+  assert.equal(backgroundState(dir).running, false);
+  assert.equal(requests.length, requestCount, "cancelling consent must not make any network request");
+
+  await navigate(
+    [home, "开启自动预热"],
+    [approval, confirm, (title, options) => {
+      checkConsent(title, options);
+      changeStartTime(dir, beforeConsent.schedule.start); // Simulate another session updating the config during consent.
+    }],
+  );
+  assert.notEqual(readConfig(dir).revision, beforeConsent.revision);
+  assert.equal(readConfig(dir).permission, "observe", "a stale confirmation must not grant permission");
+  assert.deepEqual(load(dir, "launch"), beforeLaunch);
+
+  await navigate(
+    [home, "开启自动预热"],
+    [approval, confirm, checkConsent],
     [home, "退出", (title) => {
       assert.match(title, /自动预热已开启 · 每天/);
       assert.match(title, /Codex 还有 Credits 时，会跳过预热/);
@@ -666,22 +693,30 @@ for (const mode of ["observe", "authorized", "credits"] as const) test(`schedule
   const account = accountKey("read-only-worker");
   const preload = path.join(root, "clock-network.mjs");
   const events = path.join(root, "events");
+  const clockGate = path.join(root, "advance-clock");
   const worker = fileURLToPath(new URL("../src/worker.ts", import.meta.url));
   const day = new Date(2026, 6, 10, 5).getTime();
+  const deferred = mode === "authorized";
+  const safeAt = day + 240_000;
   writeFileSync(authPath, JSON.stringify({ "openai-codex": {
     type: "oauth", access: codexToken("read-only-worker"), refresh: "not-used", expires: day + 3_600_000,
   } }));
   writeFileSync(preload, `
     import assert from 'node:assert/strict';
     import { EventEmitter } from 'node:events';
-    import { appendFileSync, readFileSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync } from 'node:fs';
     import { syncBuiltinESMExports } from 'node:module';
     import { Readable } from 'node:stream';
     import https from 'node:https';
-    const started = performance.now();
     const real = performance.now.bind(performance);
-    const clock = () => Math.round((real() - started) * 10);
-    Date.now = () => ${day} + clock();
+    const started = real();
+    let released;
+    const clock = () => {
+      if (!${deferred}) return Math.round((real() - started) * 10);
+      if (released === undefined && existsSync(${JSON.stringify(clockGate)})) released = real();
+      return released === undefined ? 0 : 10_000 + Math.round((real() - released) * 10);
+    };
+    Date.now = () => ${deferred ? safeAt - 10_000 : day} + clock();
     Object.defineProperty(performance, 'now', { value: clock });
     let anchor;
     https.request = (url, options, onResponse) => {
@@ -728,7 +763,8 @@ for (const mode of ["observe", "authorized", "credits"] as const) test(`schedule
   const permission = mode === "observe" ? "observe" : AUTO_RELOAD_CONFIRMED;
   save(dir, "config", { ...readConfig(dir), enabled: true, account, permission });
   save(dir, "history", { executions: [], anchor: { account, evidence: {
-    id: "rate_limit.primary_window", used: 32, precisionMs: 1000, observedAt: day - 120_000, resetAt: day - 60_000,
+    id: "rate_limit.primary_window", used: 32, precisionMs: 1000, observedAt: day - 120_000,
+    resetAt: deferred ? day + 180_000 : day - 60_000,
   } } });
   assert.equal(await startBackground({ authPath, sdkEntry, dir }, { account }, "initial", {
     permission,
@@ -740,6 +776,15 @@ for (const mode of ["observe", "authorized", "credits"] as const) test(`schedule
       childExit = new Promise((resolve) => { child.once("close", resolve); });
     },
   }), "ready");
+  if (deferred) {
+    await until(() => {
+      const status = load(dir, "status");
+      return status?.phase === "waiting" && status.next === safeAt ? true : undefined;
+    }, "worker did not wait until the old boundary's buffer ended");
+    assert.equal(existsSync(events), false, "waiting must not trigger a scheduled check or POST");
+    assert.deepEqual(load(dir, "history")?.executions, []);
+    writeFileSync(clockGate, "");
+  }
   const diagnostics = await until(() => load(dir, "history")?.latest, "scheduled worker never checked observed windows");
   const history = load(dir, "history")!;
   assert.equal(history.executions.length, 1);

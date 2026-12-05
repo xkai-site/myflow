@@ -91,8 +91,13 @@ export function homeMenu(state: WarmupState, version: string, live = true): Menu
 export function consentMenu(): Menu<"back" | "approve"> {
   return {
     title: "开启自动预热", cancel: "返回",
-    lines: ["退出 Pi 后仍会运行。"],
-    items: [{ value: "back", label: "暂不开启" }, { value: "approve", label: "开启预热" }],
+    lines: [
+      "退出 Pi 后仍会运行。",
+      "按每日计划检查额度，满足条件时最多尝试一次预热请求。",
+      { text: "费用风险：插件无法检测或关闭 Codex 自动充值。若已开启，预热请求可能触发充值并产生额外费用。", tone: "warning" },
+      "建议关闭 Codex 自动充值，Credits 余额非零时会跳过预热。",
+    ],
+    items: [{ value: "back", label: "暂不开启" }, { value: "approve", label: "我已了解费用风险，继续开启" }],
   };
 }
 

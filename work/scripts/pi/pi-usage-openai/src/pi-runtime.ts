@@ -8,6 +8,7 @@ import { PROVIDER, usageAuth } from "../extensions/usage-service.ts";
 import type { Config } from "./state.ts";
 
 export const SDK_VERSION = "1.8.0";
+const MIN_NODE_VERSION = [24, 5, 0] as const;
 export type SDK = typeof import("@earendil-works/pi-coding-agent");
 export interface Profile {
   authPath: string;
@@ -57,9 +58,18 @@ export function fileAuthPath(path: string, allowMissing = false): string {
   return realpathSync.native(path);
 }
 
+export function supportsNodeVersion(version: string): boolean {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
+  const parts = version.split(".").map(Number);
+  for (const [index, minimum] of MIN_NODE_VERSION.entries()) {
+    if (parts[index] !== minimum) return parts[index] > minimum;
+  }
+  return true;
+}
+
 export async function hostProfile(sdk: Pick<SDK, "getPackageDir" | "VERSION" | "ModelRuntime" | "ModelRegistry">, registry: ModelRegistry): Promise<Profile> {
-  if (sdk.VERSION !== SDK_VERSION || process.versions.bun || process.versions.deno || Number(process.versions.node.split(".")[0]) < 24) {
-    throw new WarmupProfileError("后台需要 Node.js 24 或更高版本运行的 Pi 1.8.0 npm 宿主。");
+  if (sdk.VERSION !== SDK_VERSION || process.versions.bun || process.versions.deno || !supportsNodeVersion(process.versions.node)) {
+    throw new WarmupProfileError(`后台需要 Node.js ${MIN_NODE_VERSION.join(".")} 或更高版本运行的 Pi ${SDK_VERSION} npm 宿主。`);
   }
   const { runtime } = registry as unknown as { runtime?: ModelRuntime };
   if (!(registry instanceof sdk.ModelRegistry) || !(runtime instanceof sdk.ModelRuntime)) {

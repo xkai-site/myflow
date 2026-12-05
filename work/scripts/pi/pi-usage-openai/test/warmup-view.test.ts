@@ -60,11 +60,17 @@ test("home explains unusual states without implying the worker is ready", () => 
   }
 });
 
-test("request permission defaults to cancel and keeps the background reminder", () => {
+test("permission defaults to cancel and discloses the cost risk before approval", () => {
   const consent = consentMenu();
-  assert.equal(consent.items[0].value, "back");
-  assert.equal(consent.items[1].label, "开启预热");
-  assert.equal(text(consent.lines), "退出 Pi 后仍会运行。");
+  assert.deepEqual(consent.items.map(({ value }) => value), ["back", "approve"]);
+  assert.equal(consent.items[1].label, "我已了解费用风险，继续开启");
+  const disclosure = text(consent.lines);
+  assert.match(disclosure, /退出 Pi 后仍会运行/);
+  assert.match(disclosure, /每日计划.*最多尝试一次预热请求/);
+  assert.match(disclosure, /费用风险/);
+  assert.match(disclosure, /无法检测或关闭 Codex 自动充值/);
+  assert.match(disclosure, /可能触发充值.*额外费用/);
+  assert.match(disclosure, /建议关闭 Codex 自动充值，Credits 余额非零时会跳过预热/);
 });
 
 test("history reduces each check to an outcome and keeps request metadata inside its detail page", () => {

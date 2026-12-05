@@ -75,7 +75,11 @@ async function main(authPath: string, sdkEntry: string, id: string) {
         continue;
       }
       greatestTime = Math.max(now, greatestTime);
-      const boundary = history.anchor?.account === config.account ? history.anchor?.evidence.resetAt : undefined;
+      const { anchor } = history;
+      // 每日预热只判断已授权账号的主五小时窗口。
+      const boundary = anchor && anchor.account === config.account &&
+        (config.schedule.mode === "continuous" || anchor.evidence.id === "rate_limit.primary_window")
+        ? anchor.evidence.resetAt : undefined;
       const { opportunity, next } = plan(config.schedule, now, config.notBefore, boundary);
       const due = opportunity && !alreadyChecked(history, opportunity, config.schedule.mode) ? opportunity : undefined;
       if (!due && now < nextRead) {

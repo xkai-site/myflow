@@ -46,7 +46,7 @@ jobs:
             host="$(cygpath -am "$RUNNER_TEMP")/pi-host"
           fi
           packages=(@earendil-works/pi-coding-agent@1.8.0)
-          if [[ "$PLUGIN" == pi-edit-fallback ]]; then
+          if [[ "$PLUGIN" == pi-edit-fallback || "$PLUGIN" == pi-usage-openai ]]; then
             packages+=(typescript@5.9.3 @types/node@24)
             echo "PI_TSC=$host/node_modules/typescript/bin/tsc" >> "$GITHUB_ENV"
           fi
@@ -64,6 +64,20 @@ jobs:
       - name: Run extension host tests
         if: inputs.plugin == 'pi-image-generation' || inputs.plugin == 'pi-usage-openai'
         run: npm run test:host
+
+      - name: Typecheck usage plugin and tests
+        if: inputs.plugin == 'pi-usage-openai'
+        run: npm run typecheck
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: inputs.plugin == 'pi-usage-openai' && runner.os == 'Linux'
+        with:
+          node-version: '24.5.0'
+          package-manager-cache: false
+
+      - name: Run usage plugin tests on minimum Node.js 24.5.0
+        if: inputs.plugin == 'pi-usage-openai' && runner.os == 'Linux'
+        run: npm test
 
       - name: Run edit tests, host regression and typecheck offline
         if: inputs.plugin == 'pi-edit-fallback'

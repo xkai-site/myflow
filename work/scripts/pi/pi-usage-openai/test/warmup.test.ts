@@ -7,7 +7,7 @@ import test from "node:test";
 import { parseCodexUsage } from "../extensions/codex-usage.ts";
 import { AccountChanged, checkWindow } from "../src/policy.ts";
 import { postOnce } from "../src/requester.ts";
-import { firstCheck, localZone, plan } from "../src/schedule.ts";
+import { firstCheck, localZone, plan, type Opportunity } from "../src/schedule.ts";
 import { AUTO_RELOAD_CONFIRMED, load, PROTOCOL, save, type Config, type History } from "../src/state.ts";
 import { classify, FIVE_HOURS, subscriptionAllows, type Observation } from "../src/windows.ts";
 
@@ -105,20 +105,20 @@ test("never infers drift across a boundary, an account/slot change, inconsistent
   assert.equal(classify([observe(START, quota(START + 5000)), ...drifting.slice(1)]).state, "UNKNOWN");
 });
 
-function simulation(samples = series("drifting")) {
+function simulation(samples = series("drifting"), start = START) {
   const config: Config = { protocol: PROTOCOL, enabled: true, permission: AUTO_RELOAD_CONFIRMED, revision: "r1", account: ACCOUNT,
-    schedule: { mode: "daily", start: "05:00", end: "00:00", zone: localZone() }, notBefore: START };
-  const opportunity = { day: "2026-07-10", key: "2026-07-10", from: START, until: START + 600_000 };
-  let time = START;
+    schedule: { mode: "daily", start: "05:00", end: "00:00", zone: localZone() }, notBefore: start };
+  let time = start;
   const mocked = {
-    config, opportunity, now: () => time, wait: async (ms: number) => { time += ms; },
+    config, opportunity: { day: "2026-07-10", key: "2026-07-10", from: start, until: start + 600_000 } as Opportunity | undefined,
+    now: () => time, wait: async (ms: number) => { time += ms; },
     calls: 0, submitted: false,
     history: { executions: [], anchor: { account: ACCOUNT, evidence: {
       id: "rate_limit.primary_window", observedAt: START - 120_000, resetAt: START - 60_000, precisionMs: 1000, used: 40,
     } } } as History,
     authorized: () => true,
     sample: async () => {
-      const observation = samples.shift() ?? observe(time, quota(START + 20_000 + FIVE_HOURS));
+      const observation = samples.shift() ?? observe(time, quota(start + 20_000 + FIVE_HOURS));
       time = observation.receivedAt;
       return observation;
     },
@@ -144,6 +144,43 @@ test("one request, fixed 0% confirms a window without claiming causation; no rep
   assert.equal(p.history.anchor?.evidence.used, 0);
   await checkWindow(p);
   assert.equal(p.calls, 1);
+});
+
+test("daily opportunity waits for the old boundary, then sends at most once using fresh samples", async () => {
+  const start = new Date(2026, 6, 10, 5).getTime();
+  const boundary = start + 3 * 60_000;
+  const safeAt = start + 4 * 60_000;
+  const early = simulation(series("drifting", start), start);
+  early.history.anchor!.evidence.resetAt = boundary;
+  const { schedule, notBefore } = early.config;
+
+  const planned = plan(schedule, start, notBefore, boundary);
+  early.opportunity = planned.opportunity;
+  await checkWindow(early); // An independent read-only observation can still run while waiting.
+  assert.equal(early.calls, 0);
+  assert.deepEqual(early.history.executions, []);
+  assert.equal(planned.next, safeAt);
+  assert.equal(plan(schedule, safeAt - 1, notBefore, boundary).opportunity, undefined);
+
+  const ready = simulation(series("drifting", safeAt), safeAt);
+  ready.config.notBefore = notBefore;
+  ready.history = early.history;
+  ready.opportunity = plan(schedule, safeAt, notBefore, boundary).opportunity;
+  assert.deepEqual(ready.opportunity, { day: "2026-07-10", key: "2026-07-10", from: safeAt, until: start + 600_000 });
+  await checkWindow(ready);
+  assert.equal(ready.calls, 1);
+  assert.equal(ready.history.latest?.outcome, "confirmed");
+  assert.ok(ready.history.executions[0]?.submittedAt);
+  await checkWindow(ready);
+  assert.equal(ready.calls, 1);
+});
+
+test("the first sample still needs to follow the matching old boundary even when the plan is due", async () => {
+  const p = simulation();
+  p.history.anchor!.evidence.resetAt = START - 59_000;
+  await checkWindow(p);
+  assert.equal(p.calls, 0);
+  assert.match(p.history.latest!.reason, /缓冲期/);
 });
 
 test("blocked paths cannot submit: active, unknown, guard, history, paid balance, account and local stop", async () => {
@@ -305,6 +342,10 @@ test("daily missed window and authorization floor; continuous uses trusted bound
   assert.equal(plan(daily, at(10, 5, 9), 0).opportunity?.key, "2026-07-10");
   assert.equal(plan(daily, at(10, 5, 10), 0).opportunity, undefined);
   assert.equal(plan(daily, at(10, 11), 0).next, at(11, 5));
+  for (const boundary of [at(10, 5, 9), at(10, 5, 10)]) {
+    assert.deepEqual(plan(daily, at(10, 5), 0, boundary), { opportunity: undefined, next: at(11, 5) });
+    assert.equal(plan(daily, boundary + 60_000, 0, boundary).opportunity, undefined);
+  }
   assert.deepEqual(plan(daily, at(10, 5), 0, undefined, "other zone"), {});
   const continuous = { ...daily, mode: "continuous", start: "18:00", end: "02:00" } as const;
   assert.equal(plan(continuous, at(11, 0), 0).opportunity?.day, "2026-07-10");
@@ -314,6 +355,18 @@ test("daily missed window and authorization floor; continuous uses trusted bound
   assert.equal(plan({ ...continuous, start: "05:00", end: "04:00" }, at(11, 0), 0).opportunity, undefined);
 });
 
+test("a deferred late plan does not cross local midnight or create a second opportunity", () => {
+  const start = new Date(2026, 6, 10, 23, 55).getTime();
+  const midnight = new Date(2026, 6, 11).getTime();
+  const tomorrow = new Date(2026, 6, 11, 23, 55).getTime();
+  const daily = { mode: "daily", start: "23:55", end: "00:00", zone: localZone() } as const;
+  const boundary = midnight - 60_000;
+  for (const now of [start, midnight - 1, midnight, midnight + 1]) {
+    assert.deepEqual(plan(daily, now, 0, boundary), { opportunity: undefined, next: tomorrow });
+  }
+  assert.equal(plan(daily, tomorrow, 0, boundary).opportunity?.key, "2026-07-11");
+});
+
 test("missed DST wall times are skipped and repeated times run only in the first occurrence", () => {
   const before = process.env.TZ;
   try {
@@ -321,8 +374,9 @@ test("missed DST wall times are skipped and repeated times run only in the first
     const daily = { mode: "daily", start: "02:30", end: "00:00", zone: localZone() } as const;
     assert.equal(firstCheck(daily, Date.parse("2026-03-08T05:00:00Z")), Date.parse("2026-03-09T06:30:00Z"));
     const fall = { ...daily, start: "01:30" };
-    assert.ok(plan(fall, Date.parse("2026-11-01T05:34:00Z"), 0).opportunity);
-    assert.equal(plan(fall, Date.parse("2026-11-01T06:34:00Z"), 0).opportunity, undefined);
+    const boundary = Date.parse("2026-11-01T05:33:00Z");
+    assert.equal(plan(fall, Date.parse("2026-11-01T05:34:00Z"), 0, boundary).opportunity?.key, "2026-11-01");
+    assert.equal(plan(fall, Date.parse("2026-11-01T06:34:00Z"), 0, boundary).opportunity, undefined);
   } finally {
     if (before === undefined) delete process.env.TZ;
     else process.env.TZ = before;
