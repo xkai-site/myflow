@@ -28,6 +28,7 @@ jobs:
     uses: ./.github/workflows/test-plugin.yml
     with:
       plugin: ${{ inputs.plugin }}
+      release: true
 
   publish:
     needs: test
@@ -61,6 +62,7 @@ jobs:
             exit 1
           fi
           split=$(git subtree split --prefix="$dir" "$GITHUB_SHA")
+          git cat-file -e "${split}:CHANGELOG.md"
           echo "split=$split" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 

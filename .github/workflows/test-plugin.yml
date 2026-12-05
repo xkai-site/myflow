@@ -6,6 +6,11 @@ on:
       plugin:
         required: true
         type: string
+      release:
+        description: Enable strict release validation
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,6 +41,13 @@ jobs:
 
       - name: Check plugin manifest and lockfile
         run: node ../../../../.github/scripts/check-plugin-lock.mjs .
+
+      - name: Check plugin changelog
+        run: node ../../../../.github/scripts/check-plugin-changelog.mjs .
+
+      - name: Require release notes for this version
+        if: inputs.release
+        run: node ../../../../.github/scripts/check-plugin-changelog.mjs . --release
 
       - name: Prepare isolated Pi 1.8.0 host
         env:

@@ -19,8 +19,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Test manifest / lockfile check
-        run: node --test .github/scripts/check-plugin-lock.test.mjs
+      - name: Test manifest / lockfile and changelog checks
+        run: node --test .github/scripts/check-plugin-lock.test.mjs .github/scripts/check-plugin-changelog.test.mjs
 
       - id: select
         name: Select changed plugins

@@ -10,6 +10,7 @@
 <插件名>/
 ├── package.json       # 入口、依赖和测试命令
 ├── README.md          # 功能、安装、配置、开发与测试说明
+├── CHANGELOG.md       # 面向消费者的待发布变更与版本历史
 ├── LICENSE            # 独立分发所需的许可证
 ├── extensions/        # 宿主加载入口与注册逻辑
 ├── src/               # 按职责拆分的实现（按需）
@@ -22,6 +23,12 @@
 - 包清单中的 `dependencies` 声明运行依赖，`devDependencies` 声明开发依赖，`peerDependencies` 声明由 Pi 宿主提供的包。直接使用的宿主包逐项声明为 `"*"`，不要放进 `dependencies`；本地部署安装额外依赖时跳过 peer 自动安装。宿主兼容基线写入插件 README，实际验证版本记录在运行报告中。
 
 从 Pi 1.6.0 起，`Component.render()` 返回 `readonly string[]`，容器会复用缓存数组。需要改写子组件的行时先复制；自有组件的输出有变化时返回新数组，不原地更新已返回的帧。
+
+## 维护 Changelog
+
+- 插件根目录必须有 UTF-8 `CHANGELOG.md`，以 `# Changelog` 开头，第一个二级标题为 `## [Unreleased]`。Pi 默认从包根读取它，不设置 `pi.changelogPath`。
+- 每次产生用户可感知的变化时，同步在 `[Unreleased]` 写 `- ` 列表项。按需使用 `### Added`、`### Changed`、`### Fixed`、`### Breaking Changes`，不用保留空分类。说明用户能做什么、行为哪里变了、需要做什么；不要复制提交信息，也不必记录内部重构或测试整理。破坏性变更必须明确影响和迁移步骤。
+- 准备发布时，把本次实际交付的内容归档为 `## [X.Y.Z]`，与 `package.json.version` 一致。版本记录按 SemVer 倒序排列；未实际发布的版本不填日期，已有可靠发布日期时可用 `## [X.Y.Z] - YYYY-MM-DD`。归档后保留空的 `[Unreleased]`。不要把新变更补在旧版本下面；对照实际交付 diff 核对遗漏与误归档。
 
 ## 配置、状态与资源
 
