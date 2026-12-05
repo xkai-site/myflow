@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { resolveSdkUrl, siblingEntry } from './sdk.ts';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { mkdtemp, rm, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 const sdk = resolveSdkUrl({ candidate: process.argv[2], from: import.meta.url });
@@ -15,7 +15,8 @@ const jiti = createJiti(import.meta.url, { moduleCache:false, fsCache:false, ali
  '@earendil-works/pi-tui':siblingEntry(sdk,'@earendil-works/pi-tui'),
 }});
 await test('installed Pi SDK offline integration and acceptance checks', async (t) => {
-const dir=await mkdtemp(path.join(tmpdir(),'image-host-'));
+// The test profile must pass the credential path guard even if tmpdir() uses a system alias.
+const dir=await mkdtemp(path.join(await realpath(tmpdir()),'image-host-'));
 process.env.PI_CODING_AGENT_DIR=dir;
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async()=>{throw new Error('Unexpected network request');};

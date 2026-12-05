@@ -35,6 +35,7 @@ jobs:
             all=true
           fi
 
+          shopt -s nullglob
           plugins=()
           for manifest in work/scripts/pi/*/package.json; do
             dir=${manifest%/package.json}
