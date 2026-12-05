@@ -1,106 +1,214 @@
 import { getPackageDir, ModelRegistry, ModelRuntime, VERSION, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { matchesKey, SelectList, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { backgroundState, changeStartTime, startBackground, stopBackground, VERSION as pluginVersion } from "./controller.ts";
 import { approvedIdentity, hostProfile, WarmupProfileError } from "./pi-runtime.ts";
 import { localZone } from "./schedule.ts";
-import { AUTO_RELOAD_CONFIRMED, load, type Result } from "./state.ts";
+import { AUTO_RELOAD_CONFIRMED, load } from "./state.ts";
+import { consentMenu, historyMenu, homeMenu, recordMenu, type Menu } from "./warmup-view.ts";
 
 const sdk = { getPackageDir, ModelRegistry, ModelRuntime, VERSION };
-const RELOAD_WARNING = "插件无法检测你后来打开自动充值。请保持自动充值关闭；如果要打开，请先停止自动预热。这不是零费用保证。";
-const date = (time: number) => new Date(time).toLocaleString("zh-CN", { hour12: false });
-const outcome = { confirmed: "已确认窗口启动", active: "无需预热", skipped: "已跳过", failed: "执行失败", unconfirmed: "结果未确认" };
 
-function describe(result: Result) {
-  return `${date(result.at)} · ${outcome[result.outcome]}：${result.reason}`;
+async function choose<Id extends string>(ctx: ExtensionCommandContext, menu: Menu<Id>, options: {
+  permission?: boolean;
+  refresh?: () => Menu<Id> | undefined;
+} = {}): Promise<Id | undefined> {
+  const kind = options.permission ? "permission" : "question";
+  if (ctx.mode !== "tui") {
+    const labels = menu.items.map((item) => item.label);
+    if (menu.cancel === "退出") labels.push("退出");
+    const title = [menu.title, ...menu.lines.map((line) => typeof line === "string" ? line : line.text)].join("\n");
+    const selected = await ctx.ui.select(title, labels, { blockedKind: kind });
+    return menu.items.find((item) => item.label === selected)?.value;
+  }
+
+  let refreshError: unknown;
+  const selected = await ctx.ui.custom<Id | undefined>((tui, theme, keys, done) => {
+    let current = menu;
+    const makeList = () => {
+      const list = new SelectList(current.items, 5, {
+        selectedPrefix: (text) => theme.fg("accent", text),
+        selectedText: (text) => theme.fg("accent", theme.bold(text)),
+        description: (text) => theme.fg("muted", text),
+        scrollInfo: (text) => theme.fg("muted", text),
+        noMatch: (text) => theme.fg("muted", text),
+      });
+      list.onSelect = ({ value }) => done(current.items.find((item) => item.value === value)?.value);
+      list.onCancel = () => done(undefined);
+      return list;
+    };
+    let list = makeList();
+    const { refresh } = options;
+    let snapshot = refresh && JSON.stringify(current);
+    const timer = refresh && setInterval(() => {
+      try {
+        const next = refresh();
+        if (!next) return done(undefined);
+        const updated = JSON.stringify(next);
+        if (updated === snapshot) return;
+        snapshot = updated;
+        const focused = list.getSelectedItem()?.value;
+        current = next;
+        list = makeList();
+        list.setSelectedIndex(current.items.findIndex((item) => item.value === focused));
+        tui.requestRender();
+      } catch (error) {
+        refreshError = error;
+        done(undefined);
+      }
+    }, 2_000);
+
+    const key = (action: "up" | "down" | "confirm" | "cancel") => {
+      const name = keys.getKeys(`tui.select.${action}`)[0];
+      return ({ up: "↑", down: "↓", enter: "Enter", escape: "Esc" } as Record<string, string>)[name] ?? name ?? "";
+    };
+    return {
+      render(width) {
+        const indent = width >= 24 ? "  " : "";
+        const space = Math.min(width - indent.length * 2, 68);
+        if (space < 1) return [];
+        const lines = [
+          theme.fg("accent", theme.bold(current.title)),
+          ...current.lines.map((line) => typeof line === "string" ? line : theme.fg(line.tone, line.text)),
+          theme.fg("borderMuted", "─".repeat(space)),
+        ].flatMap((line) => wrapTextWithAnsi(line, space));
+        const cancel = `${key("cancel")} ${current.cancel}`;
+        const hints = current.items.length === 0 ? cancel : current.items.length === 1 && current.cancel === "返回"
+          ? `${key("confirm")} / ${key("cancel")} 返回`
+          : `${key("up")}${key("down")} 移动  ${key("confirm")} 选择  ${cancel}`;
+        const footer = wrapTextWithAnsi(theme.fg("muted", hints), space);
+        const choices = current.items.length ? [...list.render(space), ""] : [];
+        return [...lines, ...choices, ...footer].map((line) => line ? indent + line : "");
+      },
+      handleInput(data) {
+        if (current.items.length === 0) {
+          if (keys.matches(data, "tui.select.cancel")) done(undefined);
+          return;
+        }
+        list.handleInput(data);
+        tui.requestRender();
+      },
+      invalidate() { list.invalidate(); },
+      dispose() { if (timer) clearInterval(timer); },
+    };
+  }, { blocked: { kind, message: menu.title } });
+  if (refreshError) throw refreshError;
+  return selected;
 }
 
-function processLabel(state: ReturnType<typeof backgroundState>) {
-  const { config, running, starting, stale, status, launch } = state;
-  if (!config.enabled) return running ? "正在停止" : "已停止";
-  if (running) {
-    if (stale) return "心跳未更新（进程仍持有运行锁）";
-    if (status?.version && status.version !== pluginVersion) return `旧版 ${status.version} 仍在运行；关闭后可重新开启`;
-    if (!status) return starting ? "正在启动" : "进程持锁，状态未知";
-    return ({ checking: "正在检查额度", waiting: "运行中", sending: "正在提交", verifying: "正在验证", stopping: "正在停止",
-      paused: "已暂停", stopped: "正在停止", failed: "正在清理" })[status.phase];
+const twoDigits = (value: number) => String(value).padStart(2, "0");
+
+async function editTime(ctx: ExtensionCommandContext, start: string, closed: () => boolean): Promise<string | undefined> {
+  const title = "选择每日计划时间";
+  let [hour, minute] = start.split(":").map(Number);
+  if (ctx.mode !== "tui") {
+    const selectPart = (title: string, current: number, size: number, unit: string) => {
+      const items = Array.from({ length: size }, (_, n) => n).filter((n) => n !== current);
+      return choose(ctx, {
+        title, lines: ["本地时间"], cancel: "返回",
+        items: [current, ...items].map((n) => ({ value: twoDigits(n), label: `${twoDigits(n)} ${unit}` })),
+      });
+    };
+    const selectedHour = await selectPart("选择小时", hour, 24, "时");
+    if (closed() || selectedHour === undefined) return;
+    const selectedMinute = await selectPart(`${selectedHour} 时 · 选择分钟`, minute, 60, "分");
+    if (selectedMinute !== undefined) return `${selectedHour}:${selectedMinute}`;
+    return;
   }
-  if (starting) return "正在启动";
-  if (status?.phase === "paused") return "已暂停，需重新确认";
-  if (status?.phase === "failed" || !status && launch) return "启动失败或提前退出";
-  return "未运行，可手动恢复";
+
+  return ctx.ui.custom<string | undefined>((tui, theme, keys, done) => {
+    let field: "hour" | "minute" = "hour";
+    const number = (value: number, focused: boolean) => focused
+      ? theme.fg("accent", theme.bold(`[${twoDigits(value)}]`))
+      : ` ${twoDigits(value)} `;
+    return {
+      render(width) {
+        return [
+          theme.fg("accent", theme.bold(title)),
+          theme.fg("muted", "本地时间（24 小时制）"),
+          "",
+          theme.fg("muted", "  小时   分钟"),
+          `  ${number(hour, field === "hour")} : ${number(minute, field === "minute")}`,
+          "",
+          theme.fg("muted", "← → 切换   ↑ ↓ 调整"),
+          theme.fg("muted", "Enter 保存   Esc 取消"),
+        ].flatMap((line) => wrapTextWithAnsi(line, width));
+      },
+      handleInput(data) {
+        if (keys.matches(data, "tui.select.confirm")) return done(`${twoDigits(hour)}:${twoDigits(minute)}`);
+        if (keys.matches(data, "tui.select.cancel")) return done(undefined);
+        if (matchesKey(data, "left")) {
+          field = "hour";
+        } else if (matchesKey(data, "right")) {
+          field = "minute";
+        } else {
+          const step = keys.matches(data, "tui.select.up") ? 1 : keys.matches(data, "tui.select.down") ? -1 : 0;
+          if (step === 0) return;
+          if (field === "hour") hour = (hour + step + 24) % 24;
+          else minute = (minute + step + 60) % 60;
+        }
+        tui.requestRender();
+      },
+      invalidate() {},
+    };
+  }, { blocked: { kind: "question", message: title } });
+}
+
+async function showHistory(ctx: ExtensionCommandContext, dir: string, closed: () => boolean) {
+  const records = load(dir, "history")?.executions.slice(-8).reverse() ?? [];
+  while (!closed()) {
+    const selected = await choose(ctx, historyMenu(records));
+    if (closed() || !selected || selected === "back") return;
+    await choose(ctx, recordMenu(records[Number(selected)]));
+  }
 }
 
 export async function manageWarmup(ctx: ExtensionCommandContext, closed: () => boolean): Promise<void> {
   try {
     const profile = await hostProfile(sdk, ctx.modelRegistry);
-    if (closed()) return;
+    const { dir } = profile;
     while (!closed()) {
-      const state = backgroundState(profile.dir);
-      const { config } = state;
-      const generate = "启用自动预热 / 重新确认账号";
-      const observe = "启用只读检查";
-      const stop = "停止后台";
-      const time = `开始时间    ${config.schedule.start}`;
-      const mode = config.permission === AUTO_RELOAD_CONFIRMED ? "自动预热（用户确认自动充值关闭）" : "只读检查";
-      const lines = [
-        "额度预热",
-        `后台进程：${processLabel(state)}`,
-        `授权模式：${config.enabled ? mode : "关闭"}；每日至多一次（不连续补发）`,
-        ...(config.enabled && config.permission === AUTO_RELOAD_CONFIRMED ? [RELOAD_WARNING] : []),
-        `时区：${config.schedule.zone}${config.schedule.zone !== localZone() ? `（当前系统：${localZone()}）` : ""}`,
-        ...(config.enabled && state.running && state.status?.next && !state.stale ? [`下次检查：${date(state.status.next)}（不代表会发送请求）`] : []),
-        ...(state.status?.reason ? [state.status.reason] : []),
-        ...(state.observedAt !== undefined ? [`最近额度观测：${date(state.observedAt)}`] : []),
-        `最近执行：${state.latest ? describe(state.latest) : "暂无"}`,
-      ];
-      const selected = await ctx.ui.select(lines.join("\n"), [
-        ...(config.enabled ? [stop] : []),
-        ...(!state.running && !state.starting ? [generate, observe] : []),
-        time, "查看执行记录", "刷新后台状态", "退出管理",
-      ]);
-      if (closed() || !selected || selected === "退出管理") return;
-      if (selected === stop) {
-        stopBackground(profile.dir);
-      } else if (selected === generate || selected === observe) {
-        let identity;
-        try { identity = await approvedIdentity(profile, sdk, ctx.modelRegistry); } catch {
-          if (!closed()) ctx.ui.notify("无法确认独立后台可使用当前 Pi 原生订阅账号。请检查 /login、模型配置及认证覆盖。", "error");
-          continue;
+      let state = backgroundState(dir);
+      const selected = await choose(ctx, homeMenu(state, pluginVersion, ctx.mode === "tui"), {
+        refresh: () => {
+          if (closed()) return;
+          state = backgroundState(dir);
+          return homeMenu(state, pluginVersion);
+        },
+      });
+      if (closed() || !selected) return;
+      if (selected === "refresh") continue;
+      if (selected === "stop") {
+        stopBackground(dir);
+      } else if (selected === "time") {
+        const { schedule } = state.config;
+        const time = await editTime(ctx, schedule.start, closed);
+        if (!closed() && time !== undefined && (time !== schedule.start || schedule.zone !== localZone())) {
+          changeStartTime(dir, time);
         }
-        if (closed()) return;
-        const sending = selected === generate;
-        const approved = await ctx.ui.confirm(sending ? "确认自动充值已关闭并授权预热" : "授权只读检查", sending
-          ? `仅授权当前 Pi Profile 的当前 Plus 账号。后台仅在 Credits 为零、周额度充足且主五小时窗口未启动时，发送一次 GPT-6 Luna 请求并消耗订阅额度，每日最多一次。${RELOAD_WARNING}请只在一台设备上开启。`
-          : "后台会查询当前 Pi Profile 的额度，不会发送模型请求。");
-        if (closed() || !approved) continue;
-        const started = await startBackground(profile, identity, config.revision, { permission: sending ? AUTO_RELOAD_CONFIRMED : "observe" });
-        if (closed()) return;
-        if (started === "failed") ctx.ui.notify("后台未能就绪，请查看实际状态。", "error");
-      } else if (selected === time) {
-        const value = await ctx.ui.input("每日预热时间（本地时间，HH:MM）", config.schedule.start);
-        if (closed()) return;
-        if (value !== undefined && value.trim()) {
-          if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.trim())) {
-            ctx.ui.notify("请输入有效的 24 小时时间（HH:MM）。", "warning");
-          } else {
-            changeStartTime(profile.dir, value.trim());
+      } else if (selected === "history") {
+        await showHistory(ctx, dir, closed);
+      } else {
+        const approval = await choose(ctx, consentMenu(), { permission: true });
+        if (closed() || approval !== "approve") continue;
+        const progress = "usage-openai-warmup-progress";
+        if (ctx.mode === "tui") ctx.ui.setWidget(progress, ["正在确认订阅账号并开启，请稍候…"]);
+        try {
+          let identity;
+          try {
+            identity = await approvedIdentity(profile, sdk, ctx.modelRegistry);
+          } catch {
+            if (!closed()) ctx.ui.notify("无法确认当前订阅账号。请用 /login 登录 openai-codex 后重试；如已登录，可检查模型设置。", "error");
+            continue;
           }
+          if (closed()) return;
+          await startBackground(profile, identity, state.config.revision, { permission: AUTO_RELOAD_CONFIRMED });
+        } finally {
+          if (!closed() && ctx.mode === "tui") ctx.ui.setWidget(progress, undefined);
         }
-      } else if (selected === "查看执行记录") {
-        const records = load(profile.dir, "history")?.executions.slice(-8).reverse() ?? [];
-        const messages = records.map((entry) => {
-          const result = entry.result;
-          if (!result) return `${date(entry.submittedAt!)} · 请求可能已发送，尚未完成核查`;
-          const tokens = result.tokens;
-          if (!result.model) return describe(result);
-          const counts = [tokens?.input, tokens?.output, tokens?.cacheRead, tokens?.cacheWrite, tokens?.reasoning];
-          const http = result.httpStatus ? `，HTTP ${result.httpStatus}` : "";
-          return `${describe(result)}；${result.model}，${result.durationMs ?? "未知"} ms${http}，终止：${result.stop ?? "未知"}，Token（输入/输出/缓存读/写/推理）：${counts.map((v) => v ?? "未知").join("/")}`;
-        });
-        await ctx.ui.select(messages.length ? messages.join("\n") : "暂无计划执行记录", ["返回"]);
       }
     }
   } catch (error) {
     if (!closed()) ctx.ui.notify(error instanceof WarmupProfileError ? error.message :
-      "无法读取或更新预热状态。请检查本地预热文件，或等其他会话完成操作后重试。", "error");
+      "无法读取或修改预热设置。请稍后重试；如仍失败，请检查本地预热文件。", "error");
   }
 }

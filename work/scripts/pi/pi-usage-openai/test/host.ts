@@ -197,14 +197,13 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
   const notices: { message: string; level: string | undefined }[] = [];
   const extensionErrors: unknown[] = [];
   let select: ExtensionUIContext["select"] = async () => assert.fail("usage lookup must not open a menu");
-  let confirm: ExtensionUIContext["confirm"] = async () => true;
-  const ui: Pick<ExtensionUIContext, "setWidget" | "notify" | "select" | "confirm"> = {
+  const ui: Pick<ExtensionUIContext, "setWidget" | "notify" | "select"> = {
     setWidget() {},
     select: (...args) => select(...args),
-    confirm: (...args) => confirm(...args),
     notify(message, level) { notices.push({ message, level }); },
   };
   await session.bindExtensions({
+    mode: "rpc",
     uiContext: ui as ExtensionUIContext,
     onError: (error) => extensionErrors.push(error),
   });
@@ -389,66 +388,74 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
   };
   const requestCount = requests.length;
   const initialConfig = readConfig(dir);
-  select = async (title, options) => {
-    assert.match(title, /^额度预热/);
-    assert.ok(options.includes("退出管理"));
-    return "退出管理";
-  };
-  await session.prompt("/usage-openai-warmup");
+  async function navigate(...steps: [headline: RegExp, action: string | undefined, check?: (title: string, options: string[]) => void][]) {
+    select = async (title, options) => {
+      const step = steps.shift();
+      assert.ok(step, `Unexpected screen: ${title}`);
+      const [headline, action, check] = step;
+      assert.match(title, headline);
+      if (action !== undefined) assert.ok(options.includes(action), `Missing ${action} in ${options.join(", ")}`);
+      check?.(title, options);
+      return action;
+    };
+    await session.prompt("/usage-openai-warmup");
+    assert.equal(steps.length, 0, JSON.stringify(notices.slice(-3)));
+  }
+  const home = /^OpenAI 额度预热/;
+  await navigate([home, "退出", (_title, options) => {
+    assert.deepEqual(options, ["开启自动预热", "修改计划时间", "查看检查记录", "退出"]);
+  }]);
   assert.deepEqual(readConfig(dir), initialConfig);
   assert.equal(backgroundState(dir).running, false);
   assert.equal(requests.length, requestCount, "opening warmup management must not query usage or generate");
 
-  let menuCount = 0;
-  select = async (title, options) => {
-    assert.match(title, /^额度预热/);
-    menuCount++;
-    if (menuCount === 1) return options.find((option) => option.startsWith("启用只读"));
-    if (menuCount === 2) {
-      assert.match(title, /运行中/);
-      assert.match(title, /下次检查/);
-      assert.match(title, /授权模式：只读/);
-      assert.ok(!options.some((option) => option.startsWith("启用自动预热")));
-      return "停止后台";
-    }
-    assert.doesNotMatch(title, /下次检查/);
-    return "退出管理";
-  };
-  await session.prompt("/usage-openai-warmup");
-  assert.equal(menuCount, 3, JSON.stringify(notices.slice(-3)));
-  assert.equal(readConfig(dir).enabled, false);
-  await until(() => backgroundState(dir).running ? undefined : true, "read-only TUI worker did not stop");
-  const confirmations: [string, string][] = [];
-  confirm = async (title, message) => {
-    confirmations.push([title, message]);
-    return confirmations.length === 2;
-  };
-  let lastMenu: string[] = [];
-  menuCount = 0;
-  select = async (title, options) => {
-    assert.match(title, /^额度预热/);
-    menuCount++;
-    lastMenu = [title, ...options];
-    if (menuCount <= 2) {
-      assert.equal(readConfig(dir).enabled, false);
+  const [hour] = initialConfig.schedule.start.split(":");
+  await navigate(
+    [home, "修改计划时间"],
+    [/^选择小时/, `${hour} 时`, (_title, options) => assert.equal(options[0], `${hour} 时`)],
+    [/选择分钟/, undefined],
+    [home, "退出"],
+  );
+  assert.deepEqual(readConfig(dir), initialConfig, "cancelling before the minute is picked does not save");
+  await navigate(
+    [home, "修改计划时间"],
+    [/^选择小时/, `${hour} 时`],
+    [/选择分钟/, "17 分"],
+    [home, "退出", (title) => assert.ok(title.includes(`每天 ${hour}:17`))],
+  );
+  assert.equal(readConfig(dir).schedule.start, `${hour}:17`);
+
+  // 模拟升级前已经启用的只读后台：打开新版不能把旧授权变成预热授权。
+  const oldIdentity = await approvedIdentity(profile, sdkApi, registry);
+  assert.equal(await startBackground(profile, oldIdentity, readConfig(dir).revision), "ready");
+  await navigate(
+    [home, "关闭旧版后台检查", (title, options) => {
+      assert.match(title, /自动预热未开启/);
+      assert.deepEqual(options, ["关闭旧版后台检查", "退出"]);
       assert.equal(readConfig(dir).permission, "observe");
-      const option = options.find((option) => option.startsWith("启用自动预热"));
-      assert.ok(option, `${title}: ${options.join(", ")}`);
-      return option;
-    }
-    assert.match(title, /授权模式：自动预热/);
-    assert.match(title, /插件无法检测你后来打开自动充值/);
-    assert.equal(readConfig(dir).permission, AUTO_RELOAD_CONFIRMED);
-    return "退出管理";
+    }],
+    [home, "退出"],
+  );
+  assert.equal(readConfig(dir).enabled, false);
+  await until(() => backgroundState(dir).running ? undefined : true, "read-only worker did not stop");
+
+  const approval = /^开启自动预热\n/;
+  const checkConsent = (title: string, options: string[]) => {
+    assert.equal(readConfig(dir).permission, "observe");
+    assert.equal(options[0], "暂不开启");
+    assert.equal(title, "开启自动预热\n退出 Pi 后仍会运行。");
   };
-  await session.prompt("/usage-openai-warmup");
-  assert.equal(menuCount, 3, JSON.stringify({ confirmations, lastMenu, notices: notices.slice(-3) }));
-  assert.equal(confirmations.length, 2);
-  for (const [title, message] of confirmations) {
-    assert.match(title, /自动充值已关闭/);
-    assert.match(message, /插件无法检测你后来打开自动充值/);
-    assert.match(message, /这不是零费用保证/);
-  }
+  await navigate(
+    [home, "开启自动预热"],
+    [approval, "暂不开启", checkConsent],
+    [home, "开启自动预热", () => assert.equal(readConfig(dir).enabled, false)],
+    [approval, "开启预热", checkConsent],
+    [home, "退出", (title) => {
+      assert.match(title, /自动预热已开启 · 每天/);
+      assert.match(title, /Codex 还有 Credits 时，会跳过预热/);
+      assert.equal(readConfig(dir).permission, AUTO_RELOAD_CONFIRMED);
+    }],
+  );
   await stopWorker();
   assert.equal(requests.length, requestCount);
   assert.equal(readConfig(dir).permission, "observe");
