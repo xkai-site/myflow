@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- 记录预热发送意图后、真正发送前，再次检查授权、时窗和额度证据；落盘过慢或授权变更时不发送。仅供界面展示的心跳不再强制同步到磁盘。
+- 查询用量时限制响应大小和显示行数，会话关闭则取消在途查询；迟到的原生认证不会触发新查询。
+
 ## [0.3.0]
 
 ### Added

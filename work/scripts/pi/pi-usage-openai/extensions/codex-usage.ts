@@ -1,5 +1,7 @@
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_BODY_BYTES = 256 * 1024;
+const MAX_FEATURE_WINDOWS = 16;
 
 export interface CodexUsageResponse {
   [key: string]: unknown;
@@ -101,8 +103,7 @@ function parseWindow(value: unknown, fallback: string, feature = false) {
 
 /** Extract recognized plan and quota-window fields; ignore unknown or malformed fields. */
 export function parseCodexUsage(data: CodexUsageResponse): UsageSummary {
-  const planType = typeof data.plan_type === "string" && data.plan_type.trim()
-    ? data.plan_type.trim() : undefined;
+  const planType = typeof data.plan_type === "string" ? data.plan_type.trim() : undefined;
   const windows: UsageWindow[] = [];
   const rateLimit = data.rate_limit ?? data.rate_limits;
   let subscription: SubscriptionQuota | undefined;
@@ -136,15 +137,15 @@ export function parseCodexUsage(data: CodexUsageResponse): UsageSummary {
   }
   // Keep named feature limits separate so distinct quotas remain visible.
   if (Array.isArray(data.additional_rate_limits)) {
+    const end = windows.length + MAX_FEATURE_WINDOWS;
     for (const [index, value] of data.additional_rate_limits.entries()) {
+      if (windows.length >= end) break;
       if (!isRecord(value)) continue;
-      const label = [value.name, value.limit_name, value.feature].find(
-        (item): item is string => typeof item === "string" && item.trim().length > 0,
-      )?.trim() ?? `附加窗口 ${index + 1}`;
+      const label = [value.name, value.limit_name, value.feature].map(compactLabel).find(Boolean) ?? `附加窗口 ${index + 1}`;
       const feature = value.rate_limit ?? value;
       if (isRecord(feature) && ("primary_window" in feature || "secondary_window" in feature)) {
         addDisplay(parseWindow(feature.primary_window, `${label} · 主要窗口`, true)?.window);
-        addDisplay(parseWindow(feature.secondary_window, `${label} · 次要窗口`, true)?.window);
+        if (windows.length < end) addDisplay(parseWindow(feature.secondary_window, `${label} · 次要窗口`, true)?.window);
       } else {
         addDisplay(parseWindow(feature, label, true)?.window);
       }
@@ -155,6 +156,12 @@ export function parseCodexUsage(data: CodexUsageResponse): UsageSummary {
     addDisplay(parseWindow(data[key], fallback)?.window);
   }
   return { ...(planType ? { planType } : {}), windows, ...(subscription ? { subscription } : {}) };
+}
+
+function compactLabel(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  // Provider text must not add terminal commands or unbounded display rows.
+  return value.slice(0, 96).replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/gu, " ").trim() || undefined;
 }
 
 function formatPercent(value: number): string {
@@ -183,7 +190,9 @@ function padDisplayWidth(text: string, targetWidth: number): string {
 
 /** Format recognized summary fields without serializing unrecognized response data. */
 export function formatCodexUsage(summary: UsageSummary, now: number = Date.now()): string {
-  const lines = ["OpenAI 用量查询", `套餐：${summary.planType ?? "未知"}`];
+  // 套餐原值也用于预热资格判断；仅在显示时清理或截断。
+  const planLabel = compactLabel(summary.planType);
+  const lines = ["OpenAI 用量查询", `套餐：${planLabel ?? "未知"}`];
   const labelWidth = Math.max(0, ...summary.windows.map((window) => displayWidth(window.label)));
   const usedTexts = summary.windows.map((window) => window.usedPercent === undefined
     ? undefined : `已用 ${formatPercent(window.usedPercent)}`);
@@ -199,7 +208,7 @@ export function formatCodexUsage(summary: UsageSummary, now: number = Date.now()
     }
     lines.push(`${padDisplayWidth(window.label, labelWidth)}：${details}`);
   }
-  if (!summary.planType && summary.windows.length === 0) {
+  if (!planLabel && summary.windows.length === 0) {
     lines.push("接口返回成功，但暂未识别到套餐或用量窗口字段。内部接口格式可能已变化。");
   }
   return lines.join("\n");
@@ -210,12 +219,16 @@ export async function fetchCodexUsage(
   accessToken: string,
   accountId: string,
   fetchImpl: UsageFetch = fetch,
+  caller?: AbortSignal,
 ): Promise<CodexUsageResponse> {
   const token = typeof accessToken === "string" ? accessToken.trim() : "";
   if (!token) throw new Error("缺少有效的 Codex access token。");
   const account = typeof accountId === "string" ? accountId.trim() : "";
   if (!account) throw new Error("缺少有效的 ChatGPT 账号 ID。");
 
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
+  caller?.throwIfAborted();
   let response: Response;
   try {
     response = await fetchImpl(USAGE_URL, {
@@ -226,16 +239,23 @@ export async function fetchCodexUsage(
         "ChatGPT-Account-Id": account,
       },
       redirect: "error",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal,
     });
   } catch (error) {
-    if (error instanceof Error && error.name === "TimeoutError") {
+    caller?.throwIfAborted();
+    if (timeout.aborted || error instanceof Error && error.name === "TimeoutError") {
       throw new Error("查询 OpenAI 用量超时，请稍后重试。");
     }
     throw new Error("无法连接 OpenAI 用量接口，请检查网络后重试。");
   }
 
+  if (signal.aborted) {
+    void response.body?.cancel().catch(() => {});
+    caller?.throwIfAborted();
+    throw new Error("查询 OpenAI 用量超时，请稍后重试。");
+  }
   if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
     if (response.status === 401) {
       // Pi 按凭据有效期续期；额度接口拒绝 token 不会触发 Pi 刷新。
       throw new Error("OpenAI 用量接口拒绝了登录凭据（401）。请在 Pi 中通过 /login 重新登录 openai-codex。");
@@ -251,12 +271,45 @@ export async function fetchCodexUsage(
 
   let data: unknown;
   try {
-    data = await response.json();
-  } catch {
+    data = JSON.parse(await readUsageBody(response, signal)) as unknown;
+  } catch (error) {
+    caller?.throwIfAborted();
+    if (timeout.aborted) throw new Error("查询 OpenAI 用量超时，请稍后重试。");
+    if (error instanceof UsageSizeError) throw new Error("OpenAI 用量响应超出大小限制。");
     throw new Error("OpenAI 用量接口返回了无效 JSON。");
   }
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
     throw new Error("OpenAI 用量接口返回格式不是 JSON 对象。");
   }
   return data as CodexUsageResponse;
+}
+
+class UsageSizeError extends Error {}
+
+async function readUsageBody(response: Response, signal: AbortSignal): Promise<string> {
+  if (!response.body) return "";
+  if (Number(response.headers.get("content-length")) > MAX_BODY_BYTES) {
+    void response.body.cancel().catch(() => {});
+    throw new UsageSizeError();
+  }
+  const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  let size = 0;
+  const bytes = Buffer.allocUnsafe(MAX_BODY_BYTES);
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const { value, done } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return new TextDecoder().decode(bytes.subarray(0, size));
+      if (value.byteLength > MAX_BODY_BYTES - size) throw new UsageSizeError();
+      bytes.set(value, size);
+      size += value.byteLength;
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    cancel();
+    reader.releaseLock();
+  }
 }

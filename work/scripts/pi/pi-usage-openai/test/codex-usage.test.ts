@@ -219,3 +219,43 @@ test("reports other HTTP failures generically and handles request timeouts", asy
   };
   await assert.rejects(fetchCodexUsage("secret-token", "account-123", timeout), /查询 OpenAI 用量超时/);
 });
+
+test("enforces the usage byte cap without Content-Length and releases the reader", async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) { pulls++; controller.enqueue(new Uint8Array(128 * 1024)); },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  await assert.rejects(fetchCodexUsage("token", "account", async () => new Response(body)), /超出大小限制/);
+  assert.equal(pulls, 3);
+  assert.equal(cancelled, true);
+  assert.equal(body.locked, false);
+});
+
+test("cancels a stalled response body even after headers were received", { timeout: 2000 }, async () => {
+  const signal = new AbortController();
+  const began = Promise.withResolvers<void>();
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull() { began.resolve(); return new Promise<void>(() => {}); },
+    cancel() { cancelled = true; },
+  });
+  const pending = fetchCodexUsage("token", "account", async () => new Response(body), signal.signal);
+  const rejected = assert.rejects(pending, { name: "AbortError" });
+  await began.promise;
+  signal.abort();
+  await rejected;
+  assert.equal(cancelled, true);
+  assert.equal(body.locked, false);
+});
+
+test("caps external display labels and rows without hiding named primary and weekly windows", () => {
+  const summary = parseCodexUsage({ plan_type: "plus\n\x1b" + "p".repeat(300), five_hour: { used_percent: 50 }, weekly: { used_percent: 60 },
+    additional_rate_limits: Array.from({ length: 1000 }, (_, i) => ({ name: `${i}\r\n\x1b` + "x".repeat(200), used_percent: 40 })) });
+  assert.equal(summary.windows.length, 18);
+  assert.ok(summary.windows.some(window => window.label === "5 小时窗口"));
+  assert.ok(summary.windows.some(window => window.label === "7 天窗口"));
+  assert.doesNotMatch(formatCodexUsage(summary), /\x1b|\r/);
+  assert.ok(formatCodexUsage(summary).split("\n").every(line => line.length < 150));
+});

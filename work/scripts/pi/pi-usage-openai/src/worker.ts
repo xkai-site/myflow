@@ -5,7 +5,7 @@ import { fileAuthPath, loadWorkerRuntime, runtimeAuth, sameModels, stateDir } fr
 import { AccountChanged, alreadyChecked, checkWindow } from "./policy.ts";
 import { requestWarmup } from "./requester.ts";
 import { CONTINUOUS_AVAILABLE, localZone, plan, READ_INTERVAL } from "./schedule.ts";
-import { AUTO_RELOAD_CONFIRMED, ensureState, load, readConfig, save, tryLock, type Config, type Status } from "./state.ts";
+import { AUTO_RELOAD_CONFIRMED, configPoller, ensureState, load, readConfig, save, tryLock, type Config, type Status } from "./state.ts";
 
 const POLL = 1000;
 
@@ -56,9 +56,10 @@ async function main(authPath: string, sdkEntry: string, id: string) {
 
     const compatible = (value: Config) => value.account === initialAccount && value.schedule.zone === localZone() &&
       (value.schedule.mode !== "continuous" || CONTINUOUS_AVAILABLE);
-    const stillEnabled = () => !stopping && readConfig(dir).enabled;
-    while (stillEnabled()) {
-      const latest = readConfig(dir);
+    const pollConfig = configPoller(dir);
+    while (!stopping) {
+      const latest = pollConfig();
+      if (!latest.enabled) break;
       if (!compatible(latest)) {
         pauseReason = "账号、时区或模型设置已变更，请重新确认授权";
         break;
@@ -99,7 +100,7 @@ async function main(authPath: string, sdkEntry: string, id: string) {
           live.account === initialAccount;
       };
       const canSend = () => config.permission === AUTO_RELOAD_CONFIRMED && revisionCurrent() && compatible(config) &&
-        sameModels(config.models) && due !== undefined &&
+        sameModels(config.models) && fileAuthPath(authPath) === authPath && due !== undefined &&
         plan(config.schedule, Date.now(), config.notBefore, boundary).opportunity?.key === due.key;
       await checkWindow({
         config, opportunity: due, history, now: Date.now,
@@ -124,7 +125,8 @@ async function main(authPath: string, sdkEntry: string, id: string) {
                 const release = tryLock(dir, "control");
                 if (!release) throw new Error("授权正在更新");
                 try {
-                  if (!canSend() || fileAuthPath(authPath) !== authPath || !commit()) throw new Error("调度授权已变更");
+                  // commit() includes a fresh authorization check before and after the durable intent.
+                  if (!commit()) throw new Error("调度授权已变更");
                   return send();
                 } finally { release(); }
               },

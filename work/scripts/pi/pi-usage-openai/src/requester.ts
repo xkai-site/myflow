@@ -100,7 +100,10 @@ export async function requestWarmup(options: {
         throw new Error("预热传输校验未通过");
       }
       signal.throwIfAborted();
-      const response = await commitAndSend(() => transport(url, { ...init, signal, redirect: "error" }));
+      const response = await commitAndSend(() => {
+        signal.throwIfAborted();
+        return transport(url, { ...init, signal, redirect: "error" });
+      });
       status = response.status;
       return response;
     },
