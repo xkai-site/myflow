@@ -8,11 +8,13 @@ import { parseCodexUsage } from "../extensions/codex-usage.ts";
 import { AccountChanged, checkWindow } from "../src/policy.ts";
 import { postOnce } from "../src/requester.ts";
 import { firstCheck, localZone, plan, type Opportunity } from "../src/schedule.ts";
-import { AUTO_RELOAD_CONFIRMED, load, PROTOCOL, save, type Config, type History } from "../src/state.ts";
+import { AUTO_RELOAD_CONFIRMED, configPoller, load, PROTOCOL, readConfig, save, type Config, type History } from "../src/state.ts";
 import { classify, FIVE_HOURS, subscriptionAllows, type Observation } from "../src/windows.ts";
 
 const ACCOUNT = "a".repeat(64);
 const START = Date.UTC(2026, 6, 10, 5);
+type Commit = (credentialsCurrent: () => boolean) => boolean;
+const unchangedCredentials = () => true;
 const quota = (resetAt: number, used = 0, week = 25) => ({
   allowed: true, limit_reached: false,
   primary_window: { limit_window_seconds: 18_000, reset_at: resetAt / 1000, used_percent: used },
@@ -123,9 +125,9 @@ function simulation(samples = series("drifting"), start = START) {
       return observation;
     },
     save(next: History) { mocked.history = structuredClone(next); },
-    async request(commit: () => boolean) {
+    async request(commit: Commit) {
       mocked.calls++;
-      mocked.submitted = commit();
+      mocked.submitted = commit(unchangedCredentials);
       // See the saved intent at the moment the transport is called.
       if (mocked.submitted) assert.equal(mocked.history.executions.at(-1)?.submittedAt, time);
       return { model: "gpt-6-luna", stop: "stop" };
@@ -144,6 +146,14 @@ test("one request, fixed 0% confirms a window without claiming causation; no rep
   assert.equal(p.history.anchor?.evidence.used, 0);
   await checkWindow(p);
   assert.equal(p.calls, 1);
+});
+
+test("display label cleanup cannot turn an unknown plan into Plus authorization", async () => {
+  const { planType } = parseCodexUsage({ plan_type: "plus\x1b" });
+  const p = simulation(series("drifting").map(sample => ({ ...sample, planType })));
+  await checkWindow(p);
+  assert.equal(p.calls, 0);
+  assert.match(p.history.latest!.reason, /未确认 Plus/);
 });
 
 test("daily opportunity waits for the old boundary, then sends at most once using fresh samples", async () => {
@@ -202,9 +212,9 @@ test("blocked paths cannot submit: active, unknown, guard, history, paid balance
   const account = simulation(series("drifting").map((s) => ({ ...s, account: "b" })));
   await assert.rejects(checkWindow(account), AccountChanged);
   assert.equal(account.calls, 0);
-  const stopAtSend = Object.assign(simulation(), { async request(commit: () => boolean) {
+  const stopAtSend = Object.assign(simulation(), { async request(commit: Commit) {
     stopAtSend.authorized = () => false;
-    assert.equal(commit(), false);
+    assert.equal(commit(unchangedCredentials), false);
     return { blocked: true };
   } });
   await checkWindow(stopAtSend);
@@ -238,7 +248,7 @@ test("does not commit when the weekly window expires or the quota samples go sta
     p.request = async (commit) => {
       p.calls++;
       await p.wait(delay);
-      assert.equal(commit(), false);
+      assert.equal(commit(unchangedCredentials), false);
       return { model: "gpt-6-luna", stop: "aborted" };
     };
     await checkWindow(p);
@@ -247,13 +257,38 @@ test("does not commit when the weekly window expires or the quota samples go sta
   }
 });
 
+test("durable intent does not authorize a send after synchronous write crosses a guard", async () => {
+  for (const guard of ["schedule", "freshness", "weekly quota", "authorization"]) {
+    const samples = series("drifting").map(sample => {
+      const fields = quota(sample.at + FIVE_HOURS);
+      return observe(sample.at, { ...fields,
+        secondary_window: { ...fields.secondary_window, reset_at: (START + (guard === "weekly quota" ? 21_000 : 180_000)) / 1000 } });
+    });
+    const p = simulation(samples);
+    if (guard === "schedule") p.opportunity!.until = START + 22_000;
+    const save = p.save;
+    p.save = (value) => {
+      save(value);
+      if (!value.executions.some(item => item.submittedAt !== undefined && !item.result)) return;
+      if (guard === "authorization") p.authorized = () => false;
+      else void p.wait(guard === "freshness" ? 16_000 : 3_000);
+    };
+    await checkWindow(p);
+    assert.equal(p.calls, 1, guard);
+    assert.equal(p.submitted, false, guard);
+    assert.ok(p.history.executions[0]?.submittedAt, guard);
+    assert.match(p.history.latest!.reason, /发送前.*未发送/, guard);
+    assert.equal(p.history.latest?.outcome, "skipped", guard);
+  }
+});
+
 test("closing after commit does not undo the request; still verifies and records the real window", async () => {
   const p = simulation();
   p.request = async (commit) => {
     p.calls++;
-    p.submitted = commit();
+    p.submitted = commit(unchangedCredentials);
     assert.ok(p.submitted);
-    assert.equal(commit(), false);
+    assert.equal(commit(unchangedCredentials), false);
     p.authorized = () => false;
     return { model: "gpt-6-luna", stop: "stop" };
   };
@@ -261,6 +296,23 @@ test("closing after commit does not undo the request; still verifies and records
   assert.equal(p.calls, 1);
   assert.ok(p.history.executions[0]?.submittedAt);
   assert.equal(p.history.latest?.outcome, "confirmed");
+});
+
+test("idle config polling reuses an unchanged snapshot and follows atomic replacement or removal", () => {
+  const dir = mkdtempSync(join(tmpdir(), "warmup-config-probe-"));
+  try {
+    const poll = configPoller(dir);
+    assert.equal(poll().enabled, false);
+    const initial = { ...readConfig(dir), enabled: true, account: ACCOUNT, revision: "r1" };
+    save(dir, "config", initial);
+    const observed = poll();
+    assert.equal(observed.revision, "r1");
+    assert.equal(poll(), observed);
+    save(dir, "config", { ...initial, revision: "r2" });
+    assert.equal(poll().revision, "r2");
+    rmSync(join(dir, "config.json"));
+    assert.equal(poll().enabled, false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("persisting intent is mandatory and a restarted process only verifies its pending receipt", async (t) => {
@@ -297,9 +349,9 @@ test("an ambiguous model failure is not retried, 429 is a failure, and successfu
     [{ stop: "stop" }, "unconfirmed"], [{ stop: "aborted" }, "unconfirmed"], [{ stop: "error", httpStatus: 429 }, "failed"],
   ] as const) {
     const p = simulation([...series("drifting"), ...series("drifting", START + 20_000)]);
-    Object.assign(p, { async request(commit: () => boolean) {
+    Object.assign(p, { async request(commit: Commit) {
       p.calls++;
-      assert.ok(commit());
+      assert.ok(commit(unchangedCredentials));
       return response;
     } });
     await checkWindow(p);

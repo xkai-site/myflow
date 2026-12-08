@@ -64,9 +64,13 @@ export async function usageAuth(registry: UsageAuthRegistry) {
   return { accessToken, accountId, account: accountKey(accountId) };
 }
 
-export async function queryCodexUsage(registry: UsageAuthRegistry, fetchImpl?: UsageFetch) {
+export async function queryCodexUsage(registry: UsageAuthRegistry, fetchImpl?: UsageFetch, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const { accessToken, accountId } = await usageAuth(registry);
-  return fetchCodexUsage(accessToken, accountId, fetchImpl);
+  // Pi may intentionally settle a started OAuth rotation after the session closes.
+  // That must not authorize another network request from this session.
+  signal?.throwIfAborted();
+  return fetchCodexUsage(accessToken, accountId, fetchImpl, signal);
 }
 
 export async function observeUsage(auth: Awaited<ReturnType<typeof usageAuth>>, fetchImpl?: UsageFetch) {

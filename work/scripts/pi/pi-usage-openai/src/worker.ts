@@ -5,7 +5,7 @@ import { fileAuthPath, loadWorkerRuntime, runtimeAuth, sameModels, stateDir } fr
 import { AccountChanged, alreadyChecked, checkWindow } from "./policy.ts";
 import { requestWarmup } from "./requester.ts";
 import { CONTINUOUS_AVAILABLE, localZone, plan, READ_INTERVAL } from "./schedule.ts";
-import { AUTO_RELOAD_CONFIRMED, ensureState, load, readConfig, save, tryLock, type Config, type Status } from "./state.ts";
+import { AUTO_RELOAD_CONFIRMED, configPoller, ensureState, load, readConfig, save, tryLock, type Config, type Status } from "./state.ts";
 
 const POLL = 1000;
 
@@ -21,7 +21,11 @@ async function main(authPath: string, sdkEntry: string, id: string) {
   const onStop = () => { stopping = true; };
   const publish = (next = stage) => {
     stage = next;
-    save(dir, "status", { ...stage, id, version: VERSION, pid: process.pid, updatedAt: Date.now() });
+    try {
+      save(dir, "status", { ...stage, id, version: VERSION, pid: process.pid, updatedAt: Date.now() });
+    } catch {
+      // 心跳仅供展示，写入失败时仍按授权运行并响应撤权。
+    }
   };
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   process.on("SIGTERM", onStop);
@@ -50,15 +54,14 @@ async function main(authPath: string, sdkEntry: string, id: string) {
     let greatestTime = Date.now();
     let pauseReason: string | undefined;
     publish({ phase: "waiting", next: nextRead });
-    heartbeat = setInterval(() => {
-      try { publish(); } catch { stopping = true; }
-    }, 15_000);
+    heartbeat = setInterval(publish, 15_000);
 
     const compatible = (value: Config) => value.account === initialAccount && value.schedule.zone === localZone() &&
       (value.schedule.mode !== "continuous" || CONTINUOUS_AVAILABLE);
-    const stillEnabled = () => !stopping && readConfig(dir).enabled;
-    while (stillEnabled()) {
-      const latest = readConfig(dir);
+    const pollConfig = configPoller(dir);
+    while (!stopping) {
+      const latest = pollConfig();
+      if (!latest.enabled) break;
       if (!compatible(latest)) {
         pauseReason = "账号、时区或模型设置已变更，请重新确认授权";
         break;
@@ -99,7 +102,7 @@ async function main(authPath: string, sdkEntry: string, id: string) {
           live.account === initialAccount;
       };
       const canSend = () => config.permission === AUTO_RELOAD_CONFIRMED && revisionCurrent() && compatible(config) &&
-        sameModels(config.models) && due !== undefined &&
+        sameModels(config.models) && fileAuthPath(authPath) === authPath && due !== undefined &&
         plan(config.schedule, Date.now(), config.notBefore, boundary).opportunity?.key === due.key;
       await checkWindow({
         config, opportunity: due, history, now: Date.now,
@@ -119,12 +122,12 @@ async function main(authPath: string, sdkEntry: string, id: string) {
         request: async (commit) => {
           publish({ phase: "sending" });
           try {
-            return await requestWarmup({ runtime: workerRuntime, account: initialAccount!,
-              commitAndSend(send) {
+            return await requestWarmup({ runtime: workerRuntime, authPath, account: initialAccount!,
+              commitAndSend(send, credentialsCurrent) {
                 const release = tryLock(dir, "control");
                 if (!release) throw new Error("授权正在更新");
                 try {
-                  if (!canSend() || fileAuthPath(authPath) !== authPath || !commit()) throw new Error("调度授权已变更");
+                  if (!commit(credentialsCurrent)) throw new Error("发送前检查未通过");
                   return send();
                 } finally { release(); }
               },

@@ -16,7 +16,7 @@ interface Check {
   authorized(): boolean;
   // 调用方在最终传输处持有配置锁；将检查、同步落盘和启动传输放在同一临界区。
   save(history: History): void;
-  request(commit: () => boolean): Promise<RequestResult | undefined>;
+  request(commit: (credentialsCurrent: () => boolean) => boolean): Promise<RequestResult | undefined>;
 }
 
 export class AccountChanged extends Error {}
@@ -43,7 +43,7 @@ export async function checkWindow(check: Check): Promise<void> {
   const { config, opportunity, now } = check;
   if (!config.enabled) return;
   let { history } = check;
-  const inTime = () => opportunity !== undefined && now() >= opportunity.from && now() < opportunity.until;
+  const inTime = (at = now()) => opportunity !== undefined && at >= opportunity.from && at < opportunity.until;
   const persist = (next: History) => {
     check.save(next);
     history = next;
@@ -130,18 +130,23 @@ export async function checkWindow(check: Check): Promise<void> {
   if (!inTime() || !check.authorized()) return saveResult(record, "skipped", "调度授权已变更或超过允许时间");
 
   let submitted: Execution | undefined;
+  let preventedAfterWrite = false;
   let writeError: unknown;
   let response: RequestResult | undefined;
+  const eligibleAt = (at: number) => inTime(at) && at - state.evidence.observedAt <= 15_000 &&
+    at >= samples.at(-1)!.receivedAt && samples.every(sample => subscriptionAllows(sample, at));
   try {
-    response = await check.request(() => {
-      if (submitted || !inTime() || !check.authorized()) return false;
-      // 发送前的网络检查如拖得太久，不能再使用过时的额度证据。
+    response = await check.request((credentialsCurrent) => {
+      if (submitted || !check.authorized()) return false;
       const submittedAt = now();
-      if (submittedAt - state.evidence.observedAt > 15_000 || submittedAt < samples.at(-1)!.receivedAt ||
-          !samples.every((sample) => subscriptionAllows(sample, submittedAt))) return false;
+      if (!eligibleAt(submittedAt)) return false;
       const intent = { ...record, before: state.evidence, submittedAt };
       try { persist(update(history, intent)); } catch (error) { writeError = error; throw error; }
       submitted = intent;
+      // 落盘期间凭据可能变更，时窗或额度证据也可能过期。临界区内复核后立即发送。
+      preventedAfterWrite = true;
+      if (!check.authorized() || !credentialsCurrent() || !eligibleAt(now())) return false;
+      preventedAfterWrite = false;
       return true;
     });
   } catch (error) {
@@ -149,6 +154,7 @@ export async function checkWindow(check: Check): Promise<void> {
     // 传输异常无法证明服务端未收到；已落盘的提交记录继续走只读核查。
   }
   if (writeError) throw writeError;
+  if (preventedAfterWrite) return saveResult(submitted, "skipped", "意图已记录，但发送前授权、凭据、时窗或额度证据无法确认；未发送", response);
   if (!submitted) return saveResult(record, "skipped", response?.blocked ? "实际发送前的授权或认证检查未通过" : "低成本模型不可用或未提交请求", response);
   let afterSamples: Observation[];
   try {

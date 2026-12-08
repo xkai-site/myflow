@@ -113,12 +113,13 @@ export function save<K extends keyof Files>(dir: string, name: K, value: Files[K
   const fd = openSync(temp, "wx", 0o600);
   try {
     writeFileSync(fd, JSON.stringify(value));
-    fsyncSync(fd);
+    // 状态仅供界面展示；授权、启动和发送意图仍同步持久化。
+    if (name !== "status") fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
   renameSync(temp, file);
-  if (process.platform !== "win32") {
+  if (name !== "status" && process.platform !== "win32") {
     const parent = openSync(dir, "r");
     try {
       fsyncSync(parent);
@@ -186,5 +187,23 @@ export function readConfig(dir: string): Config {
   return load(dir, "config") ?? {
     protocol: PROTOCOL, enabled: false, permission: "observe", revision: "initial",
     schedule: { mode: "daily", start: "05:00", end: "00:00", zone: localZone() }, notBefore: 0,
+  };
+}
+
+/** Only for idle polling. Request-time authorization must use a fresh readConfig(). */
+export function configPoller(dir: string): () => Config {
+  const path = join(dir, "config.json");
+  let stamp: string | undefined;
+  let config: Config;
+  return () => {
+    const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (info && !info.isFile()) throw new Error("预热配置必须是普通文件。");
+    const next = info ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` : "missing";
+    if (next !== stamp) {
+      config = readConfig(dir);
+      // If an atomic replacement happened during the read, the next poll observes a new stamp.
+      stamp = next;
+    }
+    return config;
   };
 }
