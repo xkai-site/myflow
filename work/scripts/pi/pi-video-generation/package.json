@@ -7,7 +7,7 @@
   "scripts": {
     "test": "npm run test:unit && npm run test:host",
     "test:unit": "node --test test/*.test.ts",
-    "test:host": "node --test test/host-lifecycle.ts && node test/output-preview.ts",
+    "test:host": "node --test test/host-lifecycle.ts test/background-host.ts && node test/output-preview.ts",
     "test:adapters": "node --test test/adapters.test.ts"
   },
   "keywords": [
@@ -18,6 +18,9 @@
   ],
   "engines": {
     "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "fs-native-extensions": "1.6.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

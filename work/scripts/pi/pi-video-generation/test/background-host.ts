@@ -1,0 +1,339 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { drainVideoExecutor, sendVideoAction, videoTaskSnapshot } from "../src/background/client.ts";
+import { MAX_ACTIVE_TASKS, MAX_QUEUED_TASKS, RETENTION_MS, newTaskId, type SubmitVideo, type TaskRecord } from "../src/background/protocol.ts";
+import { createScheduler } from "../src/background/scheduler.ts";
+import { backgroundDir, publishEndpoint, readEndpoint, replaceStateFile, TaskStore } from "../src/background/state.ts";
+import { getTaskStorePath } from "../src/task-store.ts";
+import type { VideoGenerationConfig } from "../src/types.ts";
+import { downloadAndSaveVideo, writeVideoChunk } from "../src/video-files.ts";
+
+const worker = fileURLToPath(new URL("./background-fixture.ts", import.meta.url));
+const MP4 = Buffer.from("000000186674797069736f6d0000020069736f6d", "hex");
+
+async function waitFor<T>(read: () => Promise<T | undefined | false>): Promise<T> {
+	const deadline = performance.now() + 8000;
+	while (performance.now() < deadline) {
+		const value = await read();
+		if (value) return value;
+		await sleep(25);
+	}
+	throw new Error("Video fixture timed out");
+}
+
+async function fixture(t: TestContext) {
+	const root = await mkdtemp(path.join(tmpdir(), "video-executor-fixture-"));
+	const agent = path.join(root, "agent");
+	const cwd = path.join(root, "workspace");
+	const configDir = path.join(agent, "pi-video-generation");
+	await Promise.all([mkdir(cwd), mkdir(configDir, { recursive: true })]);
+	const config = JSON.parse(await readFile(new URL("../model.json", import.meta.url), "utf8")) as VideoGenerationConfig;
+	Object.assign(config.providers[0], { baseUrl: "https://video.example.test", apiKey: "fixture-key", pollIntervalMs: 1000 });
+	await writeFile(path.join(configDir, "model.json"), JSON.stringify(config));
+	const dir = backgroundDir(agent);
+	const actions = (prompt: string): SubmitVideo => ({ action: "submit", cwd, id: newTaskId(), providerId: config.providers[0].id,
+		modelId: config.models[0].id, task: "t2v", prompt, parameters: {}, images: [] });
+	const records = () => videoTaskSnapshot(agent, cwd).then(snapshot => snapshot.tasks);
+	const children: (() => Promise<void>)[] = [];
+	t.after(async () => {
+		for (const close of children) await close();
+		// On Windows the detached executor can still hold its cwd briefly after removing the endpoint.
+		await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
+	});
+	async function start(idle = 4000) {
+		const child = spawn(process.execPath, [worker, agent, root], { stdio: ["ignore", "ignore", "inherit"],
+			env: { ...process.env, VIDEO_TEST_IDLE_MS: String(idle) } });
+		const done = once(child, "exit");
+		const stop = async (signal: NodeJS.Signals = "SIGTERM") => {
+			if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+			await done;
+		};
+		children.push(stop);
+		const endpoint = await waitFor(() => readEndpoint(dir));
+		return { child, endpoint, done, stop };
+	}
+	return { root, agent, cwd, dir, config, actions, records, start };
+}
+
+await test("one writer, missing controller receipt, conflict and unknown remote receipt never resubmit", { timeout: 25_000 }, async t => {
+	const { root, agent, dir, actions, records, start } = await fixture(t);
+	const internal = await start();
+	const contender = await start();
+	assert.equal((await contender.done)[0], 0);
+	assert.deepEqual(await readEndpoint(dir), internal.endpoint);
+	const forbidden = await new Promise<number | undefined>((resolve, reject) => {
+		const req = request({ hostname: "127.0.0.1", port: internal.endpoint.port, method: "POST", path: "/tasks" }, response => {
+			response.resume();
+			resolve(response.statusCode);
+		});
+		req.on("error", reject);
+		req.end();
+	});
+	assert.equal(forbidden, 403);
+	if (process.platform !== "win32") assert.equal((await stat(path.join(dir, "endpoint.json"))).mode & 0o777, 0o600);
+	const original = actions("lost-provider-receipt");
+	const body = JSON.stringify(original);
+	await new Promise<void>((resolve, reject) => {
+		const req = request({ hostname: "127.0.0.1", port: internal.endpoint.port, method: "POST", path: "/tasks",
+			headers: { authorization: `Bearer ${internal.endpoint.token}`, "x-myflow-instance": internal.endpoint.instance,
+				"content-length": Buffer.byteLength(body) } }, response => {
+			response.destroy(); // The controller never reads the accepted response.
+			resolve();
+		});
+		req.on("error", reject);
+		req.end(body);
+	});
+	await waitFor(async () => (await records()).find(record => record.id === original.id && record.phase === "submission_unknown"));
+	assert.equal((await sendVideoAction(agent, original)).phase, "submission_unknown");
+	await assert.rejects(sendVideoAction(agent, { ...original, prompt: "new intent" }), /different intent/);
+	await assert.rejects(sendVideoAction(agent, { action: "resume", cwd: original.cwd, id: original.id }), /No remote task ID/);
+	const requests = (await readFile(path.join(root, "requests.jsonl"), "utf8")).trim().split("\n");
+	assert.equal(requests.length, 1);
+	assert.match(requests[0], /"event":"submit"/u);
+	const state = await readFile(path.join(dir, "tasks", `${original.id}.json`), "utf8");
+	assert.doesNotMatch(state, /fixture-key|lost-provider-receipt|video.example.test/u);
+	await publishEndpoint(dir, { ...internal.endpoint, protocol: 999 });
+	await assert.rejects(sendVideoAction(agent, actions("must not submit")), /version differs/u);
+	await publishEndpoint(dir, internal.endpoint);
+	assert.equal((await internal.done)[0], 0);
+	assert.equal(await readEndpoint(dir), undefined);
+});
+
+await test("forced exit does not replay; legacy and interrupted task IDs are recovered only by user request", { timeout: 25_000 }, async t => {
+	const { root, agent, cwd, dir, actions, records, start } = await fixture(t);
+	const first = await start();
+	const payload = actions("interrupted");
+	const accepted = await sendVideoAction(agent, payload);
+	const running = await waitFor(async () => {
+		const record = (await records()).find(item => item.id === accepted.id);
+		if (record?.phase === "running") return record;
+		if (record && !["queued", "submitting", "pending"].includes(record.phase)) {
+			assert.fail(`Expected running before forced exit; got ${record.phase}: ${record.detail ?? "no detail"}`);
+		}
+		return undefined;
+	});
+	const held = actions("hold-provider-receipt");
+	await sendVideoAction(agent, held);
+	await waitFor(async () => (await readFile(path.join(root, "requests.jsonl"), "utf8")).includes("hold-provider-receipt"));
+	await first.stop("SIGKILL");
+	assert.equal((await records()).find(item => item.id === accepted.id)?.phase, "interrupted");
+	assert.equal((await records()).find(item => item.id === held.id)?.phase, "submission_unknown");
+	await rm(path.join(dir, "endpoint.json"), { force: true });
+	const legacy = getTaskStorePath(cwd);
+	await mkdir(path.dirname(legacy), { recursive: true });
+	const legacyText = JSON.stringify({ version: 1, tasks: [{ taskId: "legacy-task", providerId: payload.providerId,
+		modelId: payload.modelId, task: "t2v", createdAt: 1, status: "RUNNING", parameters: {} }] });
+	await writeFile(legacy, legacyText);
+	await Promise.all([running.remoteId, "legacy-task"].map(id => writeFile(path.join(root, `${id}.state`), "SUCCEEDED")));
+	await start();
+	assert.equal((await records()).find(item => item.id === accepted.id)?.phase, "interrupted");
+	assert.equal((await sendVideoAction(agent, payload)).phase, "interrupted");
+	assert.equal((await sendVideoAction(agent, held)).phase, "submission_unknown");
+	await sendVideoAction(agent, { action: "resume", cwd, id: accepted.id });
+	await sendVideoAction(agent, { action: "resume", cwd, id: "legacy-task" });
+	await waitFor(async () => (await records()).filter(item => item.phase === "succeeded").length === 2);
+	assert.equal(await readFile(legacy, "utf8"), legacyText);
+	assert.deepEqual((await videoTaskSnapshot(agent, cwd)).legacy, []);
+	assert.equal((await readFile(path.join(root, "requests.jsonl"), "utf8")).match(/"event":"submit"/gu)?.length, 2);
+});
+
+await test("persistent acceptance is required; an already published file survives a final state write failure", async t => {
+	const { cwd, dir, agent, actions } = await fixture(t);
+	await mkdir(dir, { mode: 0o700 });
+	const store = new TaskStore(dir);
+	const originalWrite = store.write.bind(store);
+	let failFirstWrite = true;
+	let failCompletion = true;
+	t.mock.method(store, "write", async (record: TaskRecord) => {
+		if (failFirstWrite || (record.phase === "succeeded" && failCompletion)) {
+			failCompletion = false;
+			throw new Error("synthetic disk-full");
+		}
+		await originalWrite(record);
+	});
+	let posts = 0;
+	let downloads = 0;
+	let polls = 0;
+	const fetch: typeof globalThis.fetch = async (input, options) => {
+		if (options?.method === "POST") {
+			posts++;
+			return Response.json({ output: { task_id: "test", task_status: "PENDING" } });
+		}
+		if (String(input).endsWith(".mp4")) {
+			downloads++;
+			return new Response(MP4);
+		}
+		polls++;
+		return Response.json({ output: { task_id: "test", task_status: "SUCCEEDED", video_url: "https://video.example.test/output.mp4" } });
+	};
+	const create = (instance: string) => createScheduler({ agentDir: agent, instance, store, fetch, onIdle() {}, onStoreError() {} });
+	const rejected = await create("rejected");
+	await assert.rejects(rejected.dispatch(actions("must not go out")), /disk-full/u);
+	assert.equal(posts, 0);
+	failFirstWrite = false;
+	failCompletion = true;
+	const first = await create("first");
+	const accepted = await first.dispatch(actions("durable artifact"));
+	await waitFor(async () => first.isIdle());
+	assert.equal((await store.list()).find(record => record.id === accepted.id)?.phase, "needs_resume");
+	await rm(path.join(agent, "pi-video-generation", "model.json"));
+	const resumed = await create("resumed");
+	assert.equal((await resumed.dispatch({ action: "resume", cwd, id: accepted.id })).phase, "succeeded");
+	assert.equal(resumed.isIdle(), true);
+	const completed = (await store.list()).find(record => record.id === accepted.id);
+	assert.equal(completed?.phase, "succeeded");
+	assert.deepEqual(await readFile(completed!.entry!.path), MP4);
+	assert.equal(posts, 1);
+	assert.equal(polls, 1);
+	assert.equal(downloads, 1);
+	assert.equal((await resumed.dispatch({ action: "cancel", cwd, id: accepted.id })).phase, "succeeded");
+});
+
+await test("Windows task state replacement retries only the local rename and preserves permanent failures", async () => {
+	const locked = Object.assign(new Error("fixture target busy"), { code: "EPERM" });
+	const full = Object.assign(new Error("fixture disk full"), { code: "ENOSPC" });
+	const paths: [unknown, unknown][] = [];
+	await replaceStateFile("temporary", "destination", "win32", async (source, destination) => {
+		paths.push([source, destination]);
+		if (paths.length < 3) throw locked;
+	});
+	assert.deepEqual(paths, Array.from({ length: 3 }, () => ["temporary", "destination"]));
+	let failures = 0;
+	await assert.rejects(replaceStateFile("temporary", "destination", "win32", async () => {
+		failures++;
+		throw full;
+	}), { code: "ENOSPC" });
+	assert.equal(failures, 1);
+});
+
+await test("retention keeps an accepted ID while its submission timestamp is still valid", async t => {
+	const { cwd, dir, actions } = await fixture(t);
+	await mkdir(dir, { mode: 0o700 });
+	const store = new TaskStore(dir);
+	await store.initialize();
+	const now = Date.now();
+	const createdAt = now - RETENTION_MS - 1;
+	const request = actions("clock skew");
+	const id = newTaskId(createdAt + 1000);
+	const record: TaskRecord = { id, cwd, instance: "old", intent: "fixture", createdAt, updatedAt: createdAt, phase: "submission_unknown",
+		providerId: request.providerId, modelId: request.modelId, task: request.task, parameters: {} };
+	await store.write(record);
+	const records = new Map([[id, record]]);
+	await store.prune(records, "new", now);
+	assert.equal(records.has(id), true);
+	await store.prune(records, "new", now + 1000);
+	assert.equal(records.has(id), false);
+});
+
+await test("a queued job does not submit with a different API key", async t => {
+	const { dir, agent, config, actions } = await fixture(t);
+	await mkdir(dir, { mode: 0o700 });
+	const store = new TaskStore(dir);
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const posts: string[] = [];
+	const scheduler = await createScheduler({ agentDir: agent, instance: "rotation", store, onIdle() {}, onStoreError() {}, fetch: async (input, options) => {
+		if (options?.method === "POST") {
+			posts.push(new Headers(options.headers).get("authorization")!);
+			entered.resolve();
+			await release.promise;
+			return Response.json({ output: { task_id: "first", task_status: "RUNNING" } });
+		}
+		assert.match(String(input), /tasks\/first$/u);
+		return Response.json({ output: { task_id: "first", task_status: "FAILED" } });
+	} });
+	let secondId: string | undefined;
+	try {
+		await scheduler.dispatch(actions("first"));
+		await entered.promise;
+		secondId = (await scheduler.dispatch(actions("second"))).id;
+		config.providers[0].apiKey = "fixture-key-replacement";
+		await writeFile(path.join(agent, "pi-video-generation", "model.json"), JSON.stringify(config));
+	} finally {
+		release.resolve();
+		await waitFor(async () => scheduler.isIdle());
+	}
+	assert.deepEqual(posts, ["Bearer fixture-key"]);
+	const second = (await store.list()).find(item => item.id === secondId);
+	assert.equal(second?.phase, "failed");
+	assert.match(second!.detail!, /configuration changed/u);
+});
+
+await test("an independent installation starts its bundled executor on demand and rejects a missing reference locally", { timeout: 15_000 }, async t => {
+	const { cwd, dir, agent, config, actions, records } = await fixture(t);
+	assert.deepEqual(await records(), []);
+	assert.equal(await readEndpoint(dir), undefined);
+	const model = config.models.find(item => item.task === "i2v");
+	assert.ok(model);
+	const action = { ...actions("never submitted"), modelId: model.id, task: model.task, images: [path.join(cwd, "missing.png")] };
+	try {
+		const queued = await sendVideoAction(agent, action);
+		assert.ok(await readEndpoint(dir));
+		const failed = await waitFor(async () => (await records()).find(item => item.id === queued.id && item.phase === "failed"));
+		assert.match(failed.detail!, /does not exist/u);
+		assert.equal(failed.remoteId, undefined);
+	} finally {
+		await drainVideoExecutor(agent);
+		await waitFor(async () => !await readEndpoint(dir));
+	}
+});
+
+await test("submission lane is single-slot and queue saturation rejects without an extra POST", async t => {
+	const { dir, agent, actions } = await fixture(t);
+	await mkdir(dir, { mode: 0o700 });
+	const store = new TaskStore(dir);
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let posts = 0;
+	const scheduler = await createScheduler({ agentDir: agent, instance: "queue", store, onIdle() {}, onStoreError() {}, fetch: async (input, options) => {
+		if (String(input).endsWith("/cancel")) return Response.json({});
+		assert.equal(options?.method, "POST");
+		posts++;
+		entered.resolve();
+		await release.promise;
+		return Response.json({ output: { task_id: "only-one", task_status: "PENDING" } });
+	} });
+	try {
+		const intents = Array.from({ length: MAX_ACTIVE_TASKS + MAX_QUEUED_TASKS }, (_, index) => actions(`queue-${index}`));
+		await Promise.all(intents.map(intent => scheduler.dispatch(intent)));
+		await entered.promise;
+		await assert.rejects(scheduler.dispatch(actions("must not queue")), /queue is full/u);
+		assert.equal(posts, 1);
+		await Promise.all(intents.map(intent => scheduler.dispatch({ action: "cancel", cwd: intent.cwd, id: intent.id })));
+	} finally {
+		release.resolve();
+		await waitFor(async () => scheduler.isIdle());
+	}
+	assert.equal(posts, 1);
+	assert.ok((await store.list()).every(record => record.phase === "cancelled"));
+});
+
+await test("short writes are drained or fail; oversize video bodies are cancelled and not published", async t => {
+	const { cwd } = await fixture(t);
+	const chunks: Uint8Array[] = [];
+	await writeVideoChunk({ async write(bytes) {
+		chunks.push(bytes.subarray(0, 2));
+		return { bytesWritten: Math.min(2, bytes.length) };
+	} }, MP4);
+	assert.deepEqual(Buffer.concat(chunks), MP4);
+	await assert.rejects(writeVideoChunk({ async write() { return { bytesWritten: 0 }; } }, MP4), /No progress/u);
+	let canceled = false;
+	const body = new ReadableStream({ start: controller => controller.enqueue(Buffer.alloc(2048)), cancel() { canceled = true; } });
+	await assert.rejects(downloadAndSaveVideo("https://video.example.test/output.mp4", {
+		cwd, provider: "fixture", model: "fixture", maxBytes: 1024, fetch: async () => new Response(body),
+	}), /size limit/u);
+	assert.ok(canceled);
+	assert.equal(body.locked, false);
+	await assert.rejects(downloadAndSaveVideo("https://video.example.test/output.mp4", {
+		cwd, provider: "fixture", model: "fixture", maxBytes: 1024, fetch: async () => new Response(MP4, { status: 206 }),
+	}), /only part/u);
+	assert.deepEqual(await readdir(path.dirname(getTaskStorePath(cwd))), []);
+});

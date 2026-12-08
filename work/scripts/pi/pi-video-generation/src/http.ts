@@ -15,21 +15,26 @@ export async function readJsonResponse(response: Response, maxBytes: number): Pr
 	const contentLength = response.headers.get("content-length");
 	if (contentLength !== null) {
 		const declared = Number(contentLength);
-		if (Number.isFinite(declared) && declared > maxBytes) throw new Error("Provider response is too large");
+		if (Number.isFinite(declared) && declared > maxBytes) {
+			void response.body?.cancel().catch(() => undefined);
+			throw new Error("Provider response is too large");
+		}
 	}
 	if (!response.body) throw new Error(`Provider returned an empty response body (HTTP ${response.status})`);
 	const reader = response.body.getReader();
 	const chunks: Uint8Array[] = [];
 	let total = 0;
-	while (true) {
-		const chunk = await reader.read();
-		if (chunk.done) break;
-		total += chunk.value.length;
-		if (total > maxBytes) {
-			await reader.cancel().catch(() => undefined);
-			throw new Error("Provider response is too large");
+	try {
+		while (true) {
+			const chunk = await reader.read();
+			if (chunk.done) break;
+			total += chunk.value.length;
+			if (total > maxBytes) throw new Error("Provider response is too large");
+			chunks.push(chunk.value);
 		}
-		chunks.push(chunk.value);
+	} finally {
+		void reader.cancel().catch(() => undefined);
+		reader.releaseLock();
 	}
 	const bytes = new Uint8Array(total);
 	let offset = 0;

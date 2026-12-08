@@ -66,12 +66,36 @@ jobs:
           echo "PI_SDK=$host/node_modules/@earendil-works/pi-coding-agent/dist/index.js" >> "$GITHUB_ENV"
 
       - name: Install locked plugin dependencies
-        if: hashFiles(format('work/scripts/pi/{0}/package-lock.json', inputs.plugin)) != ''
+        if: inputs.plugin != 'pi-video-generation' && hashFiles(format('work/scripts/pi/{0}/package-lock.json', inputs.plugin)) != ''
         run: npm ci --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund
 
       - name: Run plugin tests
-        if: inputs.plugin != 'pi-edit-fallback'
+        if: inputs.plugin != 'pi-edit-fallback' && inputs.plugin != 'pi-video-generation'
         run: npm test
+
+      - name: Install video from a standalone package directory
+        if: inputs.plugin == 'pi-video-generation'
+        run: |
+          package=$(mktemp -d)
+          cp -R src extensions test model.json package.json package-lock.json "$package/"
+          cd "$package"
+          npm ci --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            package=$(cygpath -am "$package")
+          fi
+          echo "PI_VIDEO_TEST_PACKAGE=$package" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: inputs.plugin == 'pi-video-generation'
+        with:
+          node-version: '22.19.0'
+          package-manager-cache: false
+
+      - name: Run video tests on minimum Node.js from the standalone package
+        if: inputs.plugin == 'pi-video-generation'
+        run: |
+          cd "$PI_VIDEO_TEST_PACKAGE"
+          npm test
 
       - name: Run extension host tests
         if: inputs.plugin == 'pi-image-generation' || inputs.plugin == 'pi-usage-openai'

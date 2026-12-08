@@ -1,159 +1,100 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import test from "node:test";
-import type { ExtensionUIContext, KeybindingsManager } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
-import { resolveSdkUrl, siblingEntry } from "./sdk.ts";
+import { videoTaskSnapshot } from "../src/background/client.ts";
+import { newTaskId } from "../src/background/protocol.ts";
+import { backgroundDir, readEndpoint } from "../src/background/state.ts";
+import { resolveSdkUrl } from "./sdk.ts";
 
-const fixture = "fixture-task";
-const baseUrl = "https://video.example.test";
-const taskUrl = `${baseUrl}/api/v1/tasks/${fixture}`;
-const downloadUrl = "https://cdn.example.test/result.mp4";
-const video = Buffer.from("000000186674797069736f6d0000020069736f6d", "hex");
+const exec = promisify(execFile);
+const runner = fileURLToPath(new URL("./background-fixture.ts", import.meta.url));
+const controller = fileURLToPath(new URL("./controller-fixture.ts", import.meta.url));
 
-await test("real Pi wizard, cancel, replace session and resume a project video task", { timeout: 45_000 }, async (t) => {
+export async function until<T>(read: () => Promise<T | undefined | null | false>, deadlineMs = 8000): Promise<T> {
+	const deadline = performance.now() + deadlineMs;
+	while (performance.now() < deadline) {
+		const value = await read();
+		if (value) return value;
+		await sleep(20);
+	}
+	throw new Error("Timed out waiting for video fixture");
+}
+
+await test("Pi processes exit while two real video tasks share one simulator-backed executor", { timeout: 45_000 }, async t => {
 	const root = await mkdtemp(path.join(tmpdir(), "pi-video-host-"));
 	const agentDir = path.join(root, "agent");
 	const cwd = path.join(root, "workspace");
-	const importedDir = path.join(root, "imported");
-	const work = path.join(cwd, ".pi", "generated-videos");
-	const store = path.join(work, ".tasks.json");
-	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-	process.env.PI_CODING_AGENT_DIR = agentDir;
-	let dispose: (() => Promise<void>) | undefined;
-	t.after(async () => {
-		try { await dispose?.(); }
-		finally {
-			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-			await rm(root, { recursive: true, force: true });
-		}
-	});
-
+	const configDir = path.join(agentDir, "pi-video-generation");
+	await Promise.all([mkdir(cwd), mkdir(configDir, { recursive: true })]);
 	const config = JSON.parse(await readFile(new URL("../model.json", import.meta.url), "utf8"));
 	config.models = config.models.slice(0, 1);
-	Object.assign(config.providers[0], { baseUrl, apiKey: "fixture-key" });
-	await Promise.all([mkdir(cwd), mkdir(importedDir), mkdir(path.join(agentDir, "pi-video-generation"), { recursive: true })]);
-	await writeFile(path.join(agentDir, "pi-video-generation", "model.json"), JSON.stringify(config));
-
-	const requests: string[] = [];
-	const polling = Promise.withResolvers<void>();
-	let resumed = false;
-	t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
-		const url = String(input);
-		const method = init?.method ?? "GET";
-		requests.push(`${method} ${url}`);
-		const auth = new Headers(init?.headers).get("authorization");
-		if (url === downloadUrl) {
-			assert.equal(auth, null);
-			return new Response(video, { headers: { "content-type": "video/mp4" } });
-		}
-		assert.equal(auth, "Bearer fixture-key");
-		const task = (state: string) => Response.json({ output: { task_id: fixture, task_status: state, video_url: downloadUrl } });
-		if (url === `${baseUrl}/api/v1/services/aigc/video-generation/video-synthesis`) {
-			assert.equal(method, "POST");
-			const body = JSON.parse(String(init?.body));
-			assert.equal(body.input.prompt, "prefill edited");
-			assert.equal(body.parameters.duration, 6);
-			assert.equal(body.parameters.seed, 7);
-			return task("PENDING");
-		}
-		if (url === `${taskUrl}/cancel`) return new Response("{}", { status: 400 });
-		assert.equal(url, taskUrl);
-		if (resumed) return task("SUCCEEDED");
-		const signal = init!.signal!;
-		return new Promise<Response>((_resolve, reject) => {
-			signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-			polling.resolve();
+	Object.assign(config.providers[0], { baseUrl: "https://video.example.test", apiKey: "fixture-key", pollIntervalMs: 1000 });
+	await writeFile(path.join(configDir, "model.json"), JSON.stringify(config));
+	const child = spawn(process.execPath, [runner, agentDir, root], { stdio: ["ignore", "ignore", "inherit"] });
+	const done = once(child, "exit");
+	t.after(async () => {
+		if (child.exitCode === null && child.signalCode === null) child.kill();
+		await done;
+		await rm(root, { recursive: true, force: true });
+	});
+	await until(() => readEndpoint(backgroundDir(agentDir)));
+	const sdkUrl = resolveSdkUrl();
+	const runPi = async (mode: string, ...commands: string[]) => {
+		const { stdout } = await exec(process.execPath, [controller, agentDir, cwd, mode, ...commands], {
+			timeout: 15_000, env: { ...process.env, PI_SDK: fileURLToPath(sdkUrl), PI_SKIP_VERSION_CHECK: "1" },
 		});
-	});
-
-	const sdkUrl = resolveSdkUrl({ candidate: process.argv[2] });
-	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(sdkUrl);
-	sdk.initTheme("dark", false);
-	const tui: typeof import("@earendil-works/pi-tui") = await import(pathToFileURL(siblingEntry(sdkUrl, "@earendil-works/pi-tui")).href);
-	// This headless UI only needs TUI defaults; it never reads or reloads a keybindings file.
-	const keybindings = tui.getKeybindings() as KeybindingsManager;
-	const settingsManager = sdk.SettingsManager.inMemory({}, { projectTrusted: true });
-	const resourceLoader = new sdk.DefaultResourceLoader({
-		cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true,
-		additionalExtensionPaths: [fileURLToPath(new URL("../extensions/index.ts", import.meta.url))],
-	});
-	const modelRuntime = await sdk.ModelRuntime.create({ modelsPath: null, authPath: path.join(agentDir, "auth.json"), allowModelNetwork: false, refreshOnCreate: false });
-	const services = { cwd, agentDir, settingsManager, resourceLoader, modelRuntime, diagnostics: [] };
-	const imported = sdk.SessionManager.create(cwd, importedDir);
-	const importedFile = imported.getSessionFile()!;
-	await writeFile(importedFile, `${JSON.stringify(imported.getHeader())}\n`);
-	const opened = sdk.SessionManager.open(importedFile);
-	assert.equal(opened.getSessionFile(), importedFile);
-	assert.equal(opened.getCustomSessionDir(), undefined);
-	assert.equal(opened.usesDefaultSessionDir(), true);
-	const explicitlyOpened = sdk.SessionManager.open(importedFile, importedDir);
-	assert.equal(explicitlyOpened.getCustomSessionDir(), importedDir);
-	assert.equal(explicitlyOpened.usesDefaultSessionDir(), false);
-
-	await resourceLoader.reload();
-	let { session, extensionsResult } = await sdk.createAgentSession({ ...services, noTools: "all", sessionManager: opened });
-	assert.deepEqual(extensionsResult.errors, []);
-	const host = new sdk.AgentSessionRuntime(session, services, async (options) => {
-		await resourceLoader.reload();
-		const next = await sdk.createAgentSession({ ...services, ...options, noTools: "all" });
-		assert.deepEqual(next.extensionsResult.errors, []);
-		return { ...next, services, diagnostics: [] };
-	});
-	dispose = () => host.dispose();
-	const notices: string[] = [];
-	const errors: unknown[] = [];
-	let loader: Component | undefined;
-	const display = { requestRender() {} } as unknown as Parameters<Parameters<ExtensionUIContext["custom"]>[0]>[0];
-	const theme = { fg: (_color: string, text: string) => text } as ExtensionUIContext["theme"];
-	const ui: Partial<ExtensionUIContext> = {
-		async editor(title, prefill) { assert.equal(title, "Video prompt"); assert.equal(prefill, "prefill"); return `${prefill} edited`; },
-		async select(title, options) { return title.includes("Duration") ? "6" : options[0]; },
-		async input(title) { assert.match(title, /Seed/); return "7"; },
-		async confirm() { return true; },
-		notify(text) { notices.push(text); },
-		custom: (factory) => new Promise((resolve, reject) => {
-			Promise.resolve(factory(display, theme, keybindings, resolve))
-				.then((component) => { loader = component; t.after(() => component.dispose?.()); }, reject);
-		}),
+		return JSON.parse(stdout.trim().split("\n").at(-1)!) as { pid: number; notices: string[]; entries: unknown[] };
 	};
-	const bind = (next: typeof session, mode: "tui" | "rpc") => next.bindExtensions({
-		mode, uiContext: ui as ExtensionUIContext, onError: (error) => errors.push(error),
-	});
-	await bind(session, "tui");
-	host.setRebindSession(async (next) => { session = next; await bind(next, "rpc"); });
-
-	const command = session.prompt("/video prefill");
-	await Promise.race([polling.promise, command.then(() => assert.fail(notices.join("\n")))]);
-	const stored: { tasks: { taskId: string }[] } = JSON.parse(await readFile(store, "utf8"));
-	assert.deepEqual(stored.tasks.map((task) => task.taskId), [fixture]);
-	assert.ok(loader?.handleInput);
-	loader.handleInput("\x1b");
-	await command;
-	assert.match(notices.at(-1)!, /Stopped waiting.*fixture-task/);
-
-	assert.equal((await host.newSession()).cancelled, false);
-	assert.notEqual(path.dirname(session.sessionFile!), importedDir);
-	assert.equal(path.dirname(session.sessionFile!), opened.getSessionDir());
-	assert.ok(path.relative(agentDir, session.sessionFile!).startsWith(`sessions${path.sep}`));
-	await session.prompt("/video tasks", { expandPromptTemplates: false });
-	assert.match(notices.at(-1)!, /fixture-task/);
-	resumed = true;
-	await session.prompt(`/video resume ${fixture}`);
-	assert.match(notices.at(-1)!, /Saved video:.*file:\/\//s);
-	assert.doesNotMatch(notices.at(-1)!, /\x1b/);
-	const files = await readdir(work);
-	assert.equal(files.length, 1);
-	assert.deepEqual(await readFile(path.join(work, files[0])), video);
-	assert.ok(session.sessionManager.getEntries().some((entry) => entry.type === "custom" && entry.customType === "pi-video-generation"));
-	assert.deepEqual(await readdir(importedDir), [path.basename(importedFile)]);
-	assert.deepEqual(requests, [
-		`POST ${baseUrl}/api/v1/services/aigc/video-generation/video-synthesis`, `GET ${taskUrl}`, `POST ${taskUrl}/cancel`,
-		`GET ${taskUrl}`, `GET ${downloadUrl}`,
-	]);
-	assert.deepEqual(errors, []);
+	const accepted = (text: string) => {
+		const id = /Video task accepted: (\S+)/u.exec(text)?.[1];
+		assert.ok(id, text);
+		return id;
+	};
+	const automatedId = newTaskId();
+	const secondCommand = `/video t2v --request-id ${automatedId} -- second-from-first-pi`;
+	const first = await runPi("tui", "/video prefill", secondCommand);
+	const firstId = accepted(first.notices[0]);
+	const secondId = accepted(first.notices[1]);
+	assert.notEqual(firstId, secondId);
+	assert.equal(secondId, automatedId);
+	const third = await runPi("rpc", secondCommand, "/video t2v -- cancel-me");
+	assert.equal(accepted(third.notices[0]), secondId, "RPC replay of the same intent must return the original task");
+	const thirdId = accepted(third.notices[1]);
+	assert.notEqual(first.pid, third.pid);
+	const tasks = () => videoTaskSnapshot(agentDir, cwd).then(snapshot => snapshot.tasks);
+	await until(async () => {
+		const items = await tasks();
+		return items.filter(item => item.phase === "running" || item.phase === "pending").length === 3;
+	}).catch(async error => assert.fail(`${error.message}: ${JSON.stringify(await tasks())}`));
+	const requests = (await readFile(path.join(root, "requests.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+	const submissions = requests.filter(item => item.event === "submit");
+	assert.equal(submissions.length, 3);
+	assert.equal(submissions[0].payload.input.prompt, "prefill edited");
+	assert.equal(submissions[0].payload.parameters.duration, 6);
+	assert.equal(submissions[0].payload.parameters.seed, 7);
+	assert.ok(requests.every(item => item.pid === child.pid));
+	assert.notEqual(first.pid, child.pid);
+	const canceller = await runPi("rpc", `/video cancel ${thirdId}`);
+	assert.match(canceller.notices.at(-1)!, /cancel_requested|cancelled/u);
+	await until(async () => (await tasks()).find(item => item.id === thirdId)?.phase === "cancelled");
+	assert.equal((await tasks()).filter(task => task.phase === "running").length, 2);
+	const draining = await runPi("rpc", "/video drain", "/video t2v -- refused during drain");
+	assert.match(draining.notices[0], /will stop after its accepted tasks finish/u);
+	assert.match(draining.notices[1], /draining; no new tasks accepted/u);
+	await Promise.all(["fixture-1", "fixture-2"].map(id => writeFile(path.join(root, `${id}.state`), "SUCCEEDED")));
+	await until(async () => (await tasks()).filter(item => item.phase === "succeeded").length === 2);
+	assert.deepEqual(await done, [0, null]);
+	assert.equal(await readEndpoint(backgroundDir(agentDir)), undefined);
+	const reconnected = await runPi("rpc", `/video status ${firstId}`, `/video status ${firstId}`);
+	assert.equal(reconnected.entries.length, 1);
+	assert.match(reconnected.notices[0], /Saved video:.*file:\/\//s);
+	const record = (await tasks()).find(task => task.id === firstId);
+	assert.deepEqual(await readFile(record!.entry!.path), Buffer.from("000000186674797069736f6d0000020069736f6d", "hex"));
 });
