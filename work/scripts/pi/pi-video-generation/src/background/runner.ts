@@ -49,7 +49,11 @@ export async function serveVideoTasks(profile: string, { fetch, idleMs = 20_000 
 		let activeRequests = 0;
 		let endpoint: Endpoint;
 		const scheduler = await createScheduler({ agentDir, instance, store: new TaskStore(dir), fetch, onIdle: armIdle,
-			onStoreError: () => { process.exitCode = 1; } });
+			onStoreError(error) {
+				process.exitCode = 1;
+				const code = (error as NodeJS.ErrnoException | undefined)?.code;
+				console.error(`Video executor state error${typeof code === "string" && /^E[A-Z0-9_]+$/u.test(code) ? ` (${code})` : ""}`);
+			} });
 		const server = createServer({ headersTimeout: 5000, requestTimeout: 10_000, keepAliveTimeout: 1000 }, (req, res) => {
 			void handle(req, res);
 		});

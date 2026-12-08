@@ -41,7 +41,7 @@ function finishedEntry(record: TaskRecord, saved: SavedVideo): NonNullable<TaskR
 }
 
 export async function createScheduler({ agentDir, instance, store, onIdle, onStoreError, fetch }: {
-	agentDir: string; instance: string; store: TaskStore; onIdle(): void; onStoreError(): void; fetch?: typeof globalThis.fetch;
+	agentDir: string; instance: string; store: TaskStore; onIdle(): void; onStoreError(error: unknown): void; fetch?: typeof globalThis.fetch;
 }) {
 	await store.initialize();
 	const records = new Map((await store.list()).map(record => [record.id, record]));
@@ -60,7 +60,7 @@ export async function createScheduler({ agentDir, instance, store, onIdle, onSto
 			await store.write(record);
 		} catch (error) {
 			failedStore = true;
-			onStoreError();
+			onStoreError(error);
 			throw error;
 		}
 		records.set(record.id, record);

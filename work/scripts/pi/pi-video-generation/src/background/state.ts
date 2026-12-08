@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { isActive, isLocalId, MAX_MESSAGE_BYTES, RETENTION_MS, validNewId, type Endpoint, type TaskRecord } from "./protocol.ts";
 
 const require = createRequire(import.meta.url);
@@ -69,6 +70,23 @@ async function readPrivateJson<T>(name: string): Promise<T | undefined> {
 	}
 }
 
+export async function replaceStateFile(temp: string, destination: string, platform = process.platform, move = rename): Promise<void> {
+	const delays = [10, 25, 50, 100, 200];
+	for (let attempt = 0; ; attempt++) {
+		try {
+			await move(temp, destination);
+			return;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			const delay = delays[attempt];
+			// Another process can briefly hold a Windows handle to the destination. Retry only the rename,
+			// never a provider request or a non-atomic replacement of the previous state.
+			if (platform !== "win32" || delay === undefined || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw error;
+			await sleep(delay);
+		}
+	}
+}
+
 async function writePrivateJson(name: string, value: unknown): Promise<void> {
 	const temp = `${name}.${randomUUID()}.tmp`;
 	const data = JSON.stringify(value);
@@ -81,7 +99,7 @@ async function writePrivateJson(name: string, value: unknown): Promise<void> {
 		} finally {
 			await file.close();
 		}
-		await rename(temp, name);
+		await replaceStateFile(temp, name);
 	} finally {
 		await rm(temp, { force: true });
 	}

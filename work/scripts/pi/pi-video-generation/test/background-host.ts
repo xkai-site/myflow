@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { drainVideoExecutor, sendVideoAction, videoTaskSnapshot } from "../src/background/client.ts";
 import { MAX_ACTIVE_TASKS, MAX_QUEUED_TASKS, RETENTION_MS, newTaskId, type SubmitVideo, type TaskRecord } from "../src/background/protocol.ts";
 import { createScheduler } from "../src/background/scheduler.ts";
-import { backgroundDir, publishEndpoint, readEndpoint, TaskStore } from "../src/background/state.ts";
+import { backgroundDir, publishEndpoint, readEndpoint, replaceStateFile, TaskStore } from "../src/background/state.ts";
 import { getTaskStorePath } from "../src/task-store.ts";
 import type { VideoGenerationConfig } from "../src/types.ts";
 import { downloadAndSaveVideo, writeVideoChunk } from "../src/video-files.ts";
@@ -112,7 +112,14 @@ await test("forced exit does not replay; legacy and interrupted task IDs are rec
 	const first = await start();
 	const payload = actions("interrupted");
 	const accepted = await sendVideoAction(agent, payload);
-	const running = await waitFor(async () => (await records()).find(item => item.id === accepted.id && item.phase === "running"));
+	const running = await waitFor(async () => {
+		const record = (await records()).find(item => item.id === accepted.id);
+		if (record?.phase === "running") return record;
+		if (record && !["queued", "submitting", "pending"].includes(record.phase)) {
+			assert.fail(`Expected running before forced exit; got ${record.phase}: ${record.detail ?? "no detail"}`);
+		}
+		return undefined;
+	});
 	const held = actions("hold-provider-receipt");
 	await sendVideoAction(agent, held);
 	await waitFor(async () => (await readFile(path.join(root, "requests.jsonl"), "utf8")).includes("hold-provider-receipt"));
@@ -188,6 +195,23 @@ await test("persistent acceptance is required; an already published file survive
 	assert.equal(polls, 1);
 	assert.equal(downloads, 1);
 	assert.equal((await resumed.dispatch({ action: "cancel", cwd, id: accepted.id })).phase, "succeeded");
+});
+
+await test("Windows task state replacement retries only the local rename and preserves permanent failures", async () => {
+	const locked = Object.assign(new Error("fixture target busy"), { code: "EPERM" });
+	const full = Object.assign(new Error("fixture disk full"), { code: "ENOSPC" });
+	const paths: [unknown, unknown][] = [];
+	await replaceStateFile("temporary", "destination", "win32", async (source, destination) => {
+		paths.push([source, destination]);
+		if (paths.length < 3) throw locked;
+	});
+	assert.deepEqual(paths, Array.from({ length: 3 }, () => ["temporary", "destination"]));
+	let failures = 0;
+	await assert.rejects(replaceStateFile("temporary", "destination", "win32", async () => {
+		failures++;
+		throw full;
+	}), { code: "ENOSPC" });
+	assert.equal(failures, 1);
 });
 
 await test("retention keeps an accepted ID while its submission timestamp is still valid", async t => {
