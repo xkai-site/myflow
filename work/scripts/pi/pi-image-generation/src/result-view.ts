@@ -18,11 +18,17 @@ const EXTENSIONS: Record<string, readonly string[]> = {
 // Persisted paths/model labels must not inject their own OSC 8 links or terminal controls.
 const plain = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
-/** Read once, before exposing a link. Validation describes this snapshot only;
- * an external process can still change the pathname/content after these checks.
- * Historical entries carry an absolute project path, not necessarily process.cwd().
- */
+/** Session history is metadata-only. Only an explicit preview may read the file. */
 export function createResultView(data: GeneratedImageEntryData | undefined, theme: Theme, modelName?: string): Container {
+	return resultView(data, theme, modelName, false);
+}
+
+/** Validate a fresh snapshot before exposing a link. The pathname/content may still change afterward. */
+export function createPreviewView(data: GeneratedImageEntryData | undefined, theme: Theme, modelName?: string): Container {
+	return resultView(data, theme, modelName, true);
+}
+
+function resultView(data: GeneratedImageEntryData | undefined, theme: Theme, modelName: string | undefined, previewRequested: boolean): Container {
 	const container = new Container();
 	const text = (content: () => string) => ({
 		render: (width: number) => new Text(content(), 0, 0).render(width),
@@ -54,6 +60,10 @@ export function createResultView(data: GeneratedImageEntryData | undefined, them
 			(entry.kind === "vector" && entry.mimeType !== "image/svg+xml") || (entry.kind === "animation" && entry.mimeType !== "image/gif")) {
 			throw new Error("stored image metadata/type mismatch");
 		}
+		if (!previewRequested) {
+			container.addChild(text(() => theme.fg("dim", "使用 /image --preview 校验并打开历史图片")));
+			return container;
+		}
 		const { bytes, gif } = readCheckedHistory(filePath, entry.mimeType);
 		// No URI/OSC 8 entry is created until filesystem and actual-content checks pass.
 		container.addChild(text(() => theme.fg("dim", "打开原图：Ctrl+点击链接，或复制 URL") + `\n${formatImageLink(filePath, theme)}`));
@@ -65,13 +75,18 @@ export function createResultView(data: GeneratedImageEntryData | undefined, them
 			container.addChild(text(() => theme.fg("dim", `GIF 动画：${gif.frames} 帧，${gif.width}x${gif.height}；终端不播放动画，请手动打开原文件`)));
 			return container;
 		}
-		const preview = new Image(bytes.toString("base64"), entry.mimeType,
-			{ fallbackColor: (value) => theme.fg("dim", value) },
-			{ filename: path.basename(filePath), maxWidthCells: 72, maxHeightCells: 28 });
+		const mimeType = entry.mimeType;
+		let preview: Image | undefined;
 		container.addChild(new Spacer(1));
 		container.addChild({
-			render: (width) => getCapabilities().images ? preview.render(width) : new Text(theme.fg("dim", "当前终端不支持图片预览"), 0, 0).render(width),
-			invalidate: () => preview.invalidate(),
+			render(width) {
+				if (!getCapabilities().images) return new Text(theme.fg("dim", "当前终端不支持图片预览"), 0, 0).render(width);
+				preview ??= new Image(bytes.toString("base64"), mimeType,
+					{ fallbackColor: (value) => theme.fg("dim", value) },
+					{ filename: path.basename(filePath), maxWidthCells: 72, maxHeightCells: 28 });
+				return preview.render(width);
+			},
+			invalidate: () => preview?.invalidate(),
 		});
 	} catch (error) {
 		warning(error instanceof Error ? error.message : "stored image check failed");

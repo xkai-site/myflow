@@ -239,9 +239,9 @@ export function assertNoUnimplementedNativeOptions(values: object, allowMarkup =
 	}
 }
 export interface NativeOutputOptions extends ImageOutputOptions { frameCount?: number; frameDurationMs?: number; markup?: unknown; markupPath?: string }
-export function normalizeNativeOutput(model: ImageModelConfig, values: NativeOutputOptions, task: ImageTask): NativeOutputOptions {
+export function normalizeNativeOutput(model: ImageModelConfig, values: NativeOutputOptions, task: ImageTask): Omit<NativeOutputOptions, "markup" | "markupPath"> {
 	assertNoUnimplementedNativeOptions(values, true);
-	const result: NativeOutputOptions = normalizeImageOutput(model, values, task);
+	const result: Omit<NativeOutputOptions, "markup" | "markupPath"> = normalizeImageOutput(model, values, task);
 	if (values.markup !== undefined || values.markupPath !== undefined) {
 		if (!model.nativeCapabilities?.markup?.enabled || task !== "edit") throw new Error("Markup is not enabled for editing by this model");
 		if (values.markup !== undefined && values.markupPath !== undefined) throw new Error("Specify only one markup input");

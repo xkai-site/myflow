@@ -117,14 +117,14 @@ export function mergeHeaders(
 	return headers;
 }
 
-export async function readJsonResponse(response: Response, maxBytes: number): Promise<unknown> {
-	if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid JSON response byte limit");
+async function readBoundedBody(response: Response, maxBytes: number, sizeError: string): Promise<Uint8Array> {
+	if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid response byte limit");
 	const contentLength = response.headers.get("content-length");
 	if (contentLength !== null) {
 		const declared = Number(contentLength);
 		if (Number.isFinite(declared) && declared > maxBytes) {
 			void response.body?.cancel().catch(() => {});
-			throw new Error("Provider response is too large");
+			throw new Error(sizeError);
 		}
 	}
 	let bytes = new Uint8Array(0);
@@ -137,7 +137,7 @@ export async function readJsonResponse(response: Response, maxBytes: number): Pr
 				const { value, done } = await reader.read();
 				if (done) { completed = true; break; }
 				// Count actual decoded bytes before copying; never trust Content-Length for allocation.
-				if (value.byteLength > maxBytes - received) throw new Error("Provider response is too large");
+				if (value.byteLength > maxBytes - received) throw new Error(sizeError);
 				const required = received + value.byteLength;
 				if (required > bytes.length) {
 					// Geometric growth bounds retained storage without keeping a list of tiny chunks
@@ -155,8 +155,14 @@ export async function readJsonResponse(response: Response, maxBytes: number): Pr
 			reader.releaseLock();
 		}
 	}
+	return bytes.subarray(0, received);
+}
+
+export async function readJsonResponse(response: Response, maxBytes: number): Promise<unknown> {
+	if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid JSON response byte limit");
+	const bytes = await readBoundedBody(response, maxBytes, "Provider response is too large");
 	try {
-		return JSON.parse(new TextDecoder().decode(bytes.subarray(0, received))) as unknown;
+		return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 	} catch {
 		throw new Error(`Provider returned invalid JSON (HTTP ${response.status})`);
 	}
@@ -184,14 +190,12 @@ export async function downloadImage(
 	if (parsed.protocol !== "https:") throw new Error("Provider returned a non-HTTPS image URL");
 	if (parsed.username || parsed.password) throw new Error("Provider returned an image URL with embedded credentials");
 	return imageHttpRequest(parsed, { signal: options.signal, redirect: "error" }, { ...options, operation: "download" }, async (response) => {
-		if (!response.ok) throw new Error(`Generated image download failed: HTTP ${response.status}`);
-		const contentLength = Number(response.headers.get("content-length"));
-		if (Number.isFinite(contentLength) && contentLength > options.maxBytes) {
-			throw new Error("Generated image download exceeds the size limit");
+		if (!response.ok) {
+			void response.body?.cancel().catch(() => {});
+			throw new Error(`Generated image download failed: HTTP ${response.status}`);
 		}
-		const bytes = new Uint8Array(await response.arrayBuffer());
+		const bytes = await readBoundedBody(response, options.maxBytes, "Generated image download exceeds the size limit");
 		if (bytes.length === 0) throw new Error("Generated image download is empty");
-		if (bytes.length > options.maxBytes) throw new Error("Generated image download exceeds the size limit");
 		return { bytes, contentType: response.headers.get("content-type")?.split(";", 1)[0].trim() ?? "" };
 	});
 }

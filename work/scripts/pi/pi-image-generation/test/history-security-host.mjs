@@ -7,7 +7,7 @@ import { svgXml } from './advanced-fixtures.ts';
 
 /** Real files and real Pi OSC 8 decoding. No auth/fetch or external viewers. */
 export async function runHistorySecurityHostChecks({ t, jiti, sdk, dir, themeModule }) {
- const { createResultView } = await jiti.import('../src/result-view.ts');
+ const { createPreviewView: createResultView } = await jiti.import('../src/result-view.ts');
  const { saveGeneratedImages } = await jiti.import('../src/image-files.ts');
  const { SVG_MAX_BYTES } = await jiti.import('../src/svg.ts');
  const { initTheme } = await import(sdk);
@@ -132,7 +132,7 @@ export async function runHistorySecurityHostChecks({ t, jiti, sdk, dir, themeMod
      });
      syncBuiltinESMExports();
      try {
-      const { createResultView: checkedView } = await jiti.import('../src/result-view.ts');
+      const { createPreviewView: checkedView } = await jiti.import('../src/result-view.ts');
       check(entry(link, mime), false, {}, checkedView);
      } finally { mock.mock.restore(); syncBuiltinESMExports(); }
      assert.ok(observations > 0, 'simulated lstat must actually be observed');
@@ -166,7 +166,7 @@ export async function runHistorySecurityHostChecks({ t, jiti, sdk, dir, themeMod
     });
     syncBuiltinESMExports();
     try {
-     const { createResultView: checkedView } = await jiti.import('../src/result-view.ts');
+     const { createPreviewView: checkedView } = await jiti.import('../src/result-view.ts');
      check(entry(p, 'image/svg+xml'), false, {}, checkedView);
     } finally { mock.mock.restore(); syncBuiltinESMExports(); }
     assert.equal(swapped, 1, 'race hook must actually run');
@@ -185,7 +185,7 @@ export async function runHistorySecurityHostChecks({ t, jiti, sdk, dir, themeMod
    const closing = t.mock.method(fs, 'closeSync', function(fd) { if (fd === tracked) closes++; return realClose.call(this, fd); });
    syncBuiltinESMExports();
    try {
-    const { createResultView: checkedView } = await jiti.import('../src/result-view.ts');
+    const { createPreviewView: checkedView } = await jiti.import('../src/result-view.ts');
     check(entry(p, 'image/svg+xml'), false, {}, checkedView);
    } finally { opens.mock.restore(); reading.mock.restore(); closing.mock.restore(); syncBuiltinESMExports(); }
    assert.ok(reads > 0); assert.equal(closes, 1); assert.equal(maximumRead, svg.length + 1);

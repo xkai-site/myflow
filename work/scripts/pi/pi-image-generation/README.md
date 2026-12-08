@@ -57,21 +57,26 @@ pi install .
 
 | 入口 | 行为 |
 | --- | --- |
-| TUI `/image` | 生成/编辑 → 提示词 → 账户 → 模型 → 参数 → 执行 |
+| TUI `/image` | 生成/编辑 → 提示词 → 账户 → 模型 → 参数 → 返回受理号 |
 | TUI `/image <prompt>` | 整段文本预填提示词，**不解析 RPC 选项** |
 | `/image --settings` | 账户管理，仅支持 TUI |
+| `/image --preview` | 在当前分支选择一张已保存的图片，校验后显示预览和原图链接，仅支持 TUI |
 | `/image --help`、`/image -h` | 用法、模型 key 与禁用状态 |
-| RPC `/image …` | 直接解析参数并请求，不打开向导 |
+| RPC `/image …` | 解析参数并返回受理号，不打开向导 |
+| `/image tasks`、`/image status ID` | 列出当前项目的任务，查询状态或取结果；首次取成品时在当前分支登记图片 |
+| `/image cancel ID` | 请求取消本机执行，不代表供应商已取消 |
 
 单账户或单模型自动选择；模型列表展示名称与定位，账户默认模型排在首项。参数菜单默认选中开始执行，只展示模型支持的选项，修改后保留已选值。
-Escape 在参数选择器中返回菜单，在其他步骤取消。透明背景不提供 JPEG，JPEG 不提供透明背景，不静默改写其他已选值。
+Escape 在参数选择器中返回菜单，在其他表单步骤取消；任务受理后用 `cancel` 而不是 Escape。透明背景不提供 JPEG，JPEG 不提供透明背景，不静默改写其他已选值。
 
 TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖入、引号或 `@path`；相对路径基于 Pi 当前项目。第一张为原图，其余为参考图。
+
+会话历史先显示路径和模型，不读取原图，也不会为未校验的文件显示链接。用 `/image --preview` 校验并打开一张图；Enter 或 Escape 关闭预览。终端不支持图片协议时仍显示已校验的原图链接，SVG 和 GIF 只提供链接、不在终端渲染。
 
 ## RPC 参数与结果
 
 ```text
-/image [model-key] [--size VALUE] [--quality VALUE] [--complexity VALUE] [--format VALUE] [--background VALUE] [--image PATH ...] [--markup PATH] [--] <prompt>
+/image [model-key] [--request-id ID] [--size VALUE] [--quality VALUE] [--complexity VALUE] [--format VALUE] [--background VALUE] [--image PATH ...] [--markup PATH] [--] <prompt>
 ```
 
 | 参数 | 当前行为 |
@@ -82,7 +87,8 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 | `--complexity` | 仅两款 2.6 支持 `low`、`medium`、`high`，默认 `high`；控制布局规划，不是画质 |
 | `--format` | 两款 2.5 和两款 2.6 支持 `png`（默认）、`jpeg`、`webp`；其他模型拒绝显式参数；实验格式见下节 |
 | `--background` | 同上四款支持 `auto`（默认）、`opaque`、`transparent`；JPEG 与透明互斥 |
-| `--image PATH` | 可重复，本地文件编辑，第一张为原图；不与附加图片混用 |
+| `--request-id ID` | 用原 ID 和相同参数重传原意图，不用 RPC 外层请求 ID 去重 |
+| `--image PATH` | 可重复，本地文件编辑，第一张为原图；不与附加图片混用；参考图合计不超过 48 MiB |
 | `--markup PATH` | 仅显式启用 Markup 的编辑任务；独立透明 PNG，不计入参考图，不可重复 |
 | `--` | 停止选项解析；提示词首词像模型 key 或选项时用于消歧 |
 
@@ -97,12 +103,15 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 ```
 
 编辑可把 `message` 换成 `/image openai-flare-26 --image 'original.png' -- 修改背景`；千问可用 `/image wan --size 2K -- 一只水彩橘猫`。
-等待上一操作完成再发送；忙碌时拒绝新请求，非 TUI 请求超时为 300 秒。按 LF 持续读取 stdout JSONL：
+**RPC 破坏性变化：生成命令只返回受理号，不再等待成品。** 按 LF 持续读取 stdout JSONL：
 
-- `response.id` 对应请求；`success: true` 只表示命令被处理/接受，**不代表图片成功**。
-- 结果来自 `type: "extension_ui_request"`、`method: "notify"`：`notifyType: "info"` 且消息以 `Saved N image(s):` 开头时，包含逐张绝对路径及完整 `file:///…` URL；错误为 `error`，忙碌等提示为 `warning`。
-- 通知不需回复，其 `id` 不是 prompt 请求 ID；请串行消费。命令不运行 LLM，不等待 `agent_end` 或读取最后一条 assistant 文本取图。
-- 文件位于 **Pi 所在机器**，`file:///` 不是公网下载地址，RPC 客户端须自行读取或传输。
+- `response.id` 对应外层 RPC 请求；`response.success: true` 只表示 Pi 处理了命令。串行消费请求和通知，从 `type: "extension_ui_request"`、`method: "notify"` 的 `Image task accepted: ID` 取任务号，再发 `/image status ID`。通知无需回复，通知 `id` 不是外层请求 ID。
+- `accepted`、`submitting` 和 `cancel_requested` 需要继续查询。状态通知以 `Saved 1 image(s):` 开头时返回绝对路径和 `file:///…`；文件在 **Pi 所在机器**，不是公网下载地址。命令不运行 LLM，不等待 `agent_end`。
+- 自动化应在首次提交前用 `` `${Date.now().toString(36)}.${randomUUID().replaceAll("-", "")}` ``（`node:crypto`）生成并保存 `--request-id`。回执不确定时，先查同一 Profile 和项目中的原 ID；若尚无记录，重传时仍用原 ID、原模型及原参数。已有记录只返回原任务，参数冲突会拒绝；超过七天的 ID 不会启动任务。不要因 `submission_unknown` 换 ID 重发。
+
+插件自带短时执行进程。每个 Profile 同时只接受一个图片任务，收尾前不释放锁，忙碌时拒绝新任务。执行超时为 300 秒，取消不撤回服务商已经收到的请求。已受理任务可跨 Pi 退出、切换或重载继续执行；执行端退出或机器重启后只查本地状态，不自动重放。已落盘而状态未提交时，查询会提示检查匹配任务 ID 的文件。去重依赖保留的本地任务记录，不是服务商的幂等保证；请勿清理在途或结果不明的记录。升级或回退前用 `tasks` 确认无在途任务。
+
+执行端从既有文件和启动环境读取本地图片 Key；仅需 Pi registry 时，才通过私有本机通道向当前会话取得本次请求的授权。OAuth 的读取、刷新和保存仍由 Pi 原生认证处理，不交接刷新令牌。任务记录不保存请求正文或凭据；Pi 输入事件已有的图片附件使用私有临时文件交接。
 
 ## 模型与配置
 
@@ -149,10 +158,10 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 | 配置或输入错误 | 修复配置后重载，核对 key、模型参数、格式组合及参考图限制 |
 | 格式不符 / 无 Alpha | 不保存、不自动重试；检查通道支持和上游结果，不能改后缀/MIME 修复 |
 | 保存失败 | 检查项目权限、空间及 `.pi`/输出目录是否为符号链接，不立即重新生成 |
-| 取消后仍忙碌 | 等待底层结算；永久挂起则退出，确认上游状态后再重启并决定是否重发 |
+| 取消后仍忙碌 | 用 `status` 等待执行端收尾；退出 Pi 不会解锁。提交结果不明时先核对服务商状态，不换 ID 自动重发 |
 
 诊断在项目 `.pi/image-generation-logs/`：失败通知含 `error-<uuid>.json` 路径；`success-<uuid>.json` 只代表 HTTP 读取/解析成功，不保证落盘。日志不自动清理，分享前检查脱敏，绝不分享 auth.json。
-修改启动环境后须重启 Pi，`/reload` 不重新继承 shell 环境。会话保存提示词、路径与元数据（非 Key/base64）；生成会将提示词与参考图发送给所选服务。请保护并按需排除图片、日志、会话和凭据的版本控制。
+修改启动环境后须重启 Pi，`/reload` 不重新继承 shell 环境。会话历史保存路径和元数据（非 Key/base64）；生成会将提示词与参考图发送给所选服务。请保护并按需排除图片、日志、会话和凭据的版本控制。
 
 ## 离线测试
 
@@ -163,7 +172,7 @@ npm test
 npm run test:host
 ```
 
-普通测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE、取消/忙碌/迟到响应，以及原生 TUI、历史链接与预览降级。
+测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE，以及原生 TUI、历史链接与预览降级。独立进程测试覆盖 Pi 退出后继续、同 ID 重传、回执丢失、取消/忙碌、迟到授权与发布失败。
 宿主测试使用完整的已安装 Pi 1.8.0 SDK 及依赖；`test/sdk.ts` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。
 
 模型顺序兼容检查（若环境变量原已设置，执行后恢复原值）：

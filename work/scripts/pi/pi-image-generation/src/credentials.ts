@@ -40,12 +40,18 @@ export async function getAccountStatus(provider: ImageProviderConfig, agentDir: 
 	}
 }
 
+export async function resolveLocalImageAuth(provider: ImageProviderConfig, agentDir: string, env: NodeJS.ProcessEnv = process.env): Promise<ResolvedImageAuth | undefined> {
+	if (provider.auth.type !== "api-key") return undefined;
+	const saved = await readSavedKey(agentDir, provider.id);
+	const key = saved ?? (env[provider.auth.env]?.trim() ? validateKey(env[provider.auth.env]!) : undefined);
+	return key ? { apiKey: key, baseUrl: QWEN_BASE_URL } : undefined;
+}
+
 export async function resolveImageAuth(provider: ImageProviderConfig, agentDir: string, registry: AuthRegistry, env: NodeJS.ProcessEnv = process.env): Promise<ResolvedImageAuth> {
-	if (provider.auth.type === "api-key") {
-		const saved = await readSavedKey(agentDir, provider.id);
-		const key = saved ?? (env[provider.auth.env]?.trim() ? validateKey(env[provider.auth.env]!) : undefined);
-		if (key) return { apiKey: key, baseUrl: QWEN_BASE_URL };
-	}
+	return await resolveLocalImageAuth(provider, agentDir, env) ?? await resolveRegistryImageAuth(provider, registry);
+}
+
+export async function resolveRegistryImageAuth(provider: ImageProviderConfig, registry: AuthRegistry): Promise<ResolvedImageAuth> {
 	const id = provider.auth.type === "provider" ? provider.auth.providerId : provider.auth.fallbackProviderId;
 	const registered = registry.getProvider(id);
 	if (!registered) throw new Error(provider.auth.type === "provider"

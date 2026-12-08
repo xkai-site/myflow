@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { GeneratedImage, InputImage, SavedImage } from "./types.ts";
 import type { ImageLimits } from "./model-config.ts";
@@ -36,29 +37,41 @@ export async function loadInputImages(
 	cwd: string,
 	filePaths: readonly string[],
 	limits: ImageLimits,
+	maxTotalBytes = Infinity,
 ): Promise<InputImage[]> {
 	if (filePaths.length > limits.maximum) throw new Error(`Model accepts at most ${limits.maximum} reference images`);
 	const images: InputImage[] = [];
+	let totalBytes = 0;
 	for (const [index, filePath] of filePaths.entries()) {
 		const absolutePath = path.isAbsolute(filePath) ? path.normalize(filePath) : path.resolve(cwd, filePath);
-		let fileStats: Awaited<ReturnType<typeof stat>>;
-		try {
-			fileStats = await stat(absolutePath);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-				throw new Error(`Reference image ${index + 1} does not exist: ${filePath}`);
-			}
+		const file = await open(absolutePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)).catch(error => {
+			if (error.code === "ENOENT") throw new Error(`Reference image ${index + 1} does not exist: ${filePath}`);
+			if (error.code === "EISDIR") throw new Error(`Reference image ${index + 1} is not a file: ${filePath}`);
 			throw error;
+		});
+		try {
+			const stats = await file.stat();
+			if (!stats.isFile()) throw new Error(`Reference image ${index + 1} is not a file: ${filePath}`);
+			const maxBytes = limits.maxBytes;
+			if (stats.size > maxBytes) throw new Error(`Reference image ${index + 1} exceeds the ${maxBytes} byte limit`);
+			totalBytes += stats.size;
+			if (totalBytes > maxTotalBytes) throw new Error(`Reference images exceed the ${maxTotalBytes} byte task budget`);
+			// Read from the checked descriptor and detect growth instead of following a replaced path.
+			const buffer = Buffer.alloc(stats.size + 1);
+			let count = 0;
+			while (count < buffer.length) {
+				const { bytesRead } = await file.read(buffer, count, buffer.length - count, null);
+				if (!bytesRead) break;
+				count += bytesRead;
+			}
+			if (count !== stats.size) throw new Error(`Reference image ${index + 1} changed while reading`);
+			const bytes = buffer.subarray(0, count);
+			const detected = detectImage(bytes);
+			if (!detected) throw new Error(`Reference image ${index + 1} has an unsupported file signature`);
+			images.push({ data: bytes.toString("base64"), mimeType: detected.mimeType });
+		} finally {
+			await file.close();
 		}
-		if (!fileStats.isFile()) throw new Error(`Reference image ${index + 1} is not a file: ${filePath}`);
-		const maxBytes = limits.maxBytes;
-		if (fileStats.size > maxBytes) {
-			throw new Error(`Reference image ${index + 1} exceeds the ${maxBytes} byte limit`);
-		}
-		const bytes = await readFile(absolutePath);
-		const detected = detectImage(bytes);
-		if (!detected) throw new Error(`Reference image ${index + 1} has an unsupported file signature`);
-		images.push({ data: bytes.toString("base64"), mimeType: detected.mimeType });
 	}
 	validateInputImages(images, limits);
 	return images;
@@ -179,6 +192,7 @@ export async function saveGeneratedImages(
 	model: string,
 	images: readonly GeneratedImage[],
 	signal?: AbortSignal,
+	taskId?: string,
 ): Promise<SavedImage[]> {
 	signal?.throwIfAborted();
 	if (images.length === 0) throw new Error("Provider returned no images");
@@ -192,7 +206,7 @@ export async function saveGeneratedImages(
 			const decoded = decodeGeneratedArtifact(image);
 			const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
 			const suffix = randomUUID().slice(0, 8);
-			const filename = `${timestamp}-${safeSlug(provider)}-${safeSlug(model)}-${suffix}.${decoded.extension}`;
+			const filename = `${taskId ? `${taskId}-` : ""}${timestamp}-${safeSlug(provider)}-${safeSlug(model)}-${suffix}.${decoded.extension}`;
 			const finalPath = path.join(outputDirectory, filename);
 			const temporaryPath = path.join(outputDirectory, `.${filename}.${randomUUID()}.tmp`);
 			try {

@@ -1,0 +1,251 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import test from "node:test";
+import { cancelImageTask, findImageArtifact, imageStatus, submitImageTask } from "../src/background/client.ts";
+import { newImageTaskId, RETENTION_MS } from "../src/background/protocol.ts";
+import { readEndpoint, stateDir, taskIds } from "../src/background/state.ts";
+import { resolveImageCommand } from "../src/command.ts";
+import { getCredentialPath, saveImageKey } from "../src/credentials.ts";
+import { readImageConfig } from "../src/model-config.ts";
+import { interceptWorker } from "./worker-fixture.mjs";
+
+const exec = promisify(execFile);
+const controller = fileURLToPath(new URL("./controller-fixture.mjs", import.meta.url));
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jh9kAAAAASUVORK5CYII=", "base64");
+const codex = `header.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture-account" } })).toString("base64url")}.signature`;
+const openaiAuth = async () => ({ apiKey: codex, baseUrl: "https://chatgpt.com/backend-api" });
+
+async function until(check, explain = async () => "") {
+	const deadline = performance.now() + 10_000;
+	while (performance.now() < deadline) {
+		const value = await check();
+		if (value) return value;
+		await sleep(15);
+	}
+	assert.fail(`Image fixture timed out: ${await explain()}`);
+}
+
+async function fixture(t) {
+	const root = await mkdtemp(path.join(await realpath(tmpdir()), "image-task-host-"));
+	const profile = path.join(root, "agent");
+	const cwd = path.join(root, "project");
+	await Promise.all([mkdir(profile), mkdir(cwd)]);
+	await writeFile(path.join(profile, "auth.json"), JSON.stringify({ "openai-codex": { type: "oauth", access: codex, refresh: "never-handoff-refresh", expires: Date.now() + 3_600_000 } }));
+	const calls = [];
+	const held = new Map();
+	const children = [];
+	const server = createServer(async (req, res) => {
+		const chunks = [];
+		for await (const chunk of req) chunks.push(chunk);
+		const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+		const prompt = body?.prompt ?? body?.input?.messages[0].content.at(-1).text;
+		const call = { method: req.method, prompt, body, pid: Number(req.headers["x-fixture-pid"]), url: req.headers["x-fixture-original"], auth: req.headers.authorization };
+		calls.push(call);
+		if (prompt?.startsWith("fixture-held") || prompt?.startsWith("fixture-ignore-abort")) await new Promise(resolve => { held.set(prompt, resolve); res.once("close", resolve); });
+		if (req.method === "GET") { res.writeHead(200, { "content-type": "image/png" }).end(png); return; }
+		res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(call.url.includes("dashscope") || call.url.includes("aliyuncs")
+			? { output: { choices: [{ message: { content: [{ image: "https://image.example.test/output" }] } }] } }
+			: { data: [{ b64_json: png.toString("base64") }] }));
+	});
+	await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+	const origin = `http://127.0.0.1:${server.address().port}`;
+	t.after(async () => {
+		for (const resolve of held.values()) resolve();
+		for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		server.closeAllConnections();
+		await new Promise(resolve => server.close(resolve));
+		await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+	});
+	const config = await readImageConfig();
+	const command = (prompt, model = "openai-flare-26", n = 0) => resolveImageCommand({ prompt, help: false }, config.models.find(item => item.key === model), n, config);
+	const pi = async (mode, ...commands) => {
+		const result = await exec(process.execPath, [controller, profile, cwd, mode, origin, ...commands], { timeout: 20_000, env: { ...process.env, PI_SKIP_VERSION_CHECK: "1" } });
+		return JSON.parse(result.stdout.trim().split("\n").at(-1));
+	};
+	const status = id => imageStatus(profile, cwd, id);
+	const phase = (id, expected) => until(async () => {
+		const record = await status(id);
+		return record.phase === expected ? record : undefined;
+	}, () => status(id).then(JSON.stringify));
+	const idle = () => until(async () => !await readEndpoint(stateDir(profile)));
+	return { profile, cwd, root, origin, children, calls, held, command, pi, status, phase, idle };
+}
+
+function accepted(notice) {
+	const id = /^Image task accepted: (\S+)/u.exec(notice)?.[1];
+	assert.ok(id, notice);
+	return id;
+}
+
+await test("standalone image worker survives real Pi TUI and RPC controllers, and replay does not send again", { timeout: 50_000 }, async t => {
+	const f = await fixture(t);
+	assert.deepEqual(await taskIds(stateDir(f.profile)), []);
+	const tui = await f.pi("tui", "/image fixture-held");
+	const id = accepted(tui.notices[0]);
+	assert.equal(tui.entries.length, 0);
+	await until(() => f.held.has("fixture-held"));
+	assert.equal(f.calls.length, 1);
+	assert.notEqual(tui.pid, f.calls[0].pid);
+	assert.match(f.calls[0].url, /^https:\/\/chatgpt\.com\/backend-api\/codex\/images\/generations$/u);
+	assert.equal(f.calls[0].auth, `Bearer ${codex}`);
+	const rpc = await f.pi("rpc", `/image status ${id}`, "/image openai-flare-26 busy-fixture");
+	assert.match(rpc.notices[0], /submitting/u);
+	assert.match(rpc.notices[1], /已有图片任务/u);
+	assert.equal(f.calls.length, 1);
+	f.held.get("fixture-held")();
+	const finished = await f.phase(id, "succeeded");
+	await f.idle();
+	const reopened = await f.pi("rpc", `/image status ${id}`, `/image status ${id}`);
+	assert.match(reopened.notices[0], /Saved 1 image\(s\):[\s\S]*file:\/\//u);
+	assert.equal(reopened.entries.length, 1);
+	assert.deepEqual(await readFile(finished.output.path), png);
+	const recordText = await readFile(path.join(stateDir(f.profile), `${id}.json`), "utf8");
+	assert.doesNotMatch(recordText, /fixture-held|never-handoff-refresh|signature/u);
+	await writeFile(finished.output.path, "changed fixture result");
+	const changed = await f.pi("rpc", `/image status ${id}`);
+	assert.match(changed.notices[0], /结果文件已丢失或变更/u);
+	assert.doesNotMatch(changed.notices[0], /file:\/\//u);
+	assert.equal(changed.entries.length, 0);
+
+	const stable = newImageTaskId();
+	const first = await f.pi("rpc", `/image openai --request-id ${stable} -- replay-fixture`);
+	assert.equal(accepted(first.notices[0]), stable);
+	await f.phase(stable, "succeeded");
+	const retry = await f.pi("rpc", `/image openai --request-id ${stable} -- replay-fixture`, `/image openai --request-id ${stable} -- another-intent`);
+	assert.equal(accepted(retry.notices[0]), stable);
+	assert.match(retry.notices[1], /conflicts/u);
+	assert.equal(f.calls.filter(call => call.prompt === "replay-fixture").length, 1);
+});
+
+await test("cancel keeps the lock until actual fetch settles; a killed executor never replays", { timeout: 35_000 }, async t => {
+	const f = await fixture(t);
+	const restore = interceptWorker(f.origin, f.children);
+	t.after(restore);
+	const submit = (command, id) => submitImageTask(f.profile, f.cwd, command, [], openaiAuth, id);
+	const held = await submit(f.command("fixture-ignore-abort"));
+	await until(() => f.held.has("fixture-ignore-abort"));
+	await cancelImageTask(f.profile, f.cwd, held.id);
+	assert.equal((await f.status(held.id)).phase, "cancel_requested");
+	await assert.rejects(submit(f.command("must not submit")), /已有图片任务/u);
+	f.held.get("fixture-ignore-abort")();
+	assert.equal((await f.phase(held.id, "submission_unknown")).output, undefined);
+	await f.idle();
+	assert.equal(f.calls.length, 1);
+
+	const cmd = f.command("fixture-held-kill");
+	const task = await submit(cmd);
+	await until(() => f.held.has("fixture-held-kill"));
+	assert.equal(f.children.at(-1).kill("SIGKILL"), true);
+	await f.phase(task.id, "submission_unknown");
+	assert.equal((await submit(cmd, task.id)).phase, "submission_unknown");
+	assert.equal(f.calls.length, 2);
+	await assert.rejects(submit(f.command("expired"), newImageTaskId(Date.now() - RETENTION_MS - 1000)), /expired/u);
+});
+
+await test("cancellation cannot release the lock while the dispatch receipt is still being written", { timeout: 20_000 }, async t => {
+	const f = await fixture(t);
+	t.after(interceptWorker(f.origin, f.children, { pauseDispatch: true }));
+	const submit = prompt => submitImageTask(f.profile, f.cwd, f.command(prompt), [], openaiAuth);
+	const task = await submit("cancel before dispatch");
+	const receiptPath = path.join(stateDir(f.profile), `${task.id}.json`);
+	await until(() => access(`${receiptPath}.paused`).then(() => true, error => {
+		if (error.code !== "ENOENT") throw error;
+		return false;
+	}));
+	await cancelImageTask(f.profile, f.cwd, task.id);
+	// Give a faulty worker time to report cancellation and release the lock before resuming its write.
+	await sleep(150);
+	assert.equal((await f.status(task.id)).phase, "cancel_requested");
+	await assert.rejects(submit("must not submit while receipt is held"), /已有图片任务/u);
+	await writeFile(`${receiptPath}.resume`, "");
+	await f.phase(task.id, "cancelled");
+	await f.idle();
+	assert.equal(f.calls.length, 0);
+});
+
+await test("file > environment > registry; attachment is handed off by file with a bounded receipt", { timeout: 30_000 }, async t => {
+	const f = await fixture(t);
+	const restore = interceptWorker(f.origin, f.children);
+	t.after(restore);
+	const envName = "PI_IMAGE_QWEN_API_KEY";
+	const old = process.env[envName];
+	t.after(() => { if (old === undefined) delete process.env[envName]; else process.env[envName] = old; });
+	process.env[envName] = "fixture-env";
+	await saveImageKey(f.profile, "qwen", "fixture-file");
+	let registry = 0;
+	const authorize = async () => { registry++; return { apiKey: "fixture-registry", baseUrl: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1" }; };
+	for (const source of ["file", "env", "registry"]) {
+		const images = [{ mimeType: "image/png", data: png.toString("base64") }];
+		const task = await submitImageTask(f.profile, f.cwd, f.command(source, "wan", 1), images, authorize);
+		await f.phase(task.id, "succeeded");
+		await f.idle();
+		const post = f.calls.find(call => call.prompt === source);
+		assert.equal(post.auth, `Bearer fixture-${source}`);
+		assert.match(post.url, /^https:\/\/token-plan\.cn-beijing\.maas\.aliyuncs\.com\/api\/v1\//u);
+		assert.equal(post.body.input.messages[0].content[0].image, `data:image/png;base64,${images[0].data}`);
+		assert.equal(registry, source === "registry" ? 1 : 0);
+		assert.ok(!(await readdir(stateDir(f.profile))).includes("references"));
+		if (source === "file") await rm(getCredentialPath(f.profile));
+		if (source === "env") delete process.env[envName];
+	}
+	assert.ok(f.calls.filter(call => call.method === "GET").every(call => call.auth === undefined));
+});
+
+await test("late native auth is not sent after controller cancellation; an expired token cannot generate", { timeout: 25_000 }, async t => {
+	const f = await fixture(t);
+	t.after(interceptWorker(f.origin, f.children));
+	const controller = new AbortController();
+	const entered = Promise.withResolvers();
+	const auth = Promise.withResolvers();
+	const cmd = f.command("late authorization must not generate");
+	const id = newImageTaskId();
+	const pending = submitImageTask(f.profile, f.cwd, cmd, [], () => { entered.resolve(); return auth.promise; }, id, controller.signal);
+	const rejected = assert.rejects(pending, /No confirmed image receipt/u);
+	await entered.promise;
+	controller.abort();
+	await rejected;
+	auth.resolve(await openaiAuth());
+	await until(() => f.children[0].exitCode !== null || f.children[0].signalCode !== null);
+	await assert.rejects(f.status(id), /找不到/u);
+	assert.equal(f.calls.length, 0);
+	const expired = `header.${Buffer.from(JSON.stringify({ exp: 1 })).toString("base64url")}.signature`;
+	const acceptedTask = await submitImageTask(f.profile, f.cwd, f.command("expired token"), [], async () => ({ apiKey: expired, baseUrl: "https://chatgpt.com/backend-api" }));
+	assert.match((await f.phase(acceptedTask.id, "failed")).detail, /expired before dispatch/u);
+	assert.equal(f.calls.length, 0);
+});
+
+await test("lost IPC receipt still accepts exactly once and same-ID retries do no provider work", { timeout: 25_000 }, async t => {
+	const f = await fixture(t);
+	t.after(interceptWorker(f.origin, f.children, { loseReceipt: true }));
+	const cmd = f.command("fixture-held-lost-receipt");
+	const id = newImageTaskId();
+	await assert.rejects(submitImageTask(f.profile, f.cwd, cmd, [], openaiAuth, id), new RegExp(id));
+	await until(() => f.held.has("fixture-held-lost-receipt"));
+	const replay = await submitImageTask(f.profile, f.cwd, cmd, [], async () => assert.fail("Replay acquired authorization"), id);
+	assert.equal(replay.id, id);
+	assert.equal(f.calls.length, 1);
+	f.held.get("fixture-held-lost-receipt")();
+	await f.phase(id, "succeeded");
+	await f.idle();
+});
+
+await test("published image survives final receipt failure without replay", { timeout: 20_000 }, async t => {
+	const f = await fixture(t);
+	t.after(interceptWorker(f.origin, f.children, { stateFailure: true }));
+	const cmd = f.command("fixture-publication");
+	const task = await submitImageTask(f.profile, f.cwd, cmd, [], openaiAuth);
+	const record = await f.phase(task.id, "submission_unknown");
+	await f.idle();
+	const file = await findImageArtifact(record);
+	assert.ok(file);
+	assert.deepEqual(await readFile(file), png);
+	assert.equal((await submitImageTask(f.profile, f.cwd, cmd, [], openaiAuth, task.id)).phase, "submission_unknown");
+	assert.equal(f.calls.length, 1);
+});

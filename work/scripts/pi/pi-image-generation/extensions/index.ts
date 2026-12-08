@@ -1,24 +1,30 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { BorderedLoader, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { matchesKey } from "@earendil-works/pi-tui";
+import { cancelImageTask, checkImageResult, findImageArtifact, imageStatus, imageTasks, submitImageTask } from "../src/background/client.ts";
 import { inferModelForSingleAccount, isImageCommand, parseImageCommand, resolveImageCommand, usageText } from "../src/command.ts";
-import { loadInputImages, parseReferenceImagePaths, validateInputImages } from "../src/image-files.ts";
+import { parseReferenceImagePaths } from "../src/image-files.ts";
 import { sanitizeError } from "../src/http.ts";
 import { readImageConfig, type ImageConfig, type ImageProviderConfig } from "../src/model-config.ts";
-import { generateAndSave } from "../src/runtime.ts";
 import { formatImageLink } from "../src/preview-link.ts";
-import { getAccountStatus, resolveImageAuth } from "../src/credentials.ts";
+import { getAccountStatus, resolveRegistryImageAuth } from "../src/credentials.ts";
 import { runAccountSettings } from "../src/account-settings.ts";
 import { selectItem, selectParameters } from "../src/tui-options.ts";
-import { createResultView } from "../src/result-view.ts";
+import { createPreviewView, createResultView } from "../src/result-view.ts";
 import type { GeneratedImageEntryData, GenerationOutcome, ResolvedImageCommand } from "../src/types.ts";
 
 const ENTRY_TYPE = "pi-image-generation";
-// A reload must not bypass a still-running request. No timer may release this execution lock.
-const TASK_STATE_KEY = Symbol.for("pi-image-generation.task-state");
-const processScope = globalThis as typeof globalThis & { [TASK_STATE_KEY]?: { busy: boolean; cancelling: boolean } };
-const taskState = processScope[TASK_STATE_KEY] ??= { busy: false, cancelling: false };
-export default async function imageGenerationExtension(pi: ExtensionAPI) {
+const controller = { submit: submitImageTask, list: imageTasks, status: imageStatus, cancel: cancelImageTask };
+type ImageController = typeof controller;
+
+export default function imageGenerationExtension(pi: ExtensionAPI) {
+	return registerImageCommands(pi, controller);
+}
+
+export async function registerImageCommands(pi: ExtensionAPI, tasks: ImageController) {
 	const agentDir = getAgentDir();
+	const session = new AbortController();
+	let busy = false;
 	let config: ImageConfig | undefined;
 	let configError: string | undefined;
 	try { config = await readImageConfig(); }
@@ -30,35 +36,103 @@ export default async function imageGenerationExtension(pi: ExtensionAPI) {
 		return createResultView(data, theme, model?.name);
 	});
 
+	async function submit(command: ResolvedImageCommand, images: readonly ImageContent[], ctx: ExtensionContext): Promise<void> {
+		const task = await tasks.submit(agentDir, ctx.cwd, command, images,
+			() => resolveRegistryImageAuth(command.providerConfig, ctx.modelRegistry), command.requestId, session.signal);
+		ctx.ui.notify(`Image task accepted: ${task.id} (${task.phase})\n/image status ${task.id}`, "info");
+	}
+
 	async function handle(args: string, images: readonly ImageContent[], ctx: ExtensionContext, wizard: boolean): Promise<void> {
-		if (taskState.busy || !ctx.isIdle()) {
-			ctx.ui.notify(taskState.cancelling
-				? "取消后的底层操作尚未结束。为避免重复请求，暂不能生成；若长期无响应，请退出 Pi，确认服务端状态后重启。/reload 不会解除此保护。"
-				: "当前操作尚未结束，请稍后再使用 /image", "warning");
-			return;
-		}
-		taskState.busy = true;
+		const input = args.trim();
 		try {
-			if (["--help", "-h"].includes(args.trim())) { ctx.ui.notify(usageText(config), "info"); return; }
-			if (args.trim() === "--settings") { await runAccountSettings(ctx, config, agentDir); return; }
-			if (!config) throw new Error(configError ?? "Image config is unavailable; fix models.jsonc and /reload");
-			if (wizard) await runImageWizard(pi, args, ctx, config, agentDir);
-			else await runRawImageRequest(pi, `/image ${args}`.trimEnd(), images, ctx, config, agentDir);
+			if (["--help", "-h"].includes(input)) { ctx.ui.notify(usageText(config), "info"); return; }
+			if (input === "tasks") {
+				const list = await tasks.list(agentDir, ctx.cwd);
+				ctx.ui.notify(list.length ? list.slice(0, 30).map(task => `${task.id} ${task.phase} ${task.model}`).join("\n") : "当前项目没有图片任务", "info");
+				return;
+			}
+			const action = /^(status|cancel)\s+(\S+)$/u.exec(input);
+			if (action?.[1] === "cancel") {
+				await tasks.cancel(agentDir, ctx.cwd, action[2]);
+				ctx.ui.notify(`已请求取消 ${action[2]}；这不代表服务商已取消。请查询状态。`, "info");
+				return;
+			}
+			if (action) {
+				const record = await tasks.status(agentDir, ctx.cwd, action[2]);
+				if (record.phase === "succeeded" && record.output) {
+					await checkImageResult(record, record.output);
+					const entry = { ...record.output, provider: record.provider, model: record.model, prompt: "", createdAt: record.createdAt };
+					const registered = ctx.sessionManager.getBranch().some(item => item.type === "custom" && item.customType === ENTRY_TYPE &&
+						(item.data as GeneratedImageEntryData | undefined)?.path === entry.path);
+					await publishOutcome(pi, ctx, { entries: [entry], texts: [] }, !registered);
+				} else {
+					const artifact = record.phase === "submission_unknown" ? await findImageArtifact(record) : undefined;
+					const hint = record.phase === "submission_unknown" ? "\n提交结果不明；请检查供应商，不要换 ID 重发。" : "";
+					ctx.ui.notify(`${record.id} ${record.phase}${record.detail ? `\n${record.detail}` : ""}${hint}${artifact ? `\n可能已落盘（尚未校验）：${artifact}` : ""}`, "info");
+				}
+				return;
+			}
+			if (input === "status" || input === "cancel" || /^(status|cancel)\s/u.test(input)) throw new Error("用法：/image status ID 或 /image cancel ID");
+			if (busy || !ctx.isIdle()) { ctx.ui.notify("当前操作尚未结束，请稍后再使用 /image", "warning"); return; }
+			busy = true;
+			try {
+				if (input === "--settings") { await runAccountSettings(ctx, config, agentDir); return; }
+				if (input === "--preview") { await showHistoryPreview(ctx, config); return; }
+				if (!config) throw new Error(configError ?? "Image config is unavailable; fix models.jsonc and /reload");
+				if (wizard) await runImageWizard(args, ctx, config, agentDir, submit);
+				else await runRawImageRequest(`/image ${args}`.trimEnd(), images, ctx, config, agentDir, submit);
+			} finally { busy = false; }
 		} catch (error) { ctx.ui.notify(sanitizeError(error instanceof Error ? error.message : "图片生成失败"), "error"); }
-		finally { taskState.cancelling = false; taskState.busy = false; }
 	}
 	pi.registerCommand("image", {
 		description: "生成或编辑图片，使用 --settings 管理账户",
 		handler: (args, ctx) => handle(args, [], ctx, ctx.mode === "tui"),
 	});
+	pi.on("session_shutdown", () => { session.abort(); });
 	pi.on("input", async (event, ctx) => {
 		if (!isImageCommand(event.text)) return { action: "continue" };
-		await handle(event.text.slice("/image".length).trim(), event.images ?? [], ctx, false);
+		const images = event.images ?? [];
+		await handle(event.text.slice("/image".length).trim(), images, ctx, ctx.mode === "tui" && images.length === 0);
 		return { action: "handled" };
 	});
 }
 
-async function runImageWizard(pi: ExtensionAPI, args: string, ctx: ExtensionContext, config: ImageConfig, agentDir: string): Promise<void> {
+async function showHistoryPreview(ctx: ExtensionContext, config?: ImageConfig): Promise<void> {
+	if (ctx.mode !== "tui") throw new Error("/image --preview 仅在 TUI 中可用");
+	const byPath = new Map<string, GeneratedImageEntryData>();
+	for (const entry of ctx.sessionManager.getBranch()) {
+		if (entry.type !== "custom" || entry.customType !== ENTRY_TYPE) continue;
+		const data = entry.data as GeneratedImageEntryData | undefined;
+		if (typeof data?.path === "string") byPath.set(data.path, data);
+	}
+	const paths = [...byPath.keys()].reverse();
+	if (!paths.length) {
+		ctx.ui.notify("当前分支没有已保存的图片", "info");
+		return;
+	}
+	// Do not pass terminal control characters from the session file to the choice UI.
+	const labels = paths.map((path, index) => `${index + 1}. ${path.replace(/[\u0000-\u001f\u007f-\u009f]/gu, "�")}`);
+	const selected = await ctx.ui.select("校验并预览历史图片", labels);
+	if (selected === undefined) return;
+	const index = labels.indexOf(selected);
+	if (index < 0) return;
+	const entry = byPath.get(paths[index]);
+	const modelName = config?.models.find(model => model.id === entry?.model && model.provider === entry?.provider)?.name;
+	await ctx.ui.custom<void>((_tui, theme, _keys, done) => {
+		const view = createPreviewView(entry, theme, modelName);
+		return {
+			render: width => view.render(width),
+			invalidate: () => view.invalidate(),
+			handleInput(input) {
+				if (matchesKey(input, "escape") || matchesKey(input, "enter")) done();
+			},
+		};
+	});
+}
+
+type Submit = (command: ResolvedImageCommand, images: readonly ImageContent[], ctx: ExtensionContext) => Promise<void>;
+
+async function runImageWizard(args: string, ctx: ExtensionContext, config: ImageConfig, agentDir: string, submit: Submit): Promise<void> {
 	let available = await getAvailableProviders(ctx, config, agentDir);
 	if (!available.length) {
 		ctx.ui.notify("尚未配置图片账户，请先完成账户设置", "warning");
@@ -80,81 +154,33 @@ async function runImageWizard(pi: ExtensionAPI, args: string, ctx: ExtensionCont
 	if (!provider) return notifyCancelled(ctx);
 	const model = await selectItem(ctx, "图片模型", candidates.filter((m) => m.provider === provider.id), provider.defaultModel);
 	if (!model) return notifyCancelled(ctx);
-	let inputImages: ImageContent[] = [];
+	let referencePaths: string[] | undefined;
 	if (task.key === "edit") {
 		const paths = await ctx.ui.editor("参考图路径（每行一个，可拖入文件）", "");
 		if (paths === undefined) return notifyCancelled(ctx);
-		const references = parseReferenceImagePaths(paths);
-		if (!references.length) throw new Error("编辑至少需要一张参考图");
-		inputImages = (await loadInputImages(ctx.cwd, references, model.inputImages)).map((image) => ({ type: "image", ...image }));
+		referencePaths = parseReferenceImagePaths(paths);
+		if (!referencePaths.length) throw new Error("编辑至少需要一张参考图");
+		if (referencePaths.length > model.inputImages.maximum) throw new Error(`Model accepts at most ${model.inputImages.maximum} reference images`);
 	}
 	const parameters = await selectParameters(ctx, model, task.key);
 	if (!parameters) return notifyCancelled(ctx);
-	const command = resolveImageCommand({ prompt, ...parameters, help: false }, model, inputImages.length, config);
-	await runImageGeneration(pi, command, inputImages, ctx, config, agentDir);
+	const command = resolveImageCommand({ prompt, ...parameters, referencePaths, help: false }, model, 0, config);
+	await submit(command, [], ctx);
 }
 
-async function runRawImageRequest(pi: ExtensionAPI, text: string, images: readonly ImageContent[], ctx: ExtensionContext, config: ImageConfig, agentDir: string): Promise<void> {
+async function runRawImageRequest(text: string, images: readonly ImageContent[], ctx: ExtensionContext, config: ImageConfig, agentDir: string, submit: Submit): Promise<void> {
 	const parsed = parseImageCommand(text, config);
 	if (parsed.help || !parsed.prompt) { ctx.ui.notify(usageText(config), parsed.help ? "info" : "warning"); return; }
 	let model = parsed.modelKey ? config.models.find((m) => m.key === parsed.modelKey) : undefined;
 	// Explicit selectors can fail parameter validation even before account-status lookup.
 	let command = model ? resolveImageCommand(parsed, model, images.length, config) : undefined;
-	const available = await getAvailableProviders(ctx, config, agentDir);
-	if (!model) model = inferModelForSingleAccount(config, available.map((p) => p.id));
-	if (!model) throw new Error(available.length ? "Multiple image accounts configured; specify a model key from /image --help" : "No image account configured");
-	if (!available.some((p) => p.id === model.provider)) throw new Error("Selected image account is not configured");
-	command ??= resolveImageCommand(parsed, model, images.length, config);
-	validateInputImages(images, model.inputImages);
-	await runImageGeneration(pi, command, images, ctx, config, agentDir);
-}
-
-async function runImageGeneration(pi: ExtensionAPI, command: ResolvedImageCommand, images: readonly ImageContent[], ctx: ExtensionContext, config: ImageConfig, agentDir: string): Promise<void> {
-	const generate = (signal: AbortSignal) => generateAndSave(config, command, images, ctx.cwd,
-		() => resolveImageAuth(command.providerConfig, agentDir, ctx.modelRegistry), signal);
-	if (ctx.mode !== "tui") {
-		await publishOutcome(pi, ctx, await generate(AbortSignal.timeout(300_000)));
-		return;
+	if (!command) {
+		const available = await getAvailableProviders(ctx, config, agentDir);
+		model = inferModelForSingleAccount(config, available.map((p) => p.id));
+		if (!model) throw new Error(available.length ? "Multiple image accounts configured; specify a model key from /image --help" : "No image account configured");
+		command = resolveImageCommand(parsed, model, images.length, config);
 	}
-	let pending: Promise<void> | undefined;
-	let settled = false;
-	const teardown = new AbortController();
-	try {
-		const result = await ctx.ui.custom<GenerationOutcome | { error: string } | null>((tui, theme, _keybindings, done) => {
-			const loader = new BorderedLoader(tui, theme, `${images.length ? "正在编辑" : "正在生成"}：${command.modelConfig.name}`);
-			const signal = AbortSignal.any([loader.signal, teardown.signal]);
-			const finish = (value: GenerationOutcome | { error: string } | null) => {
-				if (settled) return;
-				settled = true; done(value);
-			};
-			loader.onAbort = () => {
-				if (settled) return;
-				taskState.cancelling = true;
-				finish(null);
-			};
-			pending = generate(signal).then((outcome) => {
-				if (signal.aborted) finish(null);
-				else finish(outcome);
-			}).catch((error: unknown) => {
-				if (signal.aborted) finish(null);
-				else finish({ error: sanitizeError(error instanceof Error ? error.message : "图片生成失败") });
-			});
-			return loader;
-		});
-		if (!result) {
-			ctx.ui.notify("已取消图片生成，正在等待底层操作结束；期间不会接受新任务。", "info");
-			return;
-		}
-		if ("error" in result) throw new Error(result.error);
-		await publishOutcome(pi, ctx, result);
-	} finally {
-		// UI completion/teardown is not execution completion, including a rejected custom UI.
-		// Never release the caller's lock while HTTP/filesystem work can still run.
-		if (!settled && pending) taskState.cancelling = true;
-		settled = true;
-		teardown.abort();
-		await pending;
-	}
+	await submit(command, images, ctx);
 }
 
 async function getAvailableProviders(ctx: ExtensionContext, config: ImageConfig, agentDir: string): Promise<ImageProviderConfig[]> {
@@ -165,9 +191,9 @@ async function getAvailableProviders(ctx: ExtensionContext, config: ImageConfig,
 	return config.providers.filter((_provider, index) => statuses[index].configured);
 }
 function notifyCancelled(ctx: ExtensionContext): void { ctx.ui.notify("已取消图片生成", "info"); }
-export async function publishOutcome(pi: ExtensionAPI, ctx: ExtensionContext, outcome: GenerationOutcome): Promise<void> {
-	for (const entry of outcome.entries) pi.appendEntry(ENTRY_TYPE, entry);
-	// TUI already renders a durable link per image. Non-TUI consumers need plain URLs.
+export async function publishOutcome(pi: ExtensionAPI, ctx: ExtensionContext, outcome: GenerationOutcome, append = true): Promise<void> {
+	if (append) for (const entry of outcome.entries) pi.appendEntry(ENTRY_TYPE, entry);
+	// TUI history offers explicit preview. Non-TUI consumers get plain URLs for the new, checked output.
 	const links = ctx.mode !== "tui" && outcome.entries.length
 		? `\n\nOpen original image(s) (open manually):\n${outcome.entries.map((entry) => formatImageLink(entry.path)).join("\n")}` : "";
 	ctx.ui.notify(ctx.mode === "tui" ? `已保存 ${outcome.entries.length} 张图片` : `Saved ${outcome.entries.length} image(s):\n${outcome.entries.map((entry) => entry.path).join("\n")}${links}`, "info");

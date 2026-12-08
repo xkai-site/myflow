@@ -41,6 +41,41 @@ try {
   assert.equal(auth.apiKey,'offline-qwen-key');
   assert.equal(auth.baseUrl,'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1');
  });
+ await t.test('native Codex registry refreshes expired auth and projects only request credentials', async () => {
+  const {ModelRegistry,ModelRuntime}=await import(sdk);
+  const {resolveImageAuth}=await jiti.import('../src/credentials.ts');
+  const authPath=path.join(dir,'codex-auth.json');
+  const id='openai-codex';
+  const account='synthetic-account';
+  const access=`header.${Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:account}})).toString('base64')}.signature`;
+  await writeFile(authPath,JSON.stringify({[id]:{type:'oauth',access:'fixture-expired',refresh:'fixture-old-refresh',expires:1}}));
+  let refreshes=0;
+  const blockedFetch=globalThis.fetch;
+  globalThis.fetch=async (url,request)=>{
+   assert.equal(String(url),'https://auth.openai.com/oauth/token');
+   assert.equal(request.method,'POST');
+   assert.equal(request.body.get('refresh_token'),'fixture-old-refresh');
+   refreshes++;
+   return Response.json({access_token:access,refresh_token:'fixture-rotated-refresh',expires_in:3600});
+  };
+  try {
+   const runtime=await ModelRuntime.create({authPath,modelsPath:null,
+    modelsStorePath:path.join(dir,'codex-models-store.json'),allowModelNetwork:false,refreshOnCreate:false});
+   const registry=new ModelRegistry(runtime);
+   const provider=config.providers.find(provider=>provider.id==='openai');
+   for(let i=0;i<2;i++){
+    const requestAuth=await resolveImageAuth(provider,dir,registry,{});
+    assert.equal(requestAuth.apiKey,access);
+    assert.equal(requestAuth.baseUrl,'https://chatgpt.com/backend-api/codex');
+    assert.doesNotMatch(JSON.stringify(requestAuth),/fixture-.*refresh/);
+   }
+   assert.equal(refreshes,1);
+   assert.equal(JSON.parse(await readFile(authPath,'utf8'))[id].refresh,'fixture-rotated-refresh');
+   await runtime.logout(id);
+   await assert.rejects(resolveImageAuth(provider,dir,registry,{}),/No credential/);
+   assert.equal(refreshes,1);
+  } finally {globalThis.fetch=blockedFetch;}
+ });
  // Exercise the actual enabled catalog; do not force model flags to make tests pass.
  const enabledModels=config.models.filter(model=>model.enabled!==false);
  const bytes=Buffer.from([137,80,78,71,13,10,26,10]);
@@ -114,7 +149,7 @@ try {
   const text=await readFile(path.join(dir,'.pi','image-generation-logs',filename),'utf8');
   assert.match(text,/UND_ERR_CONNECT_TIMEOUT/);assert.doesNotMatch(text,/PRIVATE_DIAGNOSTIC_PROMPT|signature/);
  }
- const {default:extension,publishOutcome}=await jiti.import('../extensions/index.ts');
+ const {default:extension,publishOutcome,registerImageCommands}=await jiti.import('../extensions/index.ts');
  let handler;const notices=[];const entries=[];const renderers=new Map();
  const pi={registerEntryRenderer(type,renderer){renderers.set(type,renderer);},registerCommand(_name,command){handler=command.handler;},on(){},appendEntry(type,data){entries.push({type,data});}};
  await extension(pi);
@@ -147,7 +182,8 @@ try {
   }
   assert.ok(questions.some(q=>q.title===`${config.models.find(m=>m.key===key).name} - 参数`),`${key} must be selectable`);
  }
- // RPC notification retains concrete causes and an existing log path, without auto-retrying.
+ // Keep the controller's diagnostic rendering tested separately from the cross-process fixture.
+ await registerImageCommands(pi,{submit:(_agent,cwd,command,images,authorize,_id,signal)=>generateAndSave(config,command,images,cwd,authorize,signal,globalThis.fetch)});
  const failureCwd=path.join(dir,'rpc-failure');let failedCalls=0;
  globalThis.fetch=async()=>{failedCalls++;throw new TypeError('fetch failed',{cause:Object.assign(new Error('DNS lookup failed'),{code:'ENOTFOUND',syscall:'getaddrinfo'})});};
  await handler('openai PRIVATE_RPC_PROMPT',{...ctx,cwd:failureCwd,modelRegistry:{
@@ -188,15 +224,29 @@ try {
  assert.ok(notices.at(-1).includes(`Saved ${expectedImageCount} image`));
  assert.doesNotMatch(notices.at(-1),/\x1b|Browser preview|\.html/); // RPC stays plain text.
  assert.deepEqual((await readdir(outputDir)).sort(),outputFilesBefore);
- // Reloaded renderer derives links from persisted paths; historical gallery metadata is ignored.
+ // Reloaded history is text-only; the explicit preview validates just the selected file.
  await extension(pi);
  const theme={fg:(color,text)=>color==='mdLink'?`\x1b[94m${text}\x1b[39m`:text,underline:(text)=>`\x1b[4m${text}\x1b[24m`};
  const renderer=renderers.get('pi-image-generation');
+ const {createPreviewView}=await jiti.import('../src/result-view.ts');
  for(const data of [entries[0].data,{...entries[0].data,galleryPath:legacyGalleryPath}]){
   const rendered=renderer({data:JSON.parse(JSON.stringify(data))},{},theme).render(1000).join('\n');
-  assert.ok(rendered.includes(imageUrl));
-  assert.doesNotMatch(rendered,/Browser preview|\.html/);
+  assert.match(rendered,/\/image --preview/);
+  assert.ok(rendered.includes(data.path));
+  assert.doesNotMatch(rendered,/file:\/\/|\x1b\]8;|\.html/);
  }
+ let previewClosed=false;
+ const previewNotices=notices.length;
+ await handler('--preview',{...ctx,mode:'tui',sessionManager:{getBranch:()=>entries.map(entry=>({type:'custom',customType:entry.type,data:entry.data}))},ui:{...ctx.ui,
+  select:async(_title,options)=>options.find(option=>option.endsWith(generatedEntries[0].path)),
+  custom:async factory=>{
+   const view=factory({},theme,{},()=>{previewClosed=true;});
+   assert.ok(view.render(1000).join('\n').includes(imageUrl));
+   view.handleInput('\r');
+  },
+ }});
+ assert.equal(notices.length,previewNotices);
+ assert.equal(previewClosed,true);
  // Publication no longer needs a writable cwd and cannot fail while creating a preview file.
  const noticeCount=notices.length;
  await publishOutcome(pi,{...ctx,cwd:generatedEntries[0].path},{entries:[generatedEntries[0]],texts:[]});
@@ -209,7 +259,7 @@ try {
  const corruptPath=path.join(outputDir,'corrupt.png');
  await writeFile(corruptPath,'not an image');
  for(const filePath of [path.join(outputDir,'missing.png'),corruptPath]){
-  const rendered=renderer({data:{...generatedEntries[0],path:filePath}},{},theme).render(1000).join('\n');
+  const rendered=createPreviewView({...generatedEntries[0],path:filePath},theme).render(1000).join('\n');
   assert.match(rendered,/图片预览不可用/);
   assert.ok(rendered.includes(filePath));
   assert.ok(!rendered.includes(pathToFileURL(filePath).href));assert.doesNotMatch(rendered,/\x1b\]8;/);
@@ -249,19 +299,19 @@ try {
     assert.equal(getOsc8LinkAtColumn(line+' AFTER',width),undefined);
    }
   }
-  const component=renderer({data:entries[0].data},{},theme);
+  const component=createPreviewView(entries[0].data,theme);
   const linkLine=component.render(1000).find(line=>stripTerminalSequences(line).startsWith('file:///'));
   assert.equal(getOsc8LinkAtColumn(linkLine,0),imageUrl);
   assert.ok(linkLine.includes('\x1b[94m'));
   // A theme refresh must recompute styles rather than reuse pre-styled cached text.
   const changedTheme={...theme};
-  const themedComponent=renderer({data:entries[0].data},{},changedTheme);
+  const themedComponent=createPreviewView(entries[0].data,changedTheme);
   themedComponent.render(1000);
   changedTheme.fg=(color,text)=>color==='mdLink'?`\x1b[96m${text}\x1b[39m`:text;
   themedComponent.invalidate();
   assert.ok(themedComponent.render(1000).join('\n').includes('\x1b[96m'));
-  // Single and batch results display one original link PER image across the TUI
-  // entries + notification, including when hyperlinks are unsupported.
+  // The explicit preview displays one original link, including when hyperlinks are unsupported.
+  // Neither the normal history entries nor the completion notification expose one.
   for(const hyperlinks of [true,false]){
    setCapabilities({images:null,trueColor:true,hyperlinks});
    for(const batch of [[generatedEntries[0]],generatedEntries]){
@@ -273,8 +323,10 @@ try {
     assert.equal(notices.at(-1),`已保存 ${batch.length} 张图片`);
     for(const entry of batch)assert.ok(!notices.at(-1).includes(entry.path));
     assert.ok(published.every(entry=>!('galleryPath' in entry.data)));
-    const rendered=published.flatMap(entry=>renderer({data:entry.data},{},theme).render(1000));
-    const visible=[...rendered,notices.at(-1)].map(stripTerminalSequences).join('\n');
+    const history=published.flatMap(entry=>renderer({data:entry.data},{},theme).render(1000));
+    assert.doesNotMatch(history.join('\n')+notices.at(-1),/file:\/\/|\x1b\]8;/);
+    const rendered=published.flatMap(entry=>createPreviewView(entry.data,theme).render(1000));
+    const visible=rendered.map(stripTerminalSequences).join('\n');
     assert.equal(visible.split('打开原图').length-1,batch.length);
     assert.doesNotMatch(visible,/Browser preview|\.html/);
     for(const entry of batch){
