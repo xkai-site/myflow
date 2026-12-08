@@ -25,6 +25,7 @@
 
 import "./fixtures/isolate-keyring.cjs";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHmac } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -32,6 +33,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { readSdkVersion, resolveSdkEntry, sdkUrl } from "./sdk-path.ts";
 
 const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -1889,6 +1891,47 @@ await s6.dispose();
 // ---------------------------------------------------------------------------
 // Host 10: webhook end to end - adding a channel means one new file, one registry line and one config entry
 // ---------------------------------------------------------------------------
+
+await step("真实 Pi Webhook 代理：环境删除或替换后仍用原 CONNECT；NO_PROXY 仍可跳过", async () => {
+  const posts = [];
+  const connects = [];
+  const sink = http.createServer((req, res) => {
+    posts.push(req.method);
+    req.resume();
+    res.writeHead(204).end();
+  });
+  sink.on("connect", (_req, socket) => {
+    posts.push("unexpected CONNECT");
+    socket.destroy();
+  });
+  const proxy = http.createServer();
+  proxy.on("connect", (req, socket) => {
+    connects.push(req.headers["proxy-authorization"]);
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+  });
+  const listen = server => new Promise(resolve => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
+  const networkLog = path.join(TMP, "proxy-worker-network.jsonl");
+  try {
+    const sinkPort = await listen(sink);
+    const proxyPort = await listen(proxy);
+    const fixture = path.join(PLUGIN_DIR, "test", "fixtures", "proxy-host.mjs");
+    await promisify(execFile)(process.execPath, [fixture, `http://127.0.0.1:${sinkPort}/hook?token=synthetic-query`, "pi", networkLog], {
+      timeout: 12_000, cwd: TMP, env: { ...process.env, HOME: TMP, USERPROFILE: TMP, PI_CODING_AGENT_DIR: TMP,
+        NODE_OPTIONS: "", NODE_USE_ENV_PROXY: "", NODE_EXTRA_CA_CERTS: "", NO_PROXY: "", no_proxy: "", ALL_PROXY: "", all_proxy: "",
+        NOTIFY_TEST_PI_DISPATCHER: new URL("./core/http-dispatcher.js", sdkUrl(sdkEntry)).href,
+        NOTIFY_TEST_PI_PROXY: `http://fixture-proxy-user:fixture-proxy-password@127.0.0.1:${proxyPort}` },
+    });
+    const auth = `Basic ${Buffer.from("fixture-proxy-user:fixture-proxy-password").toString("base64")}`;
+    assert.deepEqual(connects, Array(6).fill(auth));
+    assert.deepEqual(posts, ["POST", "POST"], "only the two explicit NO_PROXY sends bypass CONNECT");
+    assert.equal(fs.existsSync(networkLog), false);
+  } finally {
+    for (const server of [proxy, sink]) {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+});
 
 const hookRequests = [];
 const heldMachineRequest = Promise.withResolvers();

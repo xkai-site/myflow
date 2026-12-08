@@ -4,6 +4,7 @@ import type { Logger, Notifier, NotificationRequest } from "../types.ts";
 import { createMailSender, type MailSender } from "../mail/sender.ts";
 import type { CredentialIssue, QqCredentials } from "../mail/credentials.ts";
 import { escapeHtml, renderMailMarkdown } from "../mail/markdown.ts";
+import { emailOptionProblems } from "../mail/options.ts";
 import { createQqSmtpSender, SmtpCredentialError, validateQqSmtp } from "../mail/smtp.ts";
 
 const MAX_DEDUPE_KEYS = 512;
@@ -28,17 +29,17 @@ function parseOptions(raw: Record<string, unknown>) {
   return {
     from: typeof raw.from === "string" ? raw.from.trim() : "",
     to: Array.isArray(raw.to) ? [...new Set(raw.to.filter((value): value is string => typeof value === "string").map((value) => value.trim()))] : [],
-    subjectPrefix: typeof raw.subjectPrefix === "string" ? raw.subjectPrefix : "[Pi]",
   };
 }
 
 export function validateEmailOptions(raw: unknown): string | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "邮箱 options 必须是对象";
   const options = raw as Record<string, unknown>;
-  const supplied = parseOptions(options);
-  if (!supplied.from || !supplied.to.length) return "缺少发件邮箱或收件邮箱";
-  if (supplied.to.some(address => !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(address))) return "收件邮箱格式无效";
-  return validateQqSmtp({ ...supplied, transport: options.transport });
+  const [problem] = emailOptionProblems(options);
+  if (problem) return problem.message;
+  if (!options.from || !Array.isArray(options.to) || !options.to.length) return "缺少发件邮箱或收件邮箱";
+  if (options.transport === undefined) return "缺少邮箱 transport 配置";
+  return validateQqSmtp(options);
 }
 
 export function createEmailNotifier(
@@ -49,8 +50,8 @@ export function createEmailNotifier(
 ): Notifier {
   const sender = deps.sender ?? createMailSender(options, (value, timeoutMs) => createQqSmtpSender(value, { credentials: deps.credentials!, timeoutMs }), deps.timeoutMs);
   const acceptedByKey = new Map<string, Set<string>>();
-  const parsed = parseOptions(options);
-  const format = (req: NotificationRequest) => formatMail(req, parsed.subjectPrefix);
+  const subjectPrefix = typeof options.subjectPrefix === "string" ? options.subjectPrefix : "[Pi]";
+  const format = (req: NotificationRequest) => formatMail(req, subjectPrefix);
   return {
     id,
     type: "email",
@@ -60,7 +61,9 @@ export function createEmailNotifier(
     format,
     async send(req, signal) {
       if (signal.aborted) throw new Error("邮箱发送已取消");
-      if (validateQqSmtp({ ...parsed, transport: options.transport })) throw new Error("邮箱参数不可用，请检查地址与传输配置");
+      const invalid = validateEmailOptions(options);
+      if (invalid) throw new Error(invalid);
+      const parsed = parseOptions(options);
       const content = format(req);
       const accepted = acceptedByKey.get(req.dedupeKey) ?? new Set(deps.receipts?.accepted);
       acceptedByKey.delete(req.dedupeKey);

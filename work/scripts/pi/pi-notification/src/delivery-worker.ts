@@ -1,5 +1,5 @@
 import { POLICY_ERROR } from "./delivery-policy.ts";
-import type { Attempt, AttemptResult, Reply } from "./delivery-process.ts";
+import type { AttemptResult, Reply, WorkerAttempt } from "./delivery-process.ts";
 import { sanitizeError } from "./log.ts";
 import type { Logger } from "./types.ts";
 
@@ -13,13 +13,21 @@ function send(reply: Reply): void {
   process.send!(reply, error => { if (error) process.exit(1); });
 }
 
-async function deliver(attempt: Attempt): Promise<void> {
+async function deliver(attempt: WorkerAttempt): Promise<void> {
   if (process.env.NODE_EXTRA_CA_CERTS) {
     const { getCACertificates } = await import("node:tls");
     // Node only warns if it cannot load extra CAs. Do not send with fallback trust roots.
     if (getCACertificates("extra").length === 0) throw new Error(POLICY_ERROR);
   }
   if (attempt.type === "webhook") {
+    if (attempt.proxy) {
+      const { EnvHttpProxyAgent, setGlobalDispatcher } = await import("undici");
+      try {
+        setGlobalDispatcher(new EnvHttpProxyAgent({ ...attempt.proxy, allowH2: false, proxyTunnel: true }));
+      } catch {
+        throw new Error(POLICY_ERROR); // Undici constructor diagnostics can contain the proxy URL.
+      }
+    }
     const { createWebhookNotifier } = await import("./providers/webhook.ts");
     await createWebhookNotifier(attempt.id, attempt.options, { log }).send(attempt.request, controller.signal);
     return;
@@ -42,7 +50,7 @@ async function deliver(attempt: Attempt): Promise<void> {
 if (process.send) {
   // Parent death or session invalidation must not leave a mail/HTTP transport running.
   process.once("disconnect", () => process.exit(1));
-  process.once("message", async (attempt: Attempt) => {
+  process.once("message", async (attempt: WorkerAttempt) => {
     let result: AttemptResult;
     try {
       await deliver(attempt);

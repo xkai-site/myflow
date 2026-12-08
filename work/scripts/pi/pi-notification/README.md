@@ -140,7 +140,7 @@ pi -e ./extensions/index.ts
 
 ### 本机通知
 
-自动选择 Windows toast、kitty OSC 99 或其它终端的 OSC 777。始终发送简要内容，标题尽量保留关键字段；实际可见宽度由终端或系统决定。macOS 不提供原生横幅。
+自动选择 Windows toast、kitty OSC 99 或其它终端的 OSC 777。始终发送简要内容，标题尽量保留关键字段；实际可见宽度由终端或系统决定。Windows toast 超时且显示结果不明时，不重试以免重复弹出。macOS 不提供原生横幅。
 
 非 TTY 默认不发本机通知，避免污染 print/json 的 stdout 或意外弹窗。显式指定 `PI_NOTIFY_CHANNEL=toast` 可在非 TTY 下使用系统通知，不写 stdout。
 
@@ -211,7 +211,7 @@ pi -e ./extensions/index.ts
 | 使用默认值、恢复内置默认 | 只恢复所选项；恢复邮箱内置开关为关闭 | 只在所选项是路由时修改 |
 | 配置重新加载 | 按文件及会话覆盖重新求值；新开启邮箱同样检查前置条件，缺项不启用并提示 | 仅应用显式配置，不因授权/测试失败改写 |
 
-启动或重新加载时，文件中声明开启但缺少前置条件的邮箱不会在当前实例启用，并明确提示；文件声明和路由不被改写。运行中已开启的邮箱若丢失凭据，投递前校验阻止发送并报告不可用；重新开启、使用默认和重新加载不能绕过检查。启用检查只在本地检查配置与凭据状态，不连接 SMTP 验证 QQ 端授权是否已撤销。内容模式不改变通知规则、路由、去重、重试或逐收件人接受记账。
+启动或重新加载时，文件中声明开启但缺少前置条件的邮箱不会在当前实例启用，并明确提示；文件声明和路由不被改写。运行中已开启的邮箱若丢失凭据，投递前校验阻止发送并报告不可用；重新开启、使用默认和重新加载不能绕过检查。启用检查只在本地检查配置与凭据状态，不连接 SMTP 验证 QQ 端授权是否已撤销。自定义邮箱渠道也会拒绝整个不合法的收件人列表，不会只向其中的有效地址投递。内容模式不改变通知规则、路由、去重、重试或逐收件人接受记账。
 
 #### 模块边界
 
@@ -241,7 +241,7 @@ pi -e ./extensions/index.ts
 
 Webhook 保留 v1 字段与投递契约，发送经过规则筛选的简要标题与正文；即使选择 `full`，也不附上下文使用率或回复原文。`title` / `body` 是展示文案，自动化请使用 `event`、`level` 等结构化字段。Webhook 与下方消息 API 是不同契约。
 
-人类 Webhook 子进程使用 Node 原生环境代理，读取 `HTTP_PROXY` / `HTTPS_PROXY`（也包括 Pi 的 `httpProxy` 设置）及 `NO_PROXY`，同时支持小写变量。代理仅支持 HTTP(S)；`NO_PROXY` 支持主机名、IPv4、可选端口或单独的 `*`，不支持 `*.example.com` 等有歧义的写法。子进程沿用 Node CA 来源、TLS 版本及 cipher list 启动选项。`NODE_EXTRA_CA_CERTS` 须为绝对路径且能成功加载。如果代理、启动选项或额外 CA 无法继承，则不发送，不回退直连。不执行 `--require`、`--import` 或自定义 loader；使用这些启动选项的宿主须改用受支持的 Node 设置才能发送人类 Webhook。自定义进程内 `fetch` / dispatcher 不属于子进程传输配置。机器 API 仍使用 Pi 会话自身的 HTTP 设置。
+人类 Webhook 子进程使用与 Pi 1.8.0 相同的 Undici 环境代理，不依赖 Node 的 `--use-env-proxy`，兼容 Node.js 22.19.0。使用 Pi 已生效的 HTTP(S) 代理地址（包括 `httpProxy` 或 `HTTP_PROXY` / `HTTPS_PROXY`）；Pi 安装代理后修改这些环境变量，不会改变已生效的地址。`NO_PROXY` 按投递时的值及 Undici 规则处理，包括主机名、IP、可选端口和 `*`，同时支持小写变量。子进程沿用 Node CA 来源、TLS 版本及 cipher list 启动选项。`NODE_EXTRA_CA_CERTS` 须为绝对路径且能成功加载。如果代理、启动选项或额外 CA 无法继承，则不发送，不回退直连。不执行 `--require`、`--import` 或自定义 loader；使用这些启动选项的宿主须改用受支持的 Node 设置才能发送人类 Webhook。自定义进程内 `fetch` / dispatcher 不属于子进程传输配置。机器 API 仍使用 Pi 会话自身的 HTTP 设置。
 
 ```json
 {
@@ -424,7 +424,7 @@ npm run test:unit:serial && npm run test:sdk-path && node --test test/delivery-p
 | `test:terminal` / `test:service` | 本机通知、合并、冷却、队列与取消 |
 | `test:webhook` / `test:api` / `test:email` | 签名、消息序列、回环 HTTP 与模拟邮件 |
 | `test:sdk-path` | 临时多安装布局：确认不串用其他安装的 SDK/CLI |
-| `npm test` 中的 `test/delivery-process.test.ts` | 真实子进程验证禁止代理失败后直连、回环白名单与取消；模拟 SMTP 验证重试跳过已接受的收件人 |
+| `npm test` 中的 `test/delivery-process.test.ts` | 真实子进程验证代理失败后不直连、回环白名单与取消；模拟 SMTP 验证原始地址列表校验及重试跳过已接受的收件人 |
 | `test:ui` / `test:host` / `test:cli` | 真实组件、会话与进程加载；需要 SDK/CLI |
 
 测试使用临时目录、假模型/SMTP/凭据库与回环 HTTP，不修改真实用户配置、不读真实授权码，不发送真实邮件或系统通知。`test:ui` 从配置、启用到假 SMTP 验证外部注入，`test:cli` 另用真实 Pi 加载插件、查询来源并跑一次规则投递；这两条路径都拒绝访问本机凭据库。`test:credentials` 在 Linux 另使用真实文件系统和并发 Node 进程验证选源、权限、更新和删除；其他平台跳过这部分。原生错误分类使用受控信号，不替代在真实系统凭据服务上的验收；真实到箱需另行获得许可。发布 CI 在 Windows、macOS 和 Ubuntu 复用这些测试，不要求部署 pass、GPG、tmux 或 systemd。

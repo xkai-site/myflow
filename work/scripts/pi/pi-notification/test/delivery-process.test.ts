@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { defaultConfig } from "../src/config.ts";
 import { externalNotifier, sendOutsidePi } from "../src/delivery-process.ts";
+import { createRegistry } from "../src/providers/registry.ts";
 import { withRetry, withTimeout } from "../src/providers/decorators.ts";
 import { createService } from "../src/service.ts";
 import type { Logger, NotificationRequest } from "../src/types.ts";
@@ -112,30 +113,33 @@ test("a rejecting loopback proxy never falls back to the webhook receiver", { ti
   const fixture = fileURLToPath(new URL("./fixtures/proxy-host.mjs", import.meta.url));
   const run = (mode: string, override: NodeJS.ProcessEnv = {}, flags: string[] = []) =>
     promisify(execFile)(process.execPath, [...flags, fixture, url, mode, networkLog], { env: { ...env, ...override }, timeout: 7000 });
-  await run("compare", { NODE_OPTIONS: "--use-env-proxy" });
-  assert.equal(connects, 2, "both the in-process sender and the worker must reach the proxy");
-  assert.equal(posts, 0);
-  await run("compare", {}, ["--use-env-proxy"]);
-  await run("compare", { NODE_USE_ENV_PROXY: "1" });
+  const nativeProxyFlag = process.allowedNodeEnvironmentFlags.has("--use-env-proxy");
+  if (nativeProxyFlag) {
+    await run("compare", { NODE_OPTIONS: "--use-env-proxy" });
+    assert.equal(connects, 2, "both the in-process sender and the worker must reach the proxy");
+    assert.equal(posts, 0);
+    await run("compare", {}, ["--use-env-proxy"]);
+    await run("compare", { NODE_USE_ENV_PROXY: "1" });
+  }
   await run("proxy"); // Pi's own httpProxy setting also becomes proxy environment variables.
-  assert.equal(connects, 7);
+  assert.equal(connects, nativeProxyFlag ? 7 : 1);
   assert.equal(posts, 0);
   await run("direct", { no_proxy: "127.0.0.1", NO_PROXY: "127.0.0.1", NODE_OPTIONS: '--tls-min-v1.3 --tls-cipher-list="HIGH:!aNULL"',
     NOTIFY_TEST_TLS_MIN: "TLSv1.3", NOTIFY_TEST_TLS_CIPHERS: "HIGH:!aNULL" });
-  assert.equal(connects, 7);
+  assert.equal(connects, nativeProxyFlag ? 7 : 1);
   assert.equal(posts, 1);
   await run("unsupported", { http_proxy: "", HTTP_PROXY: "", all_proxy: proxyUrl, ALL_PROXY: proxyUrl });
-  await run("unsupported", { no_proxy: "*.example.invalid", NO_PROXY: "*.example.invalid" });
-  await run("unsupported", { NODE_OPTIONS: "--no-use-env-proxy" });
+  await run("unsupported", { http_proxy: "socks5://127.0.0.1:9", HTTP_PROXY: "socks5://127.0.0.1:9" });
+  if (nativeProxyFlag) await run("unsupported", { NODE_OPTIONS: "--no-use-env-proxy" });
   const preload = fileURLToPath(new URL("./fixtures/loopback-delivery.cjs", import.meta.url)).replaceAll("\\", "/");
   await run("unsupported", { NODE_OPTIONS: `--require ${JSON.stringify(preload)}` });
   await run("unsupported", { NODE_EXTRA_CA_CERTS: join(networkLog, "missing.pem") });
-  assert.equal(connects, 7);
+  assert.equal(connects, nativeProxyFlag ? 7 : 1);
   assert.equal(posts, 1);
   assert.throws(() => readFileSync(networkLog), { code: "ENOENT" });
 });
 
-test("SMTP retry in a fresh worker skips recipients the previous worker reported accepted", { timeout: 10_000 }, async t => {
+test("custom email rejects malformed raw recipients; valid SMTP retry preserves accepted receipts", { timeout: 10_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), "pi-notify-receipts-"));
   const file = join(dir, "smtp.jsonl");
   const networkLog = join(dir, "network.jsonl");
@@ -167,7 +171,33 @@ test("SMTP retry in a fresh worker skips recipients the previous worker reported
   });
   const logs: unknown[] = [];
   const capture: Logger = { log: (...args) => { logs.push(args); }, record: data => { logs.push(data); } };
-  const smtp = externalNotifier("mail", "email", { from: "sender@qq.com", to, transport: { type: "smtp", profile: "qq" } }, capture, 5000);
+  const options = { from: "sender@qq.com", to, transport: { type: "smtp", profile: "qq" } };
+  const invalid = { ...options, to: [to[0], 42] };
+  const finalReply = "fixture private reply";
+  const full = { ...request, channels: ["custom-mail"], details: { finalReply } };
+  await t.test("admission rejects the raw list before starting a worker", async admission => {
+    const config = defaultConfig();
+    config.content.mode = "full";
+    config.providers.push({ id: "custom-mail", type: "email", enabled: true, options: invalid });
+    const registry = createRegistry({ log: capture });
+    registry.register("email", (id, raw) => externalNotifier(id, "email", raw as Record<string, unknown>, capture, 5000));
+    const service = createService({ config, log: capture, now: Date.now, registry });
+    admission.after(() => service.dispose());
+    assert.equal(service.submit(full).accepted, true);
+    await service.flush(5000);
+    assert.equal(service.snapshot().byProvider["custom-mail"].skipped, 1);
+    assert.deepEqual(pids, []);
+  });
+  await t.test("the real worker rejects the raw list even without admission", async workerTest => {
+    const before = pids.length;
+    await assert.rejects(sendOutsidePi({ type: "email", id: "custom-mail", options: invalid, request: full, timeoutMs: 5000, accepted: [] }, workerTest.signal, capture), /地址字符串数组/);
+    assert.equal(pids.length, before + 1);
+    assert.throws(() => readFileSync(file), { code: "ENOENT" });
+    assert.ok(!JSON.stringify(logs).includes(finalReply));
+  });
+  pids.length = 0;
+
+  const smtp = externalNotifier("mail", "email", options, capture, 5000);
   const retry = withRetry(smtp, { maxRetries: 1, retryDelayMs: 0, log: capture });
   await retry.send({ ...request, channels: ["mail"] }, t.signal);
   await retry.dispose();

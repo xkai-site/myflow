@@ -23,7 +23,41 @@ function nodeOptions(value: string): string[] {
   return args;
 }
 
-export function deliveryExecArgv(type: "webhook" | "email", env: NodeJS.ProcessEnv, argv: string[]): string[] {
+export interface WebhookProxy {
+  httpProxy: string;
+  httpsProxy: string;
+  noProxy: string;
+}
+
+function symbolValue(object: unknown, description: string): unknown {
+  if (!object || typeof object !== "object") return undefined;
+  const key = Object.getOwnPropertySymbols(object).find(symbol => symbol.description === description);
+  return key === undefined ? undefined : (object as Record<symbol, unknown>)[key];
+}
+
+function installedProxyAddresses(): Pick<WebhookProxy, "httpProxy" | "httpsProxy"> | undefined {
+  const globals = globalThis as typeof globalThis & Record<symbol, unknown>;
+  const dispatcher = globals[Symbol.for("undici.globalDispatcher.2")] ?? globals[Symbol.for("undici.globalDispatcher.1")];
+  if (dispatcher === undefined) return undefined;
+  const direct = symbolValue(dispatcher, "no proxy agent");
+  if (!direct) {
+    if (typeof dispatcher === "object" && dispatcher?.constructor?.name === "Agent") return undefined;
+    throw new Error(POLICY_ERROR);
+  }
+  // Pi 1.8.0's Undici 8.12.4 dispatcher captures proxy addresses at construction.
+  // Its bundled CLI owns a separate copy, so match the private symbol descriptions,
+  // not symbol or class identity. Fail closed if the proxy layout is unrecognized.
+  function address(description: string): string {
+    const agent = symbolValue(dispatcher, description);
+    if (agent === direct) return "";
+    const options = symbolValue(agent, "proxy agent options") as { uri?: unknown } | undefined;
+    if (typeof options?.uri !== "string" || !options.uri) throw new Error(POLICY_ERROR);
+    return options.uri;
+  }
+  return { httpProxy: address("http proxy agent"), httpsProxy: address("https proxy agent") };
+}
+
+export function deliveryPolicy(type: "webhook" | "email", env: NodeJS.ProcessEnv, argv: string[]): { execArgv: string[]; proxy?: WebhookProxy } {
   // A relative CA file can resolve differently after Pi changes projects.
   if (env.NODE_EXTRA_CA_CERTS && !isAbsolute(env.NODE_EXTRA_CA_CERTS)) throw new Error(POLICY_ERROR);
   const flags = [...nodeOptions(env.NODE_OPTIONS ?? ""), ...argv];
@@ -33,6 +67,7 @@ export function deliveryExecArgv(type: "webhook" | "email", env: NodeJS.ProcessE
     const flag = flags[i].replace(/^--[^=]+/, name => name.replaceAll("_", "-"));
     const name = flag.split("=", 1)[0];
     if (name === "--use-env-proxy" || name === "--no-use-env-proxy") {
+      // The worker applies the policy in Undici; Pi's minimum Node 22.19.0 lacks this flag.
       envProxy = name === "--use-env-proxy";
     } else if (TLS_SWITCH.test(flag)) {
       inherited.push(flag);
@@ -48,23 +83,19 @@ export function deliveryExecArgv(type: "webhook" | "email", env: NodeJS.ProcessE
       throw new Error(POLICY_ERROR);
     }
   }
-  if (type === "email") return inherited; // QQ SMTP has always used its own direct TLS transport.
+  if (type === "email") return { execArgv: inherited }; // QQ SMTP has always used its own direct TLS transport.
 
-  const httpProxy = env.http_proxy ?? env.HTTP_PROXY;
-  const httpsProxy = env.https_proxy ?? env.HTTPS_PROXY;
   if (env.all_proxy || env.ALL_PROXY) throw new Error(POLICY_ERROR);
-  if (httpProxy || httpsProxy) {
-    // Pi's built-in httpProxy setting also populates these variables even without a Node flag.
-    if (envProxy === false || !process.allowedNodeEnvironmentFlags.has("--use-env-proxy")) throw new Error(POLICY_ERROR);
-    for (const proxy of [httpProxy, httpsProxy]) {
-      if (proxy && (!URL.canParse(proxy) || !["http:", "https:"].includes(new URL(proxy).protocol))) throw new Error(POLICY_ERROR);
-    }
-    const noProxy = env.no_proxy ?? env.NO_PROXY ?? "";
-    // Node and Pi's Undici do not agree on all bypass patterns (e.g. *.example.com at the apex).
-    if (noProxy !== "*" && noProxy.split(/[,\s]+/).some(entry => entry && !/^\.?[a-z0-9.-]+(?::[1-9]\d*)?$/i.test(entry))) {
-      throw new Error(POLICY_ERROR);
-    }
-    inherited.push("--use-env-proxy");
+  const installed = installedProxyAddresses();
+  const { httpProxy, httpsProxy } = installed ?? {
+    httpProxy: env.http_proxy ?? env.HTTP_PROXY ?? "",
+    httpsProxy: env.https_proxy ?? env.HTTPS_PROXY ?? "",
+  };
+  if (!httpProxy && !httpsProxy) return { execArgv: inherited };
+  if (!installed && envProxy === false) throw new Error(POLICY_ERROR);
+  for (const proxy of [httpProxy, httpsProxy]) {
+    if (proxy && (!URL.canParse(proxy) || !["http:", "https:"].includes(new URL(proxy).protocol))) throw new Error(POLICY_ERROR);
   }
-  return inherited;
+  // Unlike the proxy addresses, Pi's env-sourced bypass rules are live. Sample at dispatch.
+  return { execArgv: inherited, proxy: { httpProxy, httpsProxy, noProxy: env.no_proxy ?? env.NO_PROXY ?? "" } };
 }
