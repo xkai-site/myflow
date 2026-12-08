@@ -6,7 +6,7 @@ import type { GeneratedImage, InputImage, SavedImage } from "./types.ts";
 import type { ImageLimits } from "./model-config.ts";
 import { validateAnimatedGif } from "./gif.ts";
 import { SVG_MAX_BYTES, validateStaticSvg } from "./svg.ts";
-const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
+export const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 const ALLOWED_INPUT_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/bmp"]);
 
 export interface DecodedImage {

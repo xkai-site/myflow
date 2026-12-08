@@ -1,7 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
-import { cancelImageTask, checkImageResult, findImageArtifact, imageStatus, imageTasks, submitImageTask } from "../src/background/client.ts";
+import { cancelImageTask, checkImageResult, findImageArtifact, imageStatus, imageTasks, issueImageTaskId, submitImageTask } from "../src/background/client.ts";
 import { inferModelForSingleAccount, isImageCommand, parseImageCommand, resolveImageCommand, usageText } from "../src/command.ts";
 import { parseReferenceImagePaths } from "../src/image-files.ts";
 import { sanitizeError } from "../src/http.ts";
@@ -46,6 +46,10 @@ export async function registerImageCommands(pi: ExtensionAPI, tasks: ImageContro
 		const input = args.trim();
 		try {
 			if (["--help", "-h"].includes(input)) { ctx.ui.notify(usageText(config), "info"); return; }
+			if (input === "request-id" && ctx.mode !== "tui") {
+				ctx.ui.notify(`Image request ID: ${await issueImageTaskId(agentDir, ctx.cwd)}`, "info");
+				return;
+			}
 			if (input === "tasks") {
 				const list = await tasks.list(agentDir, ctx.cwd);
 				ctx.ui.notify(list.length ? list.slice(0, 30).map(task => `${task.id} ${task.phase} ${task.model}`).join("\n") : "当前项目没有图片任务", "info");
@@ -60,14 +64,15 @@ export async function registerImageCommands(pi: ExtensionAPI, tasks: ImageContro
 			if (action) {
 				const record = await tasks.status(agentDir, ctx.cwd, action[2]);
 				if (record.phase === "succeeded" && record.output) {
-					await checkImageResult(record, record.output);
+					checkImageResult(record, record.output);
 					const entry = { ...record.output, provider: record.provider, model: record.model, prompt: "", createdAt: record.createdAt };
 					const registered = ctx.sessionManager.getBranch().some(item => item.type === "custom" && item.customType === ENTRY_TYPE &&
 						(item.data as GeneratedImageEntryData | undefined)?.path === entry.path);
 					await publishOutcome(pi, ctx, { entries: [entry], texts: [] }, !registered);
 				} else {
 					const artifact = record.phase === "submission_unknown" ? await findImageArtifact(record) : undefined;
-					const hint = record.phase === "submission_unknown" ? "\n提交结果不明；请检查供应商，不要换 ID 重发。" : "";
+					const hint = record.phase === "submission_unknown" ? "\n提交结果不明；请检查供应商，不要换 ID 重发。" :
+						record.phase === "unreachable" ? "\n图片执行端暂不可达；请稍后查询，不要换 ID 重发。" : "";
 					ctx.ui.notify(`${record.id} ${record.phase}${record.detail ? `\n${record.detail}` : ""}${hint}${artifact ? `\n可能已落盘（尚未校验）：${artifact}` : ""}`, "info");
 				}
 				return;

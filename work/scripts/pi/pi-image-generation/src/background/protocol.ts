@@ -35,7 +35,8 @@ export interface TaskRecord {
 	output?: SavedImage;
 	detail?: string;
 }
-export const active = (phase: Phase) => phase === "accepted" || phase === "submitting" || phase === "cancel_requested";
+export type TaskStatus = Omit<TaskRecord, "phase"> & { phase: Phase | "unreachable" };
+export const active = (phase: TaskStatus["phase"]) => phase === "accepted" || phase === "submitting" || phase === "cancel_requested" || phase === "unreachable";
 export interface Endpoint { protocol: number; taskId: string; token: string; port: number }
 export type ParentMessage = { type: "init"; submission: Submission } | { type: "staged" } | { type: "authorize"; auth: ResolvedImageAuth } | { type: "reject" };
 export type ChildMessage = { type: "ready" } | { type: "stage"; slot: string } | { type: "authorization" } |

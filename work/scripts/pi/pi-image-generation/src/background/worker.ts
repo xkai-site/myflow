@@ -142,7 +142,8 @@ export async function runImageWorker(agentDir: string, fetch?: typeof globalThis
 		await writeTask(root, receipt);
 		record = receipt;
 		accepted = true;
-		// A lost reply after durable acceptance is not another request and does not abort the task.
+		// A lost reply after recording acceptance does not abort the task. Without a
+		// receipt the controller refuses to start this ID a second time.
 		await send({ type: "receipt", record }).catch(() => {});
 		if (process.connected) process.disconnect!();
 		const { executeImage } = await import("../execution.ts");

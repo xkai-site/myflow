@@ -5,17 +5,30 @@ import { lstat, opendir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedImageAuth } from "../credentials.ts";
+import { matchesResultType, readCheckedImage } from "../result-file.ts";
 import type { InputImage, ResolvedImageCommand, SavedImage } from "../types.ts";
-import { active, configDigest, digest, isImageTaskId, MAX_PACKET_BYTES, MAX_TASK_REFERENCE_BYTES, newImageTaskId, PROTOCOL, START_TIMEOUT_MS,
-	type ChildMessage, type Endpoint, type ParentMessage, type Submission, type TaskRecord } from "./protocol.ts";
-import { attachmentPath, missing, readEndpoint, readTask, stateDir, taskIds } from "./state.ts";
+import { active, configDigest, digest, isImageTaskId, MAX_PACKET_BYTES, MAX_TASK_REFERENCE_BYTES, MAX_TASKS, newImageTaskId, PROTOCOL, RETENTION_MS, START_TIMEOUT_MS,
+	timestampOf, type ChildMessage, type Endpoint, type ParentMessage, type Submission, type TaskRecord, type TaskStatus } from "./protocol.ts";
+import { attachmentPath, missing, readEndpoint, readTask, stateDir, taskIds, tryLock } from "./state.ts";
 
 const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));
 const ENV = /^(path|systemroot|windir|temp|tmp|tmpdir|home|userprofile|appdata|localappdata|tz|https_proxy|no_proxy|node_use_env_proxy|node_extra_ca_certs|ssl_cert_file|ssl_cert_dir)$/iu;
+const issued = new Map<string, { profile: string; cwd: string }>();
+
+export async function issueImageTaskId(agent: string, cwd: string): Promise<string> {
+	const [profile, project] = await Promise.all([realpath(agent), realpath(cwd)]);
+	const now = Date.now();
+	for (const id of issued.keys()) if (now - timestampOf(id) > RETENTION_MS) issued.delete(id);
+	if (issued.size >= MAX_TASKS) throw new Error("Too many unused image request IDs");
+	const id = newImageTaskId(now);
+	issued.set(id, { profile, cwd: project });
+	return id;
+}
 
 export async function submitImageTask(agent: string, cwd: string, command: ResolvedImageCommand, images: readonly InputImage[],
-	authorize: () => Promise<ResolvedImageAuth>, id = newImageTaskId(), signal?: AbortSignal): Promise<TaskRecord> {
-	if (!isImageTaskId(id)) throw new Error("Invalid --request-id; use a base36 timestamp and a UUID without hyphens");
+	authorize: () => Promise<ResolvedImageAuth>, requestId?: string, signal?: AbortSignal): Promise<TaskStatus> {
+	const id = requestId ?? newImageTaskId();
+	if (!isImageTaskId(id)) throw new Error("Invalid --request-id; use /image request-id to obtain one");
 	const { modelConfig, providerConfig, provider: _provider, model: _model, markup, requestId: _requestId, ...parameters } = command;
 	if (markup !== undefined) throw new Error("Submit an overlay by path, not in the control message");
 	const attachments = images.map(image => {
@@ -37,7 +50,16 @@ export async function submitImageTask(agent: string, cwd: string, command: Resol
 		return await project(root, previous);
 	}
 	signal?.throwIfAborted();
+	if (requestId !== undefined) {
+		if (Date.now() - timestampOf(id) > RETENTION_MS) throw new Error("Image request ID is expired");
+		const reservation = issued.get(id);
+		if (reservation?.profile !== profile || reservation.cwd !== submission.cwd) throw missingReceipt(id);
+	}
 	if (await ready(root)) throw new Error("此 Profile 已有图片任务，底层执行完全结束前不会接受新任务。请用 /image tasks 查询。");
+	signal?.throwIfAborted();
+	// An atomic rename need not survive power loss. Only a fresh, single-use reservation
+	// from this process can start an explicit ID without a receipt, even across restarts.
+	if (requestId !== undefined && !issued.delete(id)) throw missingReceipt(id);
 	const credentialEnv = providerConfig.auth.type === "api-key" ? providerConfig.auth.env : undefined;
 	const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => ENV.test(key) || key === credentialEnv));
 	const child = fork(entry, [profile], { detached: true, cwd: profile, env, stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true, execArgv: [] });
@@ -46,7 +68,7 @@ export async function submitImageTask(agent: string, cwd: string, command: Resol
 	let onAbort: (() => void) | undefined;
 	try {
 		return await new Promise<TaskRecord>((resolve, reject) => {
-			const uncertain = () => new Error(`No confirmed image receipt for ${id}; check /image status ${id} before sending again`);
+			const uncertain = () => missingReceipt(id);
 			onAbort = () => reject(uncertain());
 			stop.addEventListener("abort", onAbort, { once: true });
 			if (stop.aborted) onAbort();
@@ -88,6 +110,10 @@ export async function submitImageTask(agent: string, cwd: string, command: Resol
 	}
 }
 
+function missingReceipt(id: string): Error {
+	return new Error(`No confirmed image receipt for ${id}; check /image status ${id} and the provider. Do not retry with a new ID.`);
+}
+
 function exchange(endpoint: Endpoint, cancel = false): Promise<{ protocol: number; id: string; cancelRequested: boolean }> {
 	return new Promise((resolve, reject) => {
 		const req = request({ host: "127.0.0.1", port: endpoint.port, path: cancel ? "/cancel" : "/ready", method: cancel ? "POST" : "GET",
@@ -119,21 +145,26 @@ async function ready(root: string) {
 	return { endpoint, cancelRequested: response.cancelRequested };
 }
 
-async function project(root: string, record: TaskRecord, live?: Awaited<ReturnType<typeof ready>> | null): Promise<TaskRecord> {
+async function project(root: string, record: TaskRecord, live?: Awaited<ReturnType<typeof ready>> | null): Promise<TaskStatus> {
 	if (!active(record.phase)) return record;
 	if (live === undefined) live = await ready(root);
 	if (live?.endpoint.taskId === record.id) return live.cancelRequested ? { ...record, phase: "cancel_requested" } : record;
-	// An endpoint can disappear between reading the record and probing the worker.
-	const latest = await readTask(root, record.id);
-	if (latest && !active(latest.phase)) return latest;
-	return { ...record, phase: (latest ?? record).phase === "accepted" ? "interrupted" : "submission_unknown" };
+	// A probe can time out while the worker still owns the lock, including before POST.
+	const release = await tryLock(root);
+	if (!release) return { ...record, phase: "unreachable" };
+	try {
+		const latest = await readTask(root, record.id);
+		if (latest && !active(latest.phase)) return latest;
+		// After a crash even an "accepted" receipt can be a rollback of "submitting".
+		return { ...(latest ?? record), phase: "submission_unknown" };
+	} finally { await release(); }
 }
 
-export async function imageTasks(agent: string, projectDir: string): Promise<TaskRecord[]> {
+export async function imageTasks(agent: string, projectDir: string): Promise<TaskStatus[]> {
 	const cwd = await realpath(projectDir);
 	const root = stateDir(agent);
 	const live = await ready(root);
-	const records: TaskRecord[] = [];
+	const records: TaskStatus[] = [];
 	for (const id of await taskIds(root)) {
 		const record = await readTask(root, id);
 		if (record?.cwd === cwd) records.push(await project(root, record, live ?? null));
@@ -141,38 +172,36 @@ export async function imageTasks(agent: string, projectDir: string): Promise<Tas
 	return records.sort((a, b) => b.createdAt - a.createdAt);
 }
 
-export async function imageStatus(agent: string, projectDir: string, id: string): Promise<TaskRecord> {
+export async function imageStatus(agent: string, projectDir: string, id: string): Promise<TaskStatus> {
 	const root = stateDir(agent);
 	const record = await readTask(root, id);
-	if (!record || record.cwd !== await realpath(projectDir)) throw new Error("当前项目找不到该图片任务");
+	if (!record || record.cwd !== await realpath(projectDir)) throw new Error("当前项目找不到该图片任务；若已尝试提交，请核对供应商状态，不要换 ID 重发。");
 	return project(root, record);
 }
 
 export async function cancelImageTask(agent: string, cwd: string, id: string): Promise<void> {
 	const record = await imageStatus(agent, cwd, id);
 	if (!active(record.phase)) throw new Error("该任务不在运行；取消不会撤回服务商已收到的请求");
-	const endpoint = (await ready(stateDir(agent)))?.endpoint;
-	if (endpoint?.taskId !== id) throw new Error("图片执行端已退出，请查询任务状态");
+	const endpoint = record.phase === "unreachable" ? undefined : (await ready(stateDir(agent)))?.endpoint;
+	if (endpoint?.taskId !== id) throw new Error("图片执行端暂不可达，未确认取消；请查询任务状态，不要换 ID 重发。");
 	await exchange(endpoint, true);
 }
 
-/** Status reports a saved path, not a fresh decode. Refuse missing or replaced paths without reading the image. */
-export async function checkImageResult(record: TaskRecord, output: SavedImage): Promise<void> {
-	const piDir = path.join(record.cwd, ".pi");
-	const dir = path.join(piDir, "generated-images");
+/** Explicit status may publish a link only after validating a bounded snapshot. */
+export function checkImageResult(record: Pick<TaskRecord, "cwd" | "id">, output: SavedImage): void {
+	const dir = path.join(record.cwd, ".pi", "generated-images");
 	if (!path.isAbsolute(output.path) || path.relative(dir, path.dirname(output.path)) || !path.basename(output.path).startsWith(`${record.id}-`) ||
 		/[\u0000-\u001f\u007f-\u009f]/u.test(output.path)) throw new Error("Invalid image result path");
 	try {
-		if ((await lstat(piDir)).isDirectory() && (await lstat(dir)).isDirectory()) {
-			const file = await lstat(output.path);
-			if (file.isFile() && file.nlink === 1 && file.size === output.bytes) return;
-		}
-	} catch (error) { if (!missing(error)) throw error; }
-	throw new Error("图片结果文件已丢失或变更；不要自动重发任务。");
+		if (!Number.isSafeInteger(output.bytes) || !matchesResultType(output.path, output.mimeType, output.kind)) throw new Error("stored image metadata mismatch");
+		readCheckedImage(output.path, output.mimeType, output.bytes);
+	} catch {
+		throw new Error("图片结果文件已丢失或变更；不要自动重发任务。");
+	}
 }
 
 /** A crash can occur after publication but before the success receipt; do not generate again. */
-export async function findImageArtifact(record: TaskRecord): Promise<string | undefined> {
+export async function findImageArtifact(record: Pick<TaskRecord, "cwd" | "id">): Promise<string | undefined> {
 	const dir = path.join(record.cwd, ".pi", "generated-images");
 	try {
 		if (!(await lstat(path.dirname(dir))).isDirectory() || !(await lstat(dir)).isDirectory()) return undefined;

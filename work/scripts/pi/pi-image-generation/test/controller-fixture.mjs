@@ -37,7 +37,14 @@ const ui = {
 try {
 	tui.getKeybindings();
 	await session.bindExtensions({ mode, uiContext: ui, onError: error => errors.push(error) });
-	for (const command of commands) await session.prompt(command, { expandPromptTemplates: false });
+	let requestId;
+	for (const command of commands) {
+		await session.prompt(command.replaceAll("{issued-id}", () => {
+			assert.ok(requestId, "Fixture did not receive a request ID before submitting");
+			return requestId;
+		}), { expandPromptTemplates: false });
+		if (command === "/image request-id") requestId = /^Image request ID: (\S+)$/u.exec(notices.at(-1))?.[1];
+	}
 	assert.deepEqual(errors, []);
 	console.log(JSON.stringify({ pid: process.pid, notices, entries: session.sessionManager.getEntries().filter(entry => entry.type === "custom") }));
 } finally { await session.dispose(); }
