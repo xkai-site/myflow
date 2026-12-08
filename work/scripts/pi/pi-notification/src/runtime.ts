@@ -3,7 +3,7 @@ import { createLifecycle } from "./lifecycle.ts";
 import { createEnvelope } from "./messages.ts";
 import { createMessagePublisher, type MessageSender } from "./api.ts";
 import { evaluateCompactFailure, evaluateSettlement, evaluateToolFailure, evaluateWaitingForUser } from "./rules.ts";
-import type { Logger, MessagePublisher, NotificationConfig, NotificationService, RunSummary, ShutdownReason, SignalEvent } from "./types.ts";
+import { LEVEL_RANK, type Logger, type MessagePublisher, type NotificationConfig, type NotificationService, type RunSummary, type ShutdownReason, type SignalEvent } from "./types.ts";
 
 export interface RuntimeOptions {
   config: NotificationConfig;
@@ -30,11 +30,24 @@ export function createRuntime(options: RuntimeOptions) {
   function snapshotWithCost(sessionCostUsd: number | undefined) {
     return { ...lifecycle.snapshot(), ...(sessionCostUsd !== undefined ? { sessionCostUsd } : {}) };
   }
+  function needsSessionCost(): boolean {
+    if (isSilenced()) return false;
+    if (publisher?.snapshot().enabled) return true;
+    if (!config.enabled) return false;
+    const { runCompleted, runFailed, runAborted, toolFailed } = config.rules;
+    const minimum = LEVEL_RANK[config.minLevel];
+    return [runCompleted, runFailed, runAborted, ...(toolFailed.mode === "immediate" ? [] : [toolFailed])]
+      .some(rule => rule.enabled &&
+        // A length stop can promote a run outcome even if the run is later aborted.
+        Math.max(LEVEL_RANK[rule.level], rule !== toolFailed ? LEVEL_RANK.warning : 0) >= minimum &&
+        (rule.channels === "inherit" ? config.channels : rule.channels)
+          .some(id => config.providers.some(provider => provider.id === id && provider.enabled)));
+  }
   function publish(signal: SignalEvent) {
-    // Share one on-demand sample between run accounting and the outgoing snapshot. Most signals
-    // (e.g. intermediate assistant messages) need neither. Never keep a running session total.
+    // Full-history cost is read only for a consumer, and shared by accounting and the snapshot.
+    // The public SDK doesn't provide an incremental full-history cost feed.
     let sample: { cost: number | undefined } | undefined;
-    const readSessionCost = () => (sample ??= { cost: options.readSessionCost?.() }).cost;
+    const readSessionCost = () => (sample ??= { cost: needsSessionCost() ? options.readSessionCost?.() : undefined }).cost;
     const update = lifecycle.observe(signal, readSessionCost);
     if (update.facts.length > 0) {
       const snapshot = publisher && snapshotWithCost(readSessionCost());

@@ -240,7 +240,7 @@ await step("G 纯 /probe-cmd：可加载、零 agent 生命周期、零投递", 
 
 await step("启动环境授权码：真实 CLI 加载、状态和规则投递均不探测本机凭据库", async () => {
   const fakeCode = "fake-cli-headless-test-only";
-  const userConfig = { channels: ["email"], providers: [{ id: "email", type: "email", enabled: true,
+  const userConfig = { shutdownFlushMs: 2000, channels: ["email"], providers: [{ id: "email", type: "email", enabled: true,
     options: { from: "sender@qq.com", to: ["reader@example.com"] } }] };
   const extraEnv = { NODE_OPTIONS: `--require ${JSON.stringify(HEADLESS_MAIL)}`,
     PI_NOTIFY_QQ_SMTP_AUTH_CODE: fakeCode, DBUS_SESSION_BUS_ADDRESS: "", DISPLAY: "", WAYLAND_DISPLAY: "" };

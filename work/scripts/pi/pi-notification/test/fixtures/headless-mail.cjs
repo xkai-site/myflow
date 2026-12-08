@@ -1,6 +1,13 @@
 /** Real CLI regression: forbid opening the native vault; replace only QQ DNS and SMTP I/O. */
 const assert = require("node:assert/strict");
 const Module = require("node:module");
+const path = require("node:path");
+const cp = require("node:child_process");
+const deliveryWorker = path.resolve(__dirname, "../../src/delivery-worker.ts");
+const fork = cp.fork;
+cp.fork = (script, args, options) => script === deliveryWorker
+  ? fork(script, args, { ...options, execArgv: [...options.execArgv, "--require", __filename], stdio: ["ignore", "ignore", "inherit", "ipc"] })
+  : fork(script, args, options);
 const load = Module._load;
 Module._load = function (request, ...args) {
   if (request === "@napi-rs/keyring") {

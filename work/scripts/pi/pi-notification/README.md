@@ -114,6 +114,8 @@ pi -e ./extensions/index.ts
 
 希望每次运行都提醒，就把 `coalesce.windowMs` 和 `coalesce.cooldownMs` 都设为 `0`。规则开启只表示通过筛选：还需通过等级、免打扰及频率限制，并有可用渠道。其余可靠性参数（工具失败策略与阈值、等待输入类型、超时/重试/并发/队列/熔断等）只在 JSON 中调整。完整默认值见 [`src/config.ts`](src/config.ts)，配置类型见 [`src/types.ts`](src/types.ts)。
 
+人员 Webhook 和 SMTP 在独立的短时 Node 子进程中投递，Pi 的运行钩子不等待传输。无需迁移通知配置、凭据或接收端协议，终端提醒和机器 API 仍由 Pi 会话处理。退出只给 `shutdownFlushMs` 的收尾时间（包含子进程启动），冷启动可能用尽较短的预算；重载、切换会话或退出超时会丢弃旧待发队列并取消在途传输。投递是尽力而为，不做离线补发，接收方已收到的请求无法撤回。
+
 ### 通知内容
 
 在 `/notify → 更多设置 → 通知内容` 选择模式，也可在用户配置中设置 `"content": { "mode": "brief" }`。同页「通知预览」跟随当前模式，只使用示例数据，不读取对话或发送通知。
@@ -404,7 +406,8 @@ npm test                  # 完整回归；提交、CI 和发布前仍跑全套
 `npm test` 先运行轻量组（含 SDK 定位，原生 `node --test`，最多 4 个文件进程），全部通过后再调度 UI、真实 SDK 生命周期和真实 CLI（最多 2 个文件进程）。SDK 定位也可以单独用 `npm run test:sdk-path` 验证。文件内的用例、Session 和 CLI 启停仍保序。不必为局部修改反复跑全套：例如改设置界面先跑 `test:ui`，改会话钩子先跑 `test:host`，涉及真实启动/退出再跑 `test:cli`。完整验证不要设置 `PI_SKIP_CLI`、专项筛选或快照更新变量。需要排查资源竞争时，可按旧顺序完整串跑：
 
 ```sh
-npm run test:unit:serial && npm run test:sdk-path && npm run test:ui && npm run test:host && npm run test:cli
+npm run test:unit:serial && npm run test:sdk-path && node --test test/delivery-process.test.ts &&
+  npm run test:ui && npm run test:host && npm run test:cli
 ```
 
 验收时建议将环境变量 `PI_SDK` 设为目标安装的 `pi-coding-agent/dist/index.js` 绝对路径，SDK 测试与 CLI 冒烟就会使用同一安装；也可在单个脚本后通过 `--` 传入 SDK 路径。`PI_BIN` 用于选择启动器，不与 `PI_SDK` 或 SDK 路径参数同时指定。如果 PATH 或 `PI_BIN` 选中的启动器没有可确认归属的 SDK，CLI 测试直接用该启动器，SDK 测试则报错，不会转用另一份托管安装。日志记录实际执行的 SDK、CLI 入口及版本。Git Bash 运行宿主测试时另设 `MSYS_NO_PATHCONV=1`。
@@ -419,6 +422,7 @@ npm run test:unit:serial && npm run test:sdk-path && npm run test:ui && npm run 
 | `test:terminal` / `test:service` | 本机通知、合并、冷却、队列与取消 |
 | `test:webhook` / `test:api` / `test:email` | 签名、消息序列、回环 HTTP 与模拟邮件 |
 | `test:sdk-path` | 临时多安装布局：确认不串用其他安装的 SDK/CLI |
+| `npm test` 中的 `test/delivery-process.test.ts` | 真实子进程取消回环请求，模拟 SMTP 验证重试跳过已接受的收件人 |
 | `test:ui` / `test:host` / `test:cli` | 真实组件、会话与进程加载；需要 SDK/CLI |
 
 测试使用临时目录、假模型/SMTP/凭据库与回环 HTTP，不修改真实用户配置、不读真实授权码，不发送真实邮件或系统通知。`test:ui` 从配置、启用到假 SMTP 验证外部注入，`test:cli` 另用真实 Pi 加载插件、查询来源并跑一次规则投递；这两条路径都拒绝访问本机凭据库。`test:credentials` 在 Linux 另使用真实文件系统和并发 Node 进程验证选源、权限、更新和删除；其他平台跳过这部分。原生错误分类使用受控信号，不替代在真实系统凭据服务上的验收；真实到箱需另行获得许可。发布 CI 在 Windows、macOS 和 Ubuntu 复用这些测试，不要求部署 pass、GPG、tmux 或 systemd。

@@ -38,6 +38,7 @@ const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
 const PLUGIN_ENTRY = path.join(PLUGIN_DIR, "extensions", "index.ts");
 const PROBE_ENTRY = path.join(PLUGIN_DIR, "test", "fixtures", "probe-ext.ts");
 const BLOCKING_ENTRY = path.join(PLUGIN_DIR, "test", "fixtures", "blocking-ext.ts");
+const DELIVERY_WORKER = path.join(PLUGIN_DIR, "src", "delivery-worker.ts");
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-notify-host-"));
 const BLOCK_MS = 1500;
@@ -1511,14 +1512,33 @@ async function withEnv(values, run) {
   }
 }
 
+// The plugin always launches the real worker. Intercept only its Node preload in these tests.
+function captureMail(label, expectedAuth, readVault = () => undefined) {
+  const cp = requireForTest("node:child_process");
+  const { fork } = cp;
+  const file = path.join(TMP, `${label}-smtp.jsonl`);
+  cp.fork = function(modulePath, args, options) {
+    if (modulePath !== DELIVERY_WORKER) return fork(modulePath, args, options);
+    const vault = readVault();
+    return fork(modulePath, args, { ...options,
+      execArgv: [...options.execArgv, "--require", path.join(PLUGIN_DIR, "test", "fixtures", "offline-smtp.cjs")],
+      env: { ...options.env, NOTIFY_TEST_SMTP_LOG: file, NOTIFY_TEST_EXPECTED_AUTH: expectedAuth,
+        NOTIFY_TEST_ACCOUNT_HOME: os.userInfo().homedir, ...(vault ? { NOTIFY_TEST_VAULT: vault } : {}) },
+    });
+  };
+  syncBuiltinESMExports();
+  return {
+    messages: () => readJsonl(file),
+    restore() { cp.fork = fork; syncBuiltinESMExports(); },
+  };
+}
+const requireForTest = createRequire(import.meta.url);
+
 // Both journeys enter through /notify and settle a real offline Agent session. Only the
 // external vault, DNS and SMTP edges are fixtures; no manual submission or route patch.
 for (const existing of [true, false]) await step(existing ? "邮箱旅程：修复 v0.2.3 未使用渠道" : "邮箱旅程：从空 Profile 连接并启用", async () => {
-  const require = createRequire(import.meta.url);
-  const binding = require("@napi-rs/keyring"); // isolate-keyring preloaded before the plugin
-  const dns = require("node:dns/promises");
-  const mail = require("nodemailer");
-  const original = { Entry: binding.Entry, lookup: dns.lookup, createTransport: mail.createTransport };
+  const binding = requireForTest("@napi-rs/keyring"); // isolate-keyring preloaded before the plugin
+  const original = binding.Entry;
   const code = "fixture-journey-only";
   let saved = existing ? code : null;
   const fileConfirmation = process.platform === "linux" && !existing;
@@ -1527,18 +1547,9 @@ for (const existing of [true, false]) await step(existing ? "邮箱旅程：修�
     getPassword() { return saved; }
     setPassword(value) { saved = value; }
   };
-  dns.lookup = async () => [{ address: "203.0.113.10", family: 4 }];
-  syncBuiltinESMExports();
-  const accepted = [];
-  mail.createTransport = (options) => {
-    assert.ok(options.auth.pass === code);
-    return { async sendMail(message) {
-      accepted.push({ to: message.to, subject: message.subject });
-      return { accepted: [message.to], rejected: [] };
-    } };
-  };
   const driver = createUiDriver();
   const label = existing ? "email-repair" : "email-first";
+  const capture = captureMail(label, code, () => saved);
   let host;
   try {
     host = await makeHost({ label, extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", persisted: true, driver,
@@ -1554,8 +1565,9 @@ for (const existing of [true, false]) await step(existing ? "邮箱旅程：修�
     const open = (row) => [{ row }, K.enter];
     const run = async (expectEmail, routed = expectEmail) => {
       await host.useModel("probe-fake", "fake-model");
-      const before = accepted.length;
+      const before = capture.messages().length;
       const delta = await promptForReceipts(host, expectEmail ? 2 : 1);
+      const accepted = capture.messages();
       const submit = delta.plugin.find((entry) => entry.event === "submit");
       assert.equal(submit?.kind, "run_completed");
       assert.deepEqual(submit.channels, routed ? ["terminal", "email"] : ["terminal"]);
@@ -1564,6 +1576,7 @@ for (const existing of [true, false]) await step(existing ? "邮箱旅程：修�
       assert.deepEqual(results.map((row) => row.providerId).sort(), expectEmail ? ["email", "terminal"] : ["terminal"]);
       assert.equal(accepted.length - before, expectEmail ? 1 : 0);
       if (expectEmail) {
+        assert.notEqual(accepted.at(-1).pid, process.pid);
         assert.equal(accepted.at(-1).to, "reader@example.com");
         assert.match(accepted.at(-1).subject, /^\[Pi\]已完成/);
         console.log(`    ${label}: agent_settled → run_completed → ${results.map((row) => row.providerId).join(", ")}；模拟 SMTP 已接受 ${accepted.at(-1).to}`);
@@ -1613,26 +1626,13 @@ for (const existing of [true, false]) await step(existing ? "邮箱旅程：修�
     assert.deepEqual(host.runtimeErrors, []);
   } finally {
     await host?.dispose();
-    binding.Entry = original.Entry;
-    dns.lookup = original.lookup;
-    mail.createTransport = original.createTransport;
-    syncBuiltinESMExports();
+    binding.Entry = original;
+    capture.restore();
   }
 });
 
 await step("R 实际宿主：旧配置简要，显式完整仅邮件发送多轮工具后的最终回复", async () => {
-  const require = createRequire(import.meta.url);
-  const dns = require("node:dns/promises");
-  const nodemailer = require("nodemailer");
-  const { lookup } = dns;
-  const { createTransport } = nodemailer;
-  const messages = [];
-  dns.lookup = async () => [{ address: "203.0.113.10", family: 4 }];
-  syncBuiltinESMExports();
-  nodemailer.createTransport = () => ({ async sendMail(message) {
-    messages.push(message);
-    return { accepted: [message.to] };
-  } });
+  const capture = captureMail("content", "test-only");
   const finalReply = "\n# PRIVATE FINAL\n\n- list\n  - nested\n\n```js\n\tconst a = '<tag>';\n```\n\n" + "long paragraph\n".repeat(200) + "final tail\n";
   const config = {
     ...NO_COALESCE,
@@ -1649,9 +1649,11 @@ await step("R 实际宿主：旧配置简要，显式完整仅邮件发送多轮
       try {
         await host.useModel("probe-fake", "fake-model");
         async function run(name, totalCost) {
-          const before = messages.length;
-          const delta = await host.prompt("offline content test");
+          const before = capture.messages().length;
+          const delta = await promptForReceipts(host, 2);
+          const messages = capture.messages();
           assert.equal(messages.length, before + 1);
+          assert.notEqual(messages.at(-1).pid, process.pid);
           assert.equal(delta.osc.osc777.length, 1);
           const [osc] = delta.osc.osc777;
           const title = oscTitle(osc);
@@ -1685,9 +1687,7 @@ await step("R 实际宿主：旧配置简要，显式完整仅邮件发送多轮
       } finally { await host.dispose(); }
     });
   } finally {
-    dns.lookup = lookup;
-    syncBuiltinESMExports();
-    nodemailer.createTransport = createTransport;
+    capture.restore();
   }
 });
 

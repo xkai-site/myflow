@@ -39,13 +39,12 @@ import { emailActivationBlock } from "../src/channels.ts";
 import { createLogger } from "../src/log.ts";
 import { withReliability } from "../src/providers/decorators.ts";
 import { createDebugNotifier } from "../src/providers/debug.ts";
-import { createEmailNotifier } from "../src/providers/email.ts";
+import { externalNotifier } from "../src/delivery-process.ts";
 import { systemCredentialStore } from "../src/infrastructure/keyring.ts";
 import { linuxCredentialSelection } from "../src/infrastructure/file-credentials.ts";
 import { createQqCredentials, QQ_AUTH_ENV } from "../src/mail/credentials.ts";
 import { createRegistry } from "../src/providers/registry.ts";
 import { createTerminalNotifier } from "../src/providers/terminal.ts";
-import { createWebhookNotifier, type WebhookOptions } from "../src/providers/webhook.ts";
 import { createService } from "../src/service.ts";
 import {
   SESSION_OVERLAY_ENTRY,
@@ -181,14 +180,20 @@ export default function piNotification(pi: ExtensionAPI): void {
   // Diagnostic channel: writes the notification as one log line instead of touching the output.
   registry.register("debug", (id) =>
     reliable(createDebugNotifier(id, { log })));
-  // QQ SMTP email channel; transport protocol selection stays behind MailSender.
-  registry.register("email", (id, options) =>
-    reliable(createEmailNotifier(id, (options ?? {}) as Record<string, unknown>, {
-      log, credentials, timeoutMs: config.delivery.timeoutMs,
-    })));
-  // Legacy notification HTTP channel; the machine stream has its own independent publisher.
-  registry.register("webhook", (id, options) =>
-    reliable(createWebhookNotifier(id, (options ?? {}) as WebhookOptions, { log })));
+  // Human delivery has no need for a Pi context. The machine stream remains session-owned.
+  for (const type of ["email", "webhook"] as const) {
+    registry.register(type, (id, options) => {
+      const notifier = externalNotifier(id, type, (options ?? {}) as Record<string, unknown>, log, config.delivery.timeoutMs);
+      if (type === "webhook") return reliable(notifier);
+      return reliable({ ...notifier, validate(raw) {
+        const invalid = notifier.validate(raw);
+        if (invalid) return invalid;
+        // Preserve the unavailable-channel receipt; the worker rechecks before SMTP.
+        const status = credentials.status();
+        return status.state === "configured" ? undefined : status.message;
+      } });
+    });
+  }
 
   const service = createService({ config, registry, log, now: () => Date.now(), isSilenced: () => pi.getFlag("no-notify") === true });
   let sessionContext: ExtensionContext | undefined;

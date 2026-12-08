@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -132,6 +133,8 @@ await step("全文仅交给邮箱；排队后切回简要时不再发送全文",
     assert.equal(h.service.submit(first).accepted, true);
     assert.equal(h.service.submit({ ...first, dedupeKey: "queued-full" }).accepted, true);
     assert.equal(h.service.snapshot().queued, 1);
+    assert.equal(seen.length, 0, "submit must not invoke a transport synchronously");
+    await nextTurn();
     h.config.content.mode = "brief";
     pending.resolve();
     await h.settle();
@@ -206,6 +209,37 @@ await step("合并窗口：同一（sessionId+runId）只放行一条，换 runI
   );
   await h.settle();
   assert.equal(h.sends.length, 2, "不同 runId 不应被合并（注意同 kind 冷却只作用于同 kind）");
+});
+
+await step("被冷却丢弃的请求不占同一运行的合并窗口", async () => {
+  const h = makeHarness();
+  h.service.submit(request());
+  await h.settle();
+  h.advance(10);
+  const meta = { sessionId: "s", runId: "new", level: "error" };
+  assert.equal(h.service.submit(request({ dedupeKey: "new:done", meta })).accepted, false);
+  assert.equal(h.service.submit(request({ dedupeKey: "new:failed", kind: "run_failed", level: "error", meta })).accepted, true);
+  await h.settle();
+  assert.equal(h.sends.length, 2);
+  await h.service.dispose();
+});
+
+await step("队列拒绝不会占去重、合并或冷却窗口", async () => {
+  const hold = Promise.withResolvers();
+  const h = makeHarness({ mutateConfig(c) { c.delivery.queueLimit = 1; c.delivery.concurrency = 1; },
+    send: (_req, _signal, n) => n === 1 ? hold.promise : undefined });
+  const active = request({ dedupeKey: "q:active", level: "error" });
+  const queued = request({ dedupeKey: "q:queued", level: "error" });
+  const rejected = request({ dedupeKey: "q:rejected", kind: "run_failed", meta: { sessionId: "s", runId: "other", level: "info" } });
+  h.service.submit(active, { manualTest: true });
+  h.service.submit(queued, { manualTest: true });
+  assert.equal(h.service.submit(rejected).reason, "queue_full");
+  hold.resolve();
+  await h.settle();
+  assert.equal(h.service.submit(rejected).accepted, true);
+  await h.settle();
+  assert.equal(h.sends.length, 3);
+  await h.service.dispose();
 });
 
 await step("请求级窗口覆盖：coalesceWindowMs 优先于配置（immediate 工具失败靠它聚合）", async () => {
@@ -461,9 +495,14 @@ await step("T4 取消订阅及异常观察者不会污染普通通知或留下�
   const h = makeHarness({ send: () => new Promise((resolve) => { release = resolve; }) });
   const events = [];
   const receipt = h.service.submit(request({ dedupeKey: "unsubscribe" }), { manualTest: true, onProgress: (e) => events.push(e) });
-  receipt.unsubscribe(); const before = events.length; release(); await h.settle(); assert.equal(events.length, before);
+  receipt.unsubscribe();
+  const before = events.length;
+  await nextTurn();
+  release(); await h.settle(); assert.equal(events.length, before);
   const receipt2 = h.service.submit(request({ dedupeKey: "throwing" }), { manualTest: true, onProgress: () => { throw new Error("closed UI"); } });
-  assert.equal(receipt2.accepted, true); release(); await h.settle(); assert.equal(h.service.snapshot().delivered, 2); await h.service.dispose();
+  assert.equal(receipt2.accepted, true);
+  await nextTurn();
+  release(); await h.settle(); assert.equal(h.service.snapshot().delivered, 2); await h.service.dispose();
 });
 
 await step("T5 实际发送前重查强制静默；禁用/空渠道/已释放立即拒收", async () => {
@@ -472,6 +511,7 @@ await step("T5 实际发送前重查强制静默；禁用/空渠道/已释放立
   h.service.submit(request({ dedupeKey: "first" }), { manualTest: true });
   const events = [];
   h.service.submit(request({ dedupeKey: "pending" }), { manualTest: true, onProgress: (e) => events.push(e) });
+  await nextTurn();
   silenced = true; assert.equal(h.service.submit(request({ dedupeKey: "blocked" }), { manualTest: true }).reason, "silenced");
   release(); await h.settle(); assert.equal(h.sends.length, 1); assert.equal(events.find((e) => e.result).result.skipped, true);
   silenced = false;

@@ -10,6 +10,7 @@
  *  - `flush(timeoutMs)` is only for shutdown paths and always has a budget.
  */
 
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { sanitizeError } from "./log.ts";
 import { isDisabledByEnv } from "./config.ts";
 import { createNoopNotifier } from "./providers/noop.ts";
@@ -129,43 +130,40 @@ export function createService(options: ServiceOptions): NotificationService {
    * was dropped and the caller should return. Both windows advance only for requests that
    * were allowed through.
    */
-  function filtered(req: NotificationRequest): boolean {
+  function filtered(req: NotificationRequest, nowMs: number): boolean {
     if (isQuietHours() && !config.quietHours.exceptLevels.includes(req.level)) {
       log.record({ event: "quiet_hours_drop", kind: req.kind, dedupeKey: req.dedupeKey });
       return true; // Do not advance the coalescing or cooldown window.
     }
-    const nowMs = now();
-    // A request may carry its own window (immediate tool failures combine parallel failures),
-    // but any key already inside a window is always coalesced: once a window is open, later
-    // notifications of the same run belong in it regardless of their own window.
-    const ownWindowMs = req.coalesceWindowMs !== undefined
-      ? (Number.isFinite(req.coalesceWindowMs) ? Math.max(0, Math.floor(req.coalesceWindowMs)) : 0)
-      : (Number.isFinite(config.coalesce?.windowMs) ? config.coalesce.windowMs : 0);
-    const coalesceKey = `${req.meta.sessionId}:${req.meta.runId}`;
-    const until = coalesceUntil.get(coalesceKey);
+    // An open run window applies even to a request with no window of its own.
+    const until = coalesceUntil.get(`${req.meta.sessionId}:${req.meta.runId}`);
     if (until !== undefined && nowMs < until) {
       stats.coalesced += 1;
       log.record({ event: "coalesce_drop", kind: req.kind, dedupeKey: req.dedupeKey });
       log.log("debug", `同一运行已在合并窗口内，合并掉: kind=${req.kind}`);
       return true;
     }
-    if (ownWindowMs > 0) {
-      coalesceUntil.set(coalesceKey, Math.max(until ?? 0, nowMs + ownWindowMs));
-      pruneWindow(coalesceUntil, nowMs);
-    }
-    const cooldownMs = Number.isFinite(config.coalesce?.cooldownMs) ? config.coalesce.cooldownMs : 0;
-    if (cooldownMs > 0) {
-      const until = cooldownUntil.get(req.kind);
-      if (until !== undefined && nowMs < until) {
-        stats.cooled += 1;
-        log.record({ event: "cooldown_drop", kind: req.kind, dedupeKey: req.dedupeKey, cooldownMs });
-        log.log("debug", `同 kind 冷却中，已拦下: kind=${req.kind}`);
-        return true;
-      }
-      cooldownUntil.set(req.kind, nowMs + cooldownMs);
-      pruneWindow(cooldownUntil, nowMs);
+    const cooldownMs = config.coalesce.cooldownMs;
+    const cooldown = cooldownUntil.get(req.kind);
+    if (cooldownMs > 0 && cooldown !== undefined && nowMs < cooldown) {
+      stats.cooled += 1;
+      log.record({ event: "cooldown_drop", kind: req.kind, dedupeKey: req.dedupeKey, cooldownMs });
+      log.log("debug", `同 kind 冷却中，已拦下: kind=${req.kind}`);
+      return true;
     }
     return false;
+  }
+
+  function advanceWindows(req: NotificationRequest, nowMs: number): void {
+    const windowMs = req.coalesceWindowMs ?? config.coalesce.windowMs;
+    if (Number.isFinite(windowMs) && windowMs > 0) {
+      coalesceUntil.set(`${req.meta.sessionId}:${req.meta.runId}`, nowMs + Math.floor(windowMs));
+      pruneWindow(coalesceUntil, nowMs);
+    }
+    if (config.coalesce.cooldownMs > 0) {
+      cooldownUntil.set(req.kind, nowMs + config.coalesce.cooldownMs);
+      pruneWindow(cooldownUntil, nowMs);
+    }
   }
 
   function notifierFor(providerId: string): Notifier {
@@ -181,9 +179,7 @@ export function createService(options: ServiceOptions): NotificationService {
     return notifier;
   }
 
-  async function deliver(req: NotificationRequest): Promise<void> {
-    const controller = new AbortController();
-    inFlight.add(controller);
+  async function deliver(req: NotificationRequest, controller: AbortController): Promise<void> {
     const timeoutMs = Number.isFinite(config.delivery.timeoutMs) ? config.delivery.timeoutMs : 30000;
     const signal = timeoutMs > 0
       ? AbortSignal.any([AbortSignal.timeout(timeoutMs), controller.signal])
@@ -244,7 +240,6 @@ export function createService(options: ServiceOptions): NotificationService {
         }
       }
     } finally {
-      inFlight.delete(controller);
       progress(req, "finished");
     }
   }
@@ -257,9 +252,14 @@ export function createService(options: ServiceOptions): NotificationService {
       const req = queue.shift();
       if (!req) break;
       active += 1;
-      progress(req, "sending");
-      void deliver(req)
-        .catch((error: unknown) => {
+      const controller = new AbortController();
+      inFlight.add(controller);
+      // Reserve the slot now; formatting, validation and delivery start off the hook stack.
+      void nextTurn().then(() => {
+        if (controller.signal.aborted) return;
+        progress(req, "sending");
+        return deliver(req, controller);
+      }).catch((error: unknown) => {
           progress(req, "cancelled", undefined, "internal_error");
           // Last guard: no promise may escape a Pi hook, but the cause still has to be diagnosable.
           log.record({
@@ -271,6 +271,7 @@ export function createService(options: ServiceOptions): NotificationService {
           log.log("error", `投递过程发生异常（已忽略）: kind=${req.kind}`);
         })
         .finally(() => {
+          inFlight.delete(controller);
           active -= 1;
           if (disposed) {
             notifyDrained();
@@ -344,20 +345,19 @@ export function createService(options: ServiceOptions): NotificationService {
           log.record({ event: "dedupe_drop", kind: req.kind, dedupeKey: req.dedupeKey });
           return { accepted: false, reason: "duplicate" };
         }
-        seen.set(req.dedupeKey, true);
-        if (seen.size > DEDUPE_LIMIT) {
-          const oldest = seen.keys().next();
-          if (!oldest.done) seen.delete(oldest.value);
-        }
-        // Self-tests such as `/notify test` bypass quiet hours, coalescing and cooldown;
-        // otherwise a missing test notification would be read as a broken channel.
-        if (!submitOptions?.manualTest && submitOptions?.bypassFilters !== true && filtered(req)) return { accepted: false, reason: "filtered" };
+        // Self-tests bypass time windows; otherwise a filtered test would look like a broken channel.
+        const applyFilters = !submitOptions?.manualTest && !submitOptions?.bypassFilters;
+        const nowMs = now();
+        if (applyFilters && filtered(req, nowMs)) return { accepted: false, reason: "filtered" };
         if (submitOptions?.manualTest) testRequests.add(req);
         if (submitOptions?.manualTest && submitOptions.onProgress) observers.set(req, submitOptions.onProgress);
         if (!enqueue(req)) {
           progress(req, "cancelled", undefined, "queue_full");
           return { accepted: false, reason: "queue_full" };
         }
+        seen.set(req.dedupeKey, true);
+        if (seen.size > DEDUPE_LIMIT) seen.delete(seen.keys().next().value!);
+        if (applyFilters) advanceWindows(req, nowMs);
         progress(req, "queued");
         log.record({
           event: "submit",

@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- SMTP 和人员 Webhook 由插件自带的短时子进程发送，Pi 钩子只采集事实、受理通知，不等待传输。重载、切换会话及超出退出收尾时限仍会取消旧投递；不补发、不写投递队列到磁盘。机器消息 API 保持独立。
+
+### Fixed
+
+- 被冷却拦下或队列拒收的通知不再占用后续通知的合并窗口；没有费用消费者时不扫描历史。
+
 ## [0.2.6] - 2026-12-03
 
 ### Fixed
