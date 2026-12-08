@@ -57,16 +57,29 @@ jobs:
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             host="$(cygpath -am "$RUNNER_TEMP")/pi-host"
           fi
-          packages=(@earendil-works/pi-coding-agent@1.8.0)
+          mkdir -p "$host"
+          cp ../../../../.github/scripts/pi-host/{package.json,package-lock.json} "$host/"
+          install_args=()
           if [[ "$PLUGIN" == pi-edit-fallback || "$PLUGIN" == pi-usage-openai ]]; then
-            packages+=(typescript@5.9.3 @types/node@24)
             echo "PI_TSC=$host/node_modules/typescript/bin/tsc" >> "$GITHUB_ENV"
+          else
+            install_args+=(--omit=dev)
           fi
-          npm install --prefix "$host" --no-audit --no-fund "${packages[@]}"
+          npm ci --prefix "$host" --no-audit --no-fund "${install_args[@]}"
           echo "PI_SDK=$host/node_modules/@earendil-works/pi-coding-agent/dist/index.js" >> "$GITHUB_ENV"
 
+      - name: Install usage dependencies and seed offline Git fixture downloads
+        if: inputs.plugin == 'pi-usage-openai'
+        run: |
+          cache="$RUNNER_TEMP/pi-usage-fixture-npm"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            cache="$(cygpath -am "$RUNNER_TEMP")/pi-usage-fixture-npm"
+          fi
+          npm ci --cache "$cache" --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund
+          echo "npm_config_cache=$cache" >> "$GITHUB_ENV"
+
       - name: Install locked plugin dependencies
-        if: inputs.plugin != 'pi-video-generation' && hashFiles(format('work/scripts/pi/{0}/package-lock.json', inputs.plugin)) != ''
+        if: inputs.plugin != 'pi-video-generation' && inputs.plugin != 'pi-usage-openai' && hashFiles(format('work/scripts/pi/{0}/package-lock.json', inputs.plugin)) != ''
         run: npm ci --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund
 
       - name: Run plugin tests
