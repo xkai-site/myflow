@@ -125,7 +125,7 @@ pi -e ./extensions/index.ts
 **成本口径（Pi 1.8.0）**
 
 - **Session Cost**（消息 API 的 `snapshot.sessionCostUsd`）是生成快照时 Pi 已记账的会话总成本，与 `/session` 使用相同口径：所有分支和压缩前的历史都保留，纳入助手消息、带 Usage 的工具结果、压缩和分支摘要，以及独立 Usage Entry。`/reload`、`/resume` 从 Pi 恢复的记录读取，不从零重新累加。
-- **Run Cost**（通知标题与消息 API 的 `costUsd`）是首次 `agent_start` 至最终 `agent_settled` 之间会话已入账的增量。自动重试、压缩恢复和同一逻辑运行的后续执行沿用同一基线。历史成本、首次 `agent_start` 之前的预压缩和运行外的手动压缩或分支摘要，不计入本次运行。
+- **Run Cost**（通知标题与消息 API 的 `costUsd`）是首次 `agent_start` 至最终 `agent_settled` 之间会话已入账的增量。自动重试、压缩恢复和同一逻辑运行的后续执行沿用同一基线；运行中通过 `/notify` 启用通知或通过 `Ctrl+R` 启用 API，也使用该基线。历史成本、首次 `agent_start` 之前的预压缩和运行外的手动压缩或分支摘要，不计入本次运行。
 - 这是按**入账时点**计算的区间差值，不是按任务归因的账单。结算后才入账的 Usage 不回填已发送的结果；空闲时入账的费用只反映在后续会话快照中。若后台或上一轮费用恰在下一轮的采样区间入账，Pi 的记录不足以区分归属，该费用仍反映在该区间增量中。不会为了成本变化单独发送消息。
 - 成功、失败和取消都按同一口径结算；没有新增费用时 API 保留已知的 `0`。未观察到开始、两次采样不全、会话总成本回退等情况省略 Run Cost，不用 `0` 代替未知值。不能读取有效总额时也省略 Session Cost，不影响运行状态判断或投递。
 
@@ -240,6 +240,8 @@ pi -e ./extensions/index.ts
 ### Webhook v1（通知）
 
 Webhook 保留 v1 字段与投递契约，发送经过规则筛选的简要标题与正文；即使选择 `full`，也不附上下文使用率或回复原文。`title` / `body` 是展示文案，自动化请使用 `event`、`level` 等结构化字段。Webhook 与下方消息 API 是不同契约。
+
+人类 Webhook 子进程使用 Node 原生环境代理，读取 `HTTP_PROXY` / `HTTPS_PROXY`（也包括 Pi 的 `httpProxy` 设置）及 `NO_PROXY`，同时支持小写变量。代理仅支持 HTTP(S)；`NO_PROXY` 支持主机名、IPv4、可选端口或单独的 `*`，不支持 `*.example.com` 等有歧义的写法。子进程沿用 Node CA 来源、TLS 版本及 cipher list 启动选项。`NODE_EXTRA_CA_CERTS` 须为绝对路径且能成功加载。如果代理、启动选项或额外 CA 无法继承，则不发送，不回退直连。不执行 `--require`、`--import` 或自定义 loader；使用这些启动选项的宿主须改用受支持的 Node 设置才能发送人类 Webhook。自定义进程内 `fetch` / dispatcher 不属于子进程传输配置。机器 API 仍使用 Pi 会话自身的 HTTP 设置。
 
 ```json
 {
@@ -422,7 +424,7 @@ npm run test:unit:serial && npm run test:sdk-path && node --test test/delivery-p
 | `test:terminal` / `test:service` | 本机通知、合并、冷却、队列与取消 |
 | `test:webhook` / `test:api` / `test:email` | 签名、消息序列、回环 HTTP 与模拟邮件 |
 | `test:sdk-path` | 临时多安装布局：确认不串用其他安装的 SDK/CLI |
-| `npm test` 中的 `test/delivery-process.test.ts` | 真实子进程取消回环请求，模拟 SMTP 验证重试跳过已接受的收件人 |
+| `npm test` 中的 `test/delivery-process.test.ts` | 真实子进程验证禁止代理失败后直连、回环白名单与取消；模拟 SMTP 验证重试跳过已接受的收件人 |
 | `test:ui` / `test:host` / `test:cli` | 真实组件、会话与进程加载；需要 SDK/CLI |
 
 测试使用临时目录、假模型/SMTP/凭据库与回环 HTTP，不修改真实用户配置、不读真实授权码，不发送真实邮件或系统通知。`test:ui` 从配置、启用到假 SMTP 验证外部注入，`test:cli` 另用真实 Pi 加载插件、查询来源并跑一次规则投递；这两条路径都拒绝访问本机凭据库。`test:credentials` 在 Linux 另使用真实文件系统和并发 Node 进程验证选源、权限、更新和删除；其他平台跳过这部分。原生错误分类使用受控信号，不替代在真实系统凭据服务上的验收；真实到箱需另行获得许可。发布 CI 在 Windows、macOS 和 Ubuntu 复用这些测试，不要求部署 pass、GPG、tmux 或 systemd。

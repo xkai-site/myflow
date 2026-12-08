@@ -4,6 +4,9 @@ const Module = require("node:module");
 const path = require("node:path");
 const cp = require("node:child_process");
 const deliveryWorker = path.resolve(__dirname, "../../src/delivery-worker.ts");
+if (process.argv[1] !== deliveryWorker) {
+  require("./loopback-delivery.cjs").guardWorkerFork(process.env.NOTIFY_TEST_NETWORK_LOG);
+}
 const fork = cp.fork;
 cp.fork = (script, args, options) => script === deliveryWorker
   ? fork(script, args, { ...options, execArgv: [...options.execArgv, "--require", __filename], stdio: ["ignore", "ignore", "inherit", "ipc"] })

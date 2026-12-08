@@ -25,6 +25,7 @@ const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
 const PLUGIN_ENTRY = path.join(PLUGIN_DIR, "extensions", "index.ts");
 const PROBE_ENTRY = path.join(PLUGIN_DIR, "test", "fixtures", "probe-ext.ts");
 const HEADLESS_MAIL = path.join(PLUGIN_DIR, "test", "fixtures", "headless-mail.cjs").replace(/\\/g, "/");
+const ISOLATE_KEYRING = path.join(PLUGIN_DIR, "test", "fixtures", "isolate-keyring.cjs").replace(/\\/g, "/");
 
 if (process.env.PI_SKIP_CLI === "1") {
   console.log("已按 PI_SKIP_CLI=1 跳过真实 CLI 冒烟。");
@@ -139,6 +140,11 @@ function runPi({ label, args, userConfig, preserveConfig = false, asyncLaunch = 
     PI_CODING_AGENT_SESSION_DIR: path.join(TMP, "sessions"),
     PI_OFFLINE: "1",
     PI_SKIP_VERSION_CHECK: "1",
+    // Explicit fixtures rather than inheriting developer startup code or proxy addresses.
+    NODE_OPTIONS: `--require ${JSON.stringify(ISOLATE_KEYRING)}`,
+    NOTIFY_TEST_NETWORK_LOG: path.join(TMP, "worker-network.jsonl"),
+    HTTP_PROXY: "", http_proxy: "", HTTPS_PROXY: "", https_proxy: "", NO_PROXY: "*", no_proxy: "*",
+    ALL_PROXY: "", all_proxy: "",
     PROBE_LOG: probeLog,
     PI_NOTIFY_LOG_FILE: pluginLog,
     ...extraEnv,
@@ -477,6 +483,9 @@ try {
 
 // ---------------------------------------------------------------------------
 
+await step("真实 CLI 的投递进程未尝试访问外网或使用真实 SMTP", async () => {
+  assert.deepEqual(readJsonl(path.join(TMP, "worker-network.jsonl")), []);
+});
 for (const item of failures) {
   console.error(`\n[FAIL] ${item.name}\n${item.error instanceof Error ? item.error.stack ?? item.error.message : String(item.error)}`);
 }

@@ -1,3 +1,4 @@
+import { POLICY_ERROR } from "./delivery-policy.ts";
 import type { Attempt, AttemptResult, Reply } from "./delivery-process.ts";
 import { sanitizeError } from "./log.ts";
 import type { Logger } from "./types.ts";
@@ -13,6 +14,11 @@ function send(reply: Reply): void {
 }
 
 async function deliver(attempt: Attempt): Promise<void> {
+  if (process.env.NODE_EXTRA_CA_CERTS) {
+    const { getCACertificates } = await import("node:tls");
+    // Node only warns if it cannot load extra CAs. Do not send with fallback trust roots.
+    if (getCACertificates("extra").length === 0) throw new Error(POLICY_ERROR);
+  }
   if (attempt.type === "webhook") {
     const { createWebhookNotifier } = await import("./providers/webhook.ts");
     await createWebhookNotifier(attempt.id, attempt.options, { log }).send(attempt.request, controller.signal);

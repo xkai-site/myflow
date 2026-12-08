@@ -17,7 +17,7 @@
  * Isolation, per host:
  *   - its own `PI_CODING_AGENT_DIR`, so user-level config never bleeds across hosts;
  *   - its own `PI_NOTIFY_LOG_FILE` and `PROBE_LOG`, so log cursors cannot drift between hosts;
- *   - fully offline: the fake provider emits events directly and a fetch trap proves it.
+ *   - fully offline: fake model/SMTP; network guards observe both Pi and the real delivery worker.
  *
  * Under Git Bash this script requires `MSYS_NO_PATHCONV=1`:
  *   MSYS_NO_PATHCONV=1 node test/host-lifecycle.mjs
@@ -56,13 +56,19 @@ delete process.env.PI_NOTIFY_DISABLE;
 // Network trap: any **external** access fails the regression, so being offline is enforced rather
 // than assumed. Loopback is the exception: the webhook end-to-end assertion needs a local HTTP
 // server, which uses no external network.
-const networkAttempts = [];
+const requireForTest = createRequire(import.meta.url);
+const { guardWorkerFork } = requireForTest("./fixtures/loopback-delivery.cjs");
+const workerNetworkLog = path.join(TMP, "worker-network.jsonl");
+const workerGuard = guardWorkerFork(workerNetworkLog);
+const parentNetworkAttempts = [];
+const networkAttempts = () => [...parentNetworkAttempts, ...readJsonl(workerNetworkLog)];
+process.env.NO_PROXY = process.env.no_proxy = "*";
 const realFetch = globalThis.fetch;
 const LOOPBACK_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
 globalThis.fetch = (input, init) => {
   const url = typeof input === "string" ? input : input?.url ?? String(input);
   if (LOOPBACK_RE.test(url)) return realFetch(input, init);
-  networkAttempts.push(url);
+  parentNetworkAttempts.push(url);
   throw new Error(`回归脚本禁止外部网络访问: ${url}`);
 };
 
@@ -708,7 +714,7 @@ await step("E 无扩展异常、无网络访问、未改写配置文件", async 
   await host.dispose();
   assert.deepEqual(host.runtimeErrors, [], "扩展运行期出现异常");
   assertNoPluginErrors(host);
-  assert.deepEqual(networkAttempts, [], "出现了外部网络访问");
+  assert.deepEqual(networkAttempts(), [], "出现了外部网络访问");
   // The SDK writes auth.json and models-store.json itself; what is asserted here is that the
   // **plugin** wrote nothing. The `pi-notification/` directory is the config directory this test
   // pre-seeded, so it is no longer a sign of a plugin write.
@@ -1532,8 +1538,6 @@ function captureMail(label, expectedAuth, readVault = () => undefined) {
     restore() { cp.fork = fork; syncBuiltinESMExports(); },
   };
 }
-const requireForTest = createRequire(import.meta.url);
-
 // Both journeys enter through /notify and settle a real offline Agent session. Only the
 // external vault, DNS and SMTP edges are fixtures; no manual submission or route patch.
 for (const existing of [true, false]) await step(existing ? "邮箱旅程：修复 v0.2.3 未使用渠道" : "邮箱旅程：从空 Profile 连接并启用", async () => {
@@ -1981,7 +1985,8 @@ await step("M2 非法 webhook 配置降级为 noop，绝不发到错地方", asy
   await webhookHost.during(() => webhookHost.session.reload());
 
   const requestsBefore = hookRequests.length;
-  const delta = await webhookHost.prompt("hi");
+  const workersBefore = workerGuard.starts();
+  const delta = await promptForReceipts(webhookHost, 2);
   const degraded = delta.plugin.filter((row) => row.event === "channel_degraded");
   assert.equal(degraded.length, 2, `期望 2 条降级记录，实际 ${JSON.stringify(degraded)}`);
   const reasons = JSON.stringify(degraded.map((row) => row.reason));
@@ -1989,7 +1994,8 @@ await step("M2 非法 webhook 配置降级为 noop，绝不发到错地方", asy
   assert.match(reasons, /环境变量/);
   assert.equal(delta.deliveries.length, 2, "降级渠道仍应记录投递（noop 成功），不能静默消失");
   assert.equal(hookRequests.length, requestsBefore, "降级渠道不得真的发出去");
-  assert.deepEqual(networkAttempts, [], "出现了外部网络访问");
+  assert.equal(workerGuard.starts(), workersBefore, "降级渠道不得启动投递进程");
+  assert.deepEqual(networkAttempts(), [], "出现了外部网络访问");
 });
 
 await step("通知状态与规则通过通用投递接口连接渠道", () => {
@@ -2306,6 +2312,44 @@ await step("N8 print/json/rpc 宿主模式：HTTP 可用，不写额外 stdout",
     }
   } finally { setStdoutTTY(true); }
 });
+await step("运行中启用通知并热重读 API：保留首次 agent_start 的费用基线", async () => {
+  const driver = createUiDriver();
+  const hotHost = await makeHost({ label: "hot-enable-cost", extensions: [PROBE_ENTRY, PLUGIN_ENTRY],
+    userConfig: { ...NO_COALESCE, enabled: false }, mode: "tui", driver });
+  try {
+    await hotHost.useModel("probe-fake", "fake-model");
+    const before = machineRows().length;
+    const history = await withEnv({ PROBE_COST_USD: "1" }, () => hotHost.prompt());
+    assert.equal(history.notifies, 0);
+    assert.equal(hotHost.session.getSessionStats().cost, 1);
+    assert.equal(machineRows().length, before);
+
+    const delta = await withEnv({ PROBE_COST_USD: "0.25", PROBE_DELAY_MS: "1500" }, () => hotHost.during(async () => {
+      const started = waitForProbeEvent(hotHost, "agent_start");
+      const prompt = hotHost.session.prompt("enable notifications while streaming");
+      try {
+        await started;
+        assert.equal(hotHost.session.isStreaming, true);
+        // Ctrl+R updates the API without rebuilding the lifecycle; Enter enables human notifications.
+        hotHost.writeUserConfig({ ...machineConfig, ...NO_COALESCE });
+        driver.setKeys([K.ctrlR, { row: "通知总开关" }, K.enter, K.esc]);
+        await hotHost.session.prompt("/notify");
+        assert.equal(hotHost.session.isStreaming, true);
+        assert.equal(driver.opened, true);
+      } finally {
+        await prompt;
+      }
+    }));
+    assert.equal(delta.notifies, 1);
+    const messages = assertCosts(hotHost, before, 0.25, 1.25);
+    assert.equal(messages.find((message) => message.type === "state.snapshot")?.snapshot.sessionCostUsd, 1);
+    assert.match(oscTitle(delta.osc.osc777[0]), /\$0\.2500\]/);
+    assert.deepEqual(hotHost.runtimeErrors, []);
+  } finally {
+    await hotHost.dispose();
+  }
+});
+
 hookServer.closeAllConnections();
 await new Promise((resolve) => hookServer.close(resolve));
 delete process.env.PI_NOTIFY_TEST_WEBHOOK_SECRET;
@@ -2314,6 +2358,10 @@ delete process.env.PI_NOTIFY_TEST_WEBHOOK_SECRET;
 // Teardown
 // ---------------------------------------------------------------------------
 
+await step("真实投递进程与宿主都没有尝试外部访问", () => {
+  assert.deepEqual(networkAttempts(), []);
+});
+workerGuard.restore();
 globalThis.fetch = realFetch;
 
 if (failures === 0) {

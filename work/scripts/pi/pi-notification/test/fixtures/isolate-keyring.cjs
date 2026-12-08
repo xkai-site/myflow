@@ -21,7 +21,6 @@ if (process.platform === "linux") {
   process.once("exit", () => fs.rmSync(accountHome, { recursive: true, force: true }));
 }
 delete process.env.PI_NOTIFY_QQ_SMTP_AUTH_CODE;
-const preload = path.resolve(__filename).replace(/\\/g, "/");
-if (!(process.env.NODE_OPTIONS || "").includes(preload)) {
-  process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS || ""} --require ${JSON.stringify(preload)}`.trim();
+if (process.env.NOTIFY_TEST_NETWORK_LOG) {
+  require("./loopback-delivery.cjs").guardWorkerFork(process.env.NOTIFY_TEST_NETWORK_LOG);
 }

@@ -1,5 +1,6 @@
 import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { deliveryExecArgv } from "./delivery-policy.ts";
 import { validateHttpOptions, type HttpOptions } from "./providers/http.ts";
 import { MAX_MAIL_CONTENT_BYTES, validateEmailOptions } from "./providers/email.ts";
 import type { Logger, LogLevel, NotificationRequest, Notifier } from "./types.ts";
@@ -20,8 +21,9 @@ export async function sendOutsidePi(attempt: Attempt, signal: AbortSignal, log: 
   if (attempt.type === "email" && Buffer.byteLength(attempt.request.details?.finalReply ?? "") > MAX_MAIL_CONTENT_BYTES) {
     throw new Error("通知邮件超过 1 MiB 内容上限，未发送");
   }
+  const execArgv = deliveryExecArgv(attempt.type, process.env, process.execArgv);
   const { NODE_OPTIONS: _options, NODE_DEBUG: _debug, NODE_DEBUG_NATIVE: _nativeDebug, ...env } = process.env;
-  const child = fork(entry, [], { execArgv: [], env, stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true });
+  const child = fork(entry, [], { execArgv, env, stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true });
   let result: AttemptResult | undefined;
   const stop = () => { child.kill("SIGKILL"); };
   try {

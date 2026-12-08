@@ -44,10 +44,12 @@ export function createRuntime(options: RuntimeOptions) {
           .some(id => config.providers.some(provider => provider.id === id && provider.enabled)));
   }
   function publish(signal: SignalEvent) {
-    // Full-history cost is read only for a consumer, and shared by accounting and the snapshot.
-    // The public SDK doesn't provide an incremental full-history cost feed.
+    // /notify and Ctrl+R can enable either output mid-run. Only the first agent_start can
+    // capture its baseline; settlement and snapshots still skip reads when nobody needs them.
     let sample: { cost: number | undefined } | undefined;
-    const readSessionCost = () => (sample ??= { cost: needsSessionCost() ? options.readSessionCost?.() : undefined }).cost;
+    const readSessionCost = () => (sample ??= {
+      cost: signal.kind === "run_started" || needsSessionCost() ? options.readSessionCost?.() : undefined,
+    }).cost;
     const update = lifecycle.observe(signal, readSessionCost);
     if (update.facts.length > 0) {
       const snapshot = publisher && snapshotWithCost(readSessionCost());
