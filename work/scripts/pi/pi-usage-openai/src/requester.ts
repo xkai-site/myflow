@@ -2,7 +2,7 @@ import { Agent, request } from "node:https";
 import { Readable } from "node:stream";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { PROVIDER } from "../extensions/usage-service.ts";
-import { runtimeAuth } from "./pi-runtime.ts";
+import { authFileSnapshot, runtimeAuth } from "./pi-runtime.ts";
 import { AccountChanged, type RequestResult } from "./policy.ts";
 
 const ENDPOINT = "https://chatgpt.com/backend-api/codex/responses";
@@ -64,13 +64,14 @@ function tokensFromEvent(value: unknown): RequestResult["tokens"] {
 
 export async function requestWarmup(options: {
   runtime: ModelRuntime;
+  authPath: string;
   account: string;
-  // commitAndSend 在控制锁内调用 commit 并启动传输，不在两者之间让出事件循环。
-  commitAndSend(send: () => Promise<Response>): Promise<Response>;
+  // 控制锁内落盘并通过 credentialsCurrent 复核凭据后，立即启动传输。
+  commitAndSend(send: () => Promise<Response>, credentialsCurrent: () => boolean): Promise<Response>;
   transport?: typeof fetch;
   signal?: AbortSignal;
 }): Promise<RequestResult | undefined> {
-  const { runtime, account, commitAndSend, transport = postOnce } = options;
+  const { runtime, authPath, account, commitAndSend, transport = postOnce } = options;
   const model = runtime.getPhysicalModel(PROVIDER, WARMUP_MODEL);
   if (model?.api !== "openai-codex-responses") return undefined;
   const timeout = AbortSignal.timeout(45_000);
@@ -91,6 +92,11 @@ export async function requestWarmup(options: {
       attempted = true;
       const headers = new Headers(init?.headers);
       // SDK 在 prepareRequest 重新解析认证。这些是 Provider 已组装、即将发送的头。
+      const snapshot = authFileSnapshot(authPath);
+      if (snapshot === undefined) {
+        blocked = true;
+        throw new Error("无法确认预热认证文件");
+      }
       const auth = await runtimeAuth(runtime, signal);
       changed = auth.account !== account;
       if (changed || String(url) !== ENDPOINT || init?.method !== "POST" ||
@@ -100,7 +106,10 @@ export async function requestWarmup(options: {
         throw new Error("预热传输校验未通过");
       }
       signal.throwIfAborted();
-      const response = await commitAndSend(() => transport(url, { ...init, signal, redirect: "error" }));
+      const response = await commitAndSend(() => {
+        signal.throwIfAborted();
+        return transport(url, { ...init, signal, redirect: "error" });
+      }, () => authFileSnapshot(authPath) === snapshot);
       status = response.status;
       return response;
     },
