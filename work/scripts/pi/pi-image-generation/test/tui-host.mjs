@@ -9,9 +9,11 @@ import { runAdvancedHostChecks } from './advanced-host.mjs';
 import { runHistorySecurityHostChecks } from './history-security-host.mjs';
 
 export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
- const {default:extension}=await jiti.import('../extensions/index.ts');
+ const {registerImageCommands:extension}=await jiti.import('../extensions/index.ts');
+ const {executeImage}=await jiti.import('../src/execution.ts');
+ const {newImageTaskId}=await jiti.import('../src/background/protocol.ts');
  const {itemOptions,selectItem}=await jiti.import('../src/tui-options.ts');
- const {createResultView}=await jiti.import('../src/result-view.ts');
+ const {createPreviewView: createResultView}=await jiti.import('../src/result-view.ts');
  const host=await import(sdk);
  const {ExtensionSelectorComponent,ExtensionEditorComponent,initTheme}=host;
  const themeModule=await import(new URL('./modes/interactive/theme/theme.js',sdk));
@@ -31,9 +33,21 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
 
  async function harness({modelKey='openai-flare-26',edit=false,providers=['openai'],choose,editor,custom,auth,draft='',confirm,extensionFactory=extension}={}) {
   let handler,input;
-  const entries=[],notices=[],questions=[],editors=[],prefills=[];
-  await extensionFactory({registerEntryRenderer(){},registerCommand(_name,c){handler=c.handler},on(name,fn){if(name==='input')input=fn},appendEntry(type,data){entries.push({type,data})}});
-  const ctx={mode:'tui',cwd:dir,isIdle:()=>true,modelRegistry:{
+  const entries=[],notices=[],questions=[],editors=[],prefills=[],submissions=[];
+  const records=new Map();
+  // These tests drive the SDK UI against injected controller receipts; the process suite
+  // verifies the real worker/IPC. This lets each native format reuse its precise fetch fixture.
+  await extensionFactory({registerEntryRenderer(){},registerCommand(_name,c){handler=c.handler},on(name,fn){if(name==='input')input=fn},appendEntry(type,data){entries.push({type,data})}}, {
+   async submit(_agent,cwd,command,images,authorize,id=newImageTaskId(),signal){
+    submissions.push(command);
+    const result=await executeImage(command,images,cwd,authorize,signal,globalThis.fetch,id);
+    const record={id,cwd,model:command.model,provider:command.provider,createdAt:Date.now(),phase:'succeeded',output:result.entries[0]};
+    records.set(id,record);
+    return record;
+   },
+   list:async()=>[...records.values()],status:async(_agent,_cwd,id)=>records.get(id),cancel:async()=>assert.fail('Unexpected cancellation'),
+  });
+  const ctx={mode:'tui',cwd:dir,isIdle:()=>true,sessionManager:{getBranch:()=>entries.map(e=>({type:'custom',customType:e.type,data:e.data}))},modelRegistry:{
    getProvider(id){return id==='openai-codex'&&providers.includes('openai')?{baseUrl:'https://chatgpt.com/backend-api/codex'}:id==='qwen-token-plan-cn'&&providers.includes('qwen')?{baseUrl:'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1'}:undefined},
    getProviderAuthStatus(){return {configured:true}},
    getProviderAuth:auth??(async()=>({auth:{apiKey:token}})),
@@ -62,7 +76,16 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
     try{component=factory(display,dark,keybindings,done)}catch(error){reject(error)}
    })),
   }};
-  return {handler,input,ctx,entries,notices,questions,editors,prefills};
+  async function dispatch(args, ctx) {
+   const before=entries.length;
+   await handler(args, ctx);
+   const id=/^Image task accepted: (\S+)/u.exec(notices.at(-1)?.text)?.[1];
+   if(id){
+    assert.equal(entries.length,before,'Acceptance must not append a result');
+    await handler(`status ${id}`,ctx);
+   }
+  }
+  return {handler:dispatch,input,ctx,entries,notices,questions,editors,prefills,submissions};
  }
 
  try {
@@ -219,7 +242,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    await h.handler('预填中文 prompt',h.ctx);
    assert.equal(h.entries.length,1,JSON.stringify(h.notices));
    assert.equal(h.entries[0].data.model,model.id);
-   assert.equal(h.entries[0].data.prompt,'预填中文 prompt');
+   assert.equal(h.submissions[0].prompt,'预填中文 prompt');
    assert.equal(h.questions[0].title,'图片任务');
    assert.equal(h.editors[0].prefill,'预填中文 prompt');
    assert.equal(h.questions.some(q=>q.title==='图片账户'),false);
@@ -273,7 +296,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
     await h.handler('--format=jpeg 是完整提示词',h.ctx);
     assert.equal(requests,1);assert.equal(h.entries.length,1,JSON.stringify(h.notices));
     const entry=JSON.parse(JSON.stringify(h.entries[0].data));
-    assert.equal(entry.prompt,'--format=jpeg 是完整提示词');
+    assert.equal(h.submissions[0].prompt,'--format=jpeg 是完整提示词');
     assert.equal(entry.mimeType,fixture.mimeType);assert.equal(path.extname(entry.path),`.${fixture.extension}`);
     assert.deepEqual(await readGeneratedImage(entry.path,entry.mimeType),{data:fixture.data,mimeType:fixture.mimeType});
     for(const appearance of ['dark','light'])for(const images of [null,'iterm2','kitty']) {
@@ -478,7 +501,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
 
   await runNativeHostChecks({t,harness,jiti,sdk,dir,token,config,themeModule});
   await runAdvancedHostChecks({t,harness,jiti,sdk,dir,token,config,themeModule,display,dark,keybindings});
-  await runLifecycleHostChecks({t,harness,jiti,sdk,dir,token,bytes,display,dark,keybindings});
+  await runLifecycleHostChecks({t,jiti,dir});
   await runHistorySecurityHostChecks({t,jiti,sdk,dir,themeModule});
 
   // Errors are shown once, without credentials/prompt leaks or automatic retries.

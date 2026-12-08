@@ -1,7 +1,24 @@
+import { validateHeaderName, validateHeaderValue } from "node:http";
 import { collectErrorCauses, diagnosticHint, formatRequestDiagnostic, newDiagnosticId, type DiagnosticWriter, type ImageRequestDiagnostic } from "./diagnostics.ts";
 import { sanitizeDiagnosticText, sanitizeError } from "./errors.ts";
 import { createNetworkTrace } from "./network-trace.ts";
 export { sanitizeError } from "./errors.ts";
+
+/** Called only in the detached executor, which does not inherit Pi's dispatcher. */
+export async function installImageWorkerProxy(): Promise<(() => Promise<void>) | undefined> {
+	if (!process.env.HTTP_PROXY && !process.env.HTTPS_PROXY) return undefined;
+	try {
+		const { EnvHttpProxyAgent, install, setGlobalDispatcher } = await import("undici");
+		const dispatcher = new EnvHttpProxyAgent({ allowH2: false, proxyTunnel: true });
+		// Use the same fetch/dispatcher pairing as Pi, not Node's version-dependent proxy support.
+		setGlobalDispatcher(dispatcher);
+		install();
+		return () => dispatcher.destroy();
+	} catch {
+		// Setup errors can contain the proxy URL or its credentials. Never fall back to direct.
+		throw new Error("Image executor could not configure the required proxy; no generation was sent");
+	}
+}
 
 export interface ImageHttpOptions {
 	fetch?: typeof globalThis.fetch;
@@ -110,21 +127,32 @@ export function mergeHeaders(
 	required: Record<string, string>,
 ): Headers {
 	const headers = new Headers();
-	for (const [name, value] of Object.entries(base ?? {})) {
-		if (value !== null) headers.set(name, value);
+	try {
+		if (base !== undefined && (!base || typeof base !== "object" || Array.isArray(base))) throw new Error();
+		for (const [name, value] of Object.entries(base ?? {})) {
+			if (value === null) continue;
+			if (typeof value !== "string") throw new Error();
+			validateHeaderName(name);
+			// Headers alone accepts some control characters rejected by the HTTP dispatcher.
+			validateHeaderValue(name, value);
+			headers.set(name, value);
+		}
+		for (const [name, value] of Object.entries(required)) headers.set(name, value);
+		return headers;
+	} catch {
+		// Never let Headers/HTTP validation exceptions carry authorization values into receipts.
+		throw new Error("Invalid image authorization headers");
 	}
-	for (const [name, value] of Object.entries(required)) headers.set(name, value);
-	return headers;
 }
 
-export async function readJsonResponse(response: Response, maxBytes: number): Promise<unknown> {
-	if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid JSON response byte limit");
+async function readBoundedBody(response: Response, maxBytes: number, sizeError: string): Promise<Uint8Array> {
+	if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid response byte limit");
 	const contentLength = response.headers.get("content-length");
 	if (contentLength !== null) {
 		const declared = Number(contentLength);
 		if (Number.isFinite(declared) && declared > maxBytes) {
 			void response.body?.cancel().catch(() => {});
-			throw new Error("Provider response is too large");
+			throw new Error(sizeError);
 		}
 	}
 	let bytes = new Uint8Array(0);
@@ -137,7 +165,7 @@ export async function readJsonResponse(response: Response, maxBytes: number): Pr
 				const { value, done } = await reader.read();
 				if (done) { completed = true; break; }
 				// Count actual decoded bytes before copying; never trust Content-Length for allocation.
-				if (value.byteLength > maxBytes - received) throw new Error("Provider response is too large");
+				if (value.byteLength > maxBytes - received) throw new Error(sizeError);
 				const required = received + value.byteLength;
 				if (required > bytes.length) {
 					// Geometric growth bounds retained storage without keeping a list of tiny chunks
@@ -155,8 +183,14 @@ export async function readJsonResponse(response: Response, maxBytes: number): Pr
 			reader.releaseLock();
 		}
 	}
+	return bytes.subarray(0, received);
+}
+
+export async function readJsonResponse(response: Response, maxBytes: number): Promise<unknown> {
+	if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid JSON response byte limit");
+	const bytes = await readBoundedBody(response, maxBytes, "Provider response is too large");
 	try {
-		return JSON.parse(new TextDecoder().decode(bytes.subarray(0, received))) as unknown;
+		return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 	} catch {
 		throw new Error(`Provider returned invalid JSON (HTTP ${response.status})`);
 	}
@@ -184,14 +218,12 @@ export async function downloadImage(
 	if (parsed.protocol !== "https:") throw new Error("Provider returned a non-HTTPS image URL");
 	if (parsed.username || parsed.password) throw new Error("Provider returned an image URL with embedded credentials");
 	return imageHttpRequest(parsed, { signal: options.signal, redirect: "error" }, { ...options, operation: "download" }, async (response) => {
-		if (!response.ok) throw new Error(`Generated image download failed: HTTP ${response.status}`);
-		const contentLength = Number(response.headers.get("content-length"));
-		if (Number.isFinite(contentLength) && contentLength > options.maxBytes) {
-			throw new Error("Generated image download exceeds the size limit");
+		if (!response.ok) {
+			void response.body?.cancel().catch(() => {});
+			throw new Error(`Generated image download failed: HTTP ${response.status}`);
 		}
-		const bytes = new Uint8Array(await response.arrayBuffer());
+		const bytes = await readBoundedBody(response, options.maxBytes, "Generated image download exceeds the size limit");
 		if (bytes.length === 0) throw new Error("Generated image download is empty");
-		if (bytes.length > options.maxBytes) throw new Error("Generated image download exceeds the size limit");
 		return { bytes, contentType: response.headers.get("content-type")?.split(";", 1)[0].trim() ?? "" };
 	});
 }

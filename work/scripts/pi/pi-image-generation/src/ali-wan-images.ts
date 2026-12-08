@@ -2,7 +2,7 @@ import { assertNoUnimplementedNativeOptions } from "./model-config.ts";
 import { detectImage } from "./image-files.ts";
 import { requireImageEndpoint } from "./credentials.ts";
 import { downloadImage, mergeHeaders, requestImageJson } from "./http.ts";
-import type { GeneratedImage, ImageTransportOptions, ImageTransportResult } from "./types.ts";
+import type { ImageTransportOptions, ImageTransportResult } from "./types.ts";
 
 const MAX_JSON_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
@@ -59,24 +59,23 @@ export async function generateAliWanImages(options: ImageTransportOptions): Prom
 	});
 	const { imageUrls, texts, responseId } = parseAliWanResponse(payload);
 	if (imageUrls.length === 0) throw new Error("ALI Token Plan returned no image URLs");
+	if (imageUrls.length !== 1) throw new Error("ALI Token Plan returned an unexpected image count; no automatic retry");
 
-	const images: GeneratedImage[] = [];
-	for (const imageUrl of imageUrls) {
-		options.signal?.throwIfAborted();
-		const downloaded = await downloadImage(imageUrl, {
-			signal: options.signal,
-			fetch: options.fetch,
-			maxBytes: MAX_IMAGE_BYTES,
-			secrets, onDiagnostic: options.onDiagnostic, model: options.model,
-		});
-		const detected = detectImage(downloaded.bytes);
-		if (!detected) throw new Error("ALI Token Plan returned an unsupported image format");
-		if (downloaded.contentType && normalizeMimeType(downloaded.contentType) !== detected.mimeType) {
-			throw new Error("ALI Token Plan image MIME type does not match its file signature");
-		}
-		images.push({ data: Buffer.from(downloaded.bytes).toString("base64"), mimeType: detected.mimeType });
+	options.signal?.throwIfAborted();
+	const downloaded = await downloadImage(imageUrls[0], {
+		signal: options.signal,
+		fetch: options.fetch,
+		maxBytes: MAX_IMAGE_BYTES,
+		secrets, onDiagnostic: options.onDiagnostic, model: options.model,
+	});
+	const { bytes, contentType } = downloaded;
+	const detected = detectImage(bytes);
+	if (!detected) throw new Error("ALI Token Plan returned an unsupported image format");
+	if (contentType && normalizeMimeType(contentType) !== detected.mimeType) {
+		throw new Error("ALI Token Plan image MIME type does not match its file signature");
 	}
-	return { images, texts, responseId };
+	const image = { data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"), mimeType: detected.mimeType };
+	return { images: [image], texts, responseId };
 }
 
 export function parseAliWanResponse(payload: unknown): {
