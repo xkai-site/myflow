@@ -93,3 +93,24 @@ test("session replacement stops the spinner and ignores a late usage reply", asy
   await pending;
   assert.equal(widgets.length, 2);
 });
+
+test("session shutdown before native authentication resolves prevents the usage GET", async (t) => {
+  type CommandOptions = Parameters<ExtensionAPI["registerCommand"]>[1];
+  let command!: CommandOptions;
+  let shutdown!: (event: SessionShutdownEvent) => void;
+  extension({
+    registerCommand(name: string, value: CommandOptions) { if (name === "usage-openai") command = value; },
+    on(_event: string, handler: typeof shutdown) { shutdown = handler; },
+  } as never);
+  const entered = Promise.withResolvers<void>();
+  const auth = Promise.withResolvers<{ source: string; auth: { apiKey: string } }>();
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("Late native auth sent a GET"));
+  const ctx = { hasUI: false, modelRegistry: registryFixture(() => { entered.resolve(); return auth.promise; }),
+    ui: { notify() { assert.fail("Late notification"); } } } as unknown as ExtensionCommandContext;
+  const pending = command.handler("", ctx);
+  await entered.promise;
+  shutdown({ type: "session_shutdown", reason: "reload" });
+  auth.resolve({ source: "OAuth", auth: { apiKey: codexToken("fixture-account") } });
+  await pending;
+  assert.equal(fetch.mock.callCount(), 0);
+});
