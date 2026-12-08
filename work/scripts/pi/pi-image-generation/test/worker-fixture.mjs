@@ -3,15 +3,17 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const entry = fileURLToPath(new URL("../src/background/entry.ts", import.meta.url));
-const preload = new URL("./background-fetch.mjs", import.meta.url).href;
 const cp = require("node:child_process");
 
-export function interceptWorker(origin, children = [], { stateFailure = false, loseReceipt = false, pauseDispatch = false, pauseProbe = false } = {}) {
+export function interceptWorker(origin, children = [], { stateFailure = false, loseReceipt = false, pauseDispatch = false, pauseProbe = false, workerEntry = entry } = {}) {
+	const loopbackOnly = origin === "loopback-only";
+	const preload = new URL(loopbackOnly ? "./loopback-only.mjs" : "./background-fetch.mjs", import.meta.url).href;
 	const original = cp.fork;
 	cp.fork = (script, args, options) => {
 		if (script !== entry) return original(script, args, options);
-		const child = original(script, args, { ...options, execArgv: ["--import", preload], env: {
-			...options.env, IMAGE_FIXTURE_ORIGIN: origin, ...(stateFailure ? { IMAGE_FIXTURE_STATE_FAILURE: "1" } : {}),
+		const env = loopbackOnly ? options.env : Object.fromEntries(Object.entries(options.env).filter(([name]) => !/^(https?_proxy|no_proxy|node_use_env_proxy)$/iu.test(name)));
+		const child = original(workerEntry, args, { ...options, execArgv: ["--import", preload], env: {
+			...env, IMAGE_FIXTURE_ORIGIN: origin, ...(stateFailure ? { IMAGE_FIXTURE_STATE_FAILURE: "1" } : {}),
 			...(pauseDispatch ? { IMAGE_FIXTURE_PAUSE_DISPATCH: "1" } : {}), ...(pauseProbe ? { IMAGE_FIXTURE_PAUSE_PROBE: "1" } : {}),
 		} });
 		if (loseReceipt) {

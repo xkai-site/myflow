@@ -16,6 +16,12 @@ if (process.env.IMAGE_FIXTURE_IN_PROCESS === "1") {
 }
 
 const sdkUrl = resolveSdkUrl();
+if (origin === "loopback-only") {
+	const { applyHttpProxySettings, configureHttpDispatcher } = await import(new URL("./core/http-dispatcher.js", sdkUrl));
+	applyHttpProxySettings(process.env.IMAGE_FIXTURE_HTTP_PROXY_SETTING);
+	configureHttpDispatcher();
+	globalThis.fetch = async () => assert.fail("The Pi controller must not fetch image resources");
+}
 const sdk = await import(sdkUrl);
 sdk.initTheme("dark", false);
 const tui = await import(pathToFileURL(siblingEntry(sdkUrl, "@earendil-works/pi-tui")).href);
@@ -37,6 +43,11 @@ const ui = {
 try {
 	tui.getKeybindings();
 	await session.bindExtensions({ mode, uiContext: ui, onError: error => errors.push(error) });
+	if (origin === "loopback-only" && process.env.IMAGE_FIXTURE_NO_PROXY_AFTER_LOAD !== undefined) {
+		// Pi's configured proxy addresses are fixed; its NO_PROXY is read at dispatch.
+		for (const name of ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"]) delete process.env[name];
+		process.env.no_proxy = process.env.IMAGE_FIXTURE_NO_PROXY_AFTER_LOAD;
+	}
 	let requestId;
 	for (const command of commands) {
 		await session.prompt(command.replaceAll("{issued-id}", () => {

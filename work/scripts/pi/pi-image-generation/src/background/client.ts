@@ -12,7 +12,13 @@ import { active, configDigest, digest, isImageTaskId, MAX_PACKET_BYTES, MAX_TASK
 import { attachmentPath, missing, readEndpoint, readTask, stateDir, taskIds, tryLock } from "./state.ts";
 
 const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));
-const ENV = /^(path|systemroot|windir|temp|tmp|tmpdir|home|userprofile|appdata|localappdata|tz|https_proxy|no_proxy|node_use_env_proxy|node_extra_ca_certs|ssl_cert_file|ssl_cert_dir)$/iu;
+const ENV = /^(path|systemroot|windir|temp|tmp|tmpdir|home|userprofile|appdata|localappdata|tz|node_extra_ca_certs|ssl_cert_file|ssl_cert_dir)$/iu;
+// Pi applies httpProxy settings before loading extensions and captures proxy addresses
+// when configuring its dispatcher. NO_PROXY is live; hand off its value at submission.
+const proxyAddresses = {
+	HTTP_PROXY: process.env.http_proxy ?? process.env.HTTP_PROXY,
+	HTTPS_PROXY: process.env.https_proxy ?? process.env.HTTPS_PROXY,
+};
 const issued = new Map<string, { profile: string; cwd: string }>();
 
 export async function issueImageTaskId(agent: string, cwd: string): Promise<string> {
@@ -61,7 +67,11 @@ export async function submitImageTask(agent: string, cwd: string, command: Resol
 	// from this process can start an explicit ID without a receipt, even across restarts.
 	if (requestId !== undefined && !issued.delete(id)) throw missingReceipt(id);
 	const credentialEnv = providerConfig.auth.type === "api-key" ? providerConfig.auth.env : undefined;
-	const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => ENV.test(key) || key === credentialEnv));
+	const env = {
+		...Object.fromEntries(Object.entries(process.env).filter(([key]) => ENV.test(key) || key === credentialEnv)),
+		...proxyAddresses,
+		NO_PROXY: process.env.no_proxy ?? process.env.NO_PROXY,
+	};
 	const child = fork(entry, [profile], { detached: true, cwd: profile, env, stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true, execArgv: [] });
 	const deadline = AbortSignal.timeout(START_TIMEOUT_MS + 1000);
 	const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;

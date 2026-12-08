@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpsServer } from "node:https";
+import { connect } from "node:net";
+import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -10,7 +12,7 @@ import { promisify } from "node:util";
 import test from "node:test";
 import { cancelImageTask, findImageArtifact, imageStatus, issueImageTaskId, submitImageTask } from "../src/background/client.ts";
 import { newImageTaskId, RETENTION_MS } from "../src/background/protocol.ts";
-import { privateDir, readEndpoint, stateDir, taskIds, writeTask } from "../src/background/state.ts";
+import { privateDir, readEndpoint, stateDir, taskIds, tryLock, writeTask } from "../src/background/state.ts";
 import { resolveImageCommand } from "../src/command.ts";
 import { getCredentialPath, saveImageKey } from "../src/credentials.ts";
 import { saveGeneratedImages } from "../src/image-files.ts";
@@ -82,17 +84,19 @@ async function fixture(t) {
 	});
 	const config = await readImageConfig();
 	const command = (prompt, model = "openai-flare-26", n = 0) => resolveImageCommand({ prompt, help: false }, config.models.find(item => item.key === model), n, config);
-	const pi = async (mode, ...commands) => {
-		const result = await exec(process.execPath, [controller, profile, cwd, mode, origin, ...commands], { timeout: 20_000, env: { ...process.env, PI_SKIP_VERSION_CHECK: "1" } });
+	const runPi = async (endpoint, env, mode, ...commands) => {
+		const result = await exec(process.execPath, [controller, profile, cwd, mode, endpoint, ...commands], { timeout: 20_000, env: { ...env, PI_SKIP_VERSION_CHECK: "1" } });
 		return JSON.parse(result.stdout.trim().split("\n").at(-1));
 	};
-	const status = id => imageStatus(profile, cwd, id);
-	const phase = (id, expected) => until(async () => {
-		const record = await status(id);
-		return record.phase === expected ? record : undefined;
-	}, () => status(id).then(JSON.stringify));
+	const pi = (mode, ...commands) => runPi(origin, process.env, mode, ...commands);
+	const state = (id, matches) => until(async () => {
+		const record = await imageStatus(profile, cwd, id);
+		return matches(record.phase) ? record : undefined;
+	}, () => imageStatus(profile, cwd, id).then(JSON.stringify));
+	const phase = (id, expected) => state(id, phase => phase === expected);
+	const finished = id => state(id, phase => ["succeeded", "failed", "submission_unknown"].includes(phase));
 	const idle = () => until(async () => !await readEndpoint(stateDir(profile)));
-	return { profile, cwd, root, origin, children, calls, held, command, pi, status, phase, idle };
+	return { profile, cwd, root, origin, children, calls, held, config, command, pi, runPi, status: id => imageStatus(profile, cwd, id), phase, finished, idle };
 }
 
 function accepted(notice) {
@@ -277,6 +281,148 @@ await test("file > environment > registry; attachment is handed off by file with
 		if (source === "env") delete process.env[envName];
 	}
 	assert.ok(f.calls.filter(call => call.method === "GET").every(call => call.auth === undefined));
+});
+
+await test("detached Wan POST and HTTPS download follow Pi's loopback CONNECT policy", { timeout: 45_000 }, async t => {
+	const f = await fixture(t);
+	await saveImageKey(f.profile, "qwen", "fixture-proxy-key");
+	const certPath = fileURLToPath(new URL("./fixtures/loopback-cert.pem", import.meta.url));
+	// Public test-only key and certificate. Neither fixture accepts non-loopback peers.
+	const [cert, key] = await Promise.all([readFile(certPath), readFile(new URL("./fixtures/loopback-key.pem", import.meta.url))]);
+	const sockets = new Set();
+	const servers = [];
+	const track = socket => {
+		sockets.add(socket);
+		socket.on("close", () => sockets.delete(socket));
+		socket.on("error", () => {});
+	};
+	const listen = async server => {
+		servers.push(server);
+		server.on("connection", track);
+		await new Promise((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", resolve);
+		});
+		return server.address().port;
+	};
+	t.after(async () => {
+		for (const socket of sockets) socket.destroy();
+		await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
+	});
+	const calls = [], tunnels = [], rejected = [];
+	const originPort = await listen(createHttpsServer({ cert, key }, async (req, res) => {
+		for await (const _ of req) { /* Consume the actual request. */ }
+		calls.push({ method: req.method, auth: req.headers.authorization });
+		if (req.method === "POST") {
+			res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+				output: { choices: [{ message: { content: [{ image: `https://127.0.0.1:${originPort}/output` }] } }] },
+			}));
+		} else res.writeHead(200, { "content-type": "image/png" }).end(png);
+	}));
+	const provider = "token-plan.cn-beijing.maas.aliyuncs.com:443";
+	const download = `127.0.0.1:${originPort}`;
+	const proxy = createServer((_req, res) => res.writeHead(405).end());
+	proxy.on("connect", (req, client, head) => {
+		tunnels.push(req.url);
+		if (![provider, download].includes(req.url)) return client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+		const upstream = connect(originPort, "127.0.0.1");
+		track(upstream);
+		client.on("close", () => upstream.destroy());
+		upstream.on("error", () => client.destroy());
+		upstream.on("connect", () => {
+			client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+			if (head.length) upstream.write(head);
+			upstream.pipe(client).pipe(upstream);
+		});
+	});
+	const rejectProxy = createServer((_req, res) => res.writeHead(405).end());
+	rejectProxy.on("connect", (req, client) => {
+		rejected.push(req.url);
+		client.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+	});
+	const good = `http://127.0.0.1:${await listen(proxy)}`;
+	const unavailable = `http://127.0.0.1:${await listen(rejectProxy)}`;
+	const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(https?_proxy|no_proxy|node_use_env_proxy|node_extra_ca_certs)$/iu.test(name)));
+	const cases = [
+		{ name: "HTTPS_PROXY only", proxyEnv: { HTTPS_PROXY: good }, expected: [provider, download] },
+		{ name: "Pi httpProxy setting", proxyEnv: { IMAGE_FIXTURE_HTTP_PROXY_SETTING: good }, expected: [provider, download] },
+		{ name: "HTTP fallback and live NO_PROXY", proxyEnv: {
+			...(process.platform === "win32" ? { HTTP_PROXY: good } : { HTTP_PROXY: unavailable, http_proxy: good, HTTPS_PROXY: unavailable, https_proxy: "" }),
+			NO_PROXY: "*", IMAGE_FIXTURE_NO_PROXY_AFTER_LOAD: download,
+		}, expected: [provider] },
+		{ name: "unavailable route", proxyEnv: { HTTPS_PROXY: unavailable }, expected: null },
+	];
+	if (process.platform !== "win32") {
+		cases.push({ name: "lowercase HTTPS proxy wins", proxyEnv: { HTTPS_PROXY: unavailable, https_proxy: good }, expected: [provider, download] });
+	}
+	for (const { name, proxyEnv, expected } of cases) {
+		calls.length = tunnels.length = rejected.length = 0;
+		const rpc = await f.runPi("loopback-only", { ...env, ...proxyEnv, NODE_EXTRA_CA_CERTS: certPath }, "rpc",
+			"/image request-id", "/image wan --request-id {issued-id} -- loopback proxy test");
+		const id = accepted(rpc.notices[1]);
+		const record = await f.finished(id);
+		await f.idle();
+		assert.equal(await exists(path.join(f.profile, "fixture-blocked-dns")), false, `${name}: attempted direct DNS`);
+		if (expected === null) {
+			assert.equal(record.phase, "submission_unknown");
+			assert.deepEqual(tunnels, []);
+			assert.deepEqual(calls, []);
+			assert.deepEqual(rejected, [provider]);
+		} else {
+			assert.equal(record.phase, "succeeded", `${name}: ${record.detail}`);
+			assert.deepEqual(rejected, []);
+			assert.deepEqual(tunnels, expected, name);
+			assert.deepEqual(calls, [{ method: "POST", auth: "Bearer fixture-proxy-key" }, { method: "GET", auth: undefined }], name);
+			assert.deepEqual(await readFile(record.output.path), png);
+		}
+	}
+});
+
+await test("invalid auxiliary registry headers never reach provider POST or leak through receipt and status", { timeout: 30_000 }, async t => {
+	const f = await fixture(t);
+	t.after(interceptWorker(f.origin, f.children));
+	const marker = "fixture-private-aux-value";
+	for (const headers of [
+		{ "x-auxiliary": `${marker}\r\ninvalid` },
+		{ "x-auxiliary": `${marker}🐈` },
+		{ "x-auxiliary": `${marker}\x01` },
+		{ [`invalid name ${marker}`]: "invalid" },
+		{ "x-auxiliary": { invalid: marker } },
+	]) {
+		const task = await submitImageTask(f.profile, f.cwd, f.command("invalid auxiliary header"), [], async () => ({ ...await openaiAuth(), headers }));
+		await f.finished(task.id);
+		await f.idle();
+		const receipt = await readFile(path.join(stateDir(f.profile), `${task.id}.json`), "utf8");
+		const rpc = await f.pi("rpc", `/image status ${task.id}`);
+		for (const text of [receipt, rpc.notices[0]]) {
+			assert.doesNotMatch(text, new RegExp(marker));
+			assert.match(text, /Invalid image authorization headers/u);
+		}
+		assert.deepEqual(f.calls, []);
+	}
+});
+
+await test("a POSIX markup FIFO is rejected without provider POST and releases the Profile lock", { timeout: 20_000, skip: process.platform === "win32" }, async t => {
+	const f = await fixture(t);
+	const local = path.join(f.root, "markup-package");
+	await mkdir(local);
+	await cp(new URL("../src", import.meta.url), path.join(local, "src"), { recursive: true });
+	await symlink(fileURLToPath(new URL("../node_modules", import.meta.url)), path.join(local, "node_modules"), "dir");
+	const model = f.config.models.find(item => item.key === "openai-flare-26");
+	model.nativeCapabilities.markup.enabled = true;
+	await writeFile(path.join(local, "package.json"), '{"type":"module"}');
+	await writeFile(path.join(local, "models.jsonc"), JSON.stringify(f.config));
+	await writeFile(path.join(f.cwd, "source.png"), png);
+	await exec("mkfifo", [path.join(f.cwd, "overlay.png")], { timeout: 2000 });
+	t.after(interceptWorker(f.origin, f.children, { workerEntry: path.join(local, "src", "background", "entry.ts") }));
+	const command = resolveImageCommand({ prompt: "reject FIFO", help: false, referencePaths: ["source.png"], markupPath: "overlay.png" }, model, 0, f.config);
+	const task = await submitImageTask(f.profile, f.cwd, command, [], openaiAuth);
+	const record = await f.finished(task.id);
+	assert.equal(record.phase, "failed");
+	assert.equal(record.detail, "Markup PNG is not a file");
+	const release = await until(() => tryLock(stateDir(f.profile)));
+	await release();
+	assert.deepEqual(f.calls, []);
 });
 
 await test("late native auth is not sent after controller cancellation; an expired token cannot generate", { timeout: 25_000 }, async t => {

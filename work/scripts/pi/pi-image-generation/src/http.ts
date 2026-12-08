@@ -1,7 +1,24 @@
+import { validateHeaderName, validateHeaderValue } from "node:http";
 import { collectErrorCauses, diagnosticHint, formatRequestDiagnostic, newDiagnosticId, type DiagnosticWriter, type ImageRequestDiagnostic } from "./diagnostics.ts";
 import { sanitizeDiagnosticText, sanitizeError } from "./errors.ts";
 import { createNetworkTrace } from "./network-trace.ts";
 export { sanitizeError } from "./errors.ts";
+
+/** Called only in the detached executor, which does not inherit Pi's dispatcher. */
+export async function installImageWorkerProxy(): Promise<(() => Promise<void>) | undefined> {
+	if (!process.env.HTTP_PROXY && !process.env.HTTPS_PROXY) return undefined;
+	try {
+		const { EnvHttpProxyAgent, install, setGlobalDispatcher } = await import("undici");
+		const dispatcher = new EnvHttpProxyAgent({ allowH2: false, proxyTunnel: true });
+		// Use the same fetch/dispatcher pairing as Pi, not Node's version-dependent proxy support.
+		setGlobalDispatcher(dispatcher);
+		install();
+		return () => dispatcher.destroy();
+	} catch {
+		// Setup errors can contain the proxy URL or its credentials. Never fall back to direct.
+		throw new Error("Image executor could not configure the required proxy; no generation was sent");
+	}
+}
 
 export interface ImageHttpOptions {
 	fetch?: typeof globalThis.fetch;
@@ -110,11 +127,22 @@ export function mergeHeaders(
 	required: Record<string, string>,
 ): Headers {
 	const headers = new Headers();
-	for (const [name, value] of Object.entries(base ?? {})) {
-		if (value !== null) headers.set(name, value);
+	try {
+		if (base !== undefined && (!base || typeof base !== "object" || Array.isArray(base))) throw new Error();
+		for (const [name, value] of Object.entries(base ?? {})) {
+			if (value === null) continue;
+			if (typeof value !== "string") throw new Error();
+			validateHeaderName(name);
+			// Headers alone accepts some control characters rejected by the HTTP dispatcher.
+			validateHeaderValue(name, value);
+			headers.set(name, value);
+		}
+		for (const [name, value] of Object.entries(required)) headers.set(name, value);
+		return headers;
+	} catch {
+		// Never let Headers/HTTP validation exceptions carry authorization values into receipts.
+		throw new Error("Invalid image authorization headers");
 	}
-	for (const [name, value] of Object.entries(required)) headers.set(name, value);
-	return headers;
 }
 
 async function readBoundedBody(response: Response, maxBytes: number, sizeError: string): Promise<Uint8Array> {

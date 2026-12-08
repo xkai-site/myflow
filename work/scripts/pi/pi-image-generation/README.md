@@ -52,6 +52,7 @@ pi install .
 - 可复用 Pi 1.6.0 的 `qwen-token-plan-cn`（Team CN）凭据。其聊天网关已迁移至 `token-plan.maas.qianwenaiapi.com`，但本插件的图片请求仍发送到 `https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation`。
 
 认证仅允许适配器支持的官方 HTTPS 端点，不支持自定义认证主机；认证请求和图片下载均不自动跟随重定向。
+图片请求和 Wan 下载沿用 Pi 的 `HTTP_PROXY`、`HTTPS_PROXY`（含启动时从 `httpProxy` 设置注入的值）以及提交时的 `NO_PROXY`。同名小写变量优先；所需代理不可用时，不改走直连。
 
 ## 命令与 TUI
 
@@ -72,7 +73,7 @@ Escape 在参数选择器中返回菜单，在其他表单步骤取消；任务�
 
 TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖入、引号或 `@path`；相对路径基于 Pi 当前项目。第一张为原图，其余为参考图。
 
-会话历史先显示路径和模型，不读取原图，也不会为未校验的文件显示链接。用 `/image --preview` 校验并打开一张图；Enter 或 Escape 关闭预览。终端不支持图片协议时仍显示已校验的原图链接，SVG 和 GIF 只提供链接、不在终端渲染。
+会话历史先显示路径和模型，不读取原图，也不显示原图链接。用 `/image --preview` 检查文件位置和大小，并核对栅格格式签名或验证 SVG/GIF 结构后打开；这些检查不比对原始内容的哈希。Enter 或 Escape 关闭预览。终端不支持图片协议时仍显示通过检查的原图链接，SVG 和 GIF 只提供链接、不在终端渲染。
 
 ## RPC 参数与结果
 
@@ -97,13 +98,19 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 即使提示词已经开始，后续选项仍会解析，除非先写 `--`。未知选项、不支持的参数、缺值或非法组合会报错，不自动回退。
 **标准 RPC 图片附件不会自动用于编辑**：请显式传入本地 `--image`，否则仍按纯文本生成，可能消耗额度。
 
-认证预先配置好后，在目标项目启动 `pi --mode rpc`，向该进程 stdin 发送一行 JSON（不是 shell 命令）：
+认证预先配置好后，在目标项目启动 `pi --mode rpc`。向该进程 stdin 先发送一行 JSON（不是 shell 命令）：
 
 ```json
-{"id":"image-1","type":"prompt","message":"/image openai-flare-26 --quality high --complexity medium -- 一只水彩橘猫"}
+{"id":"image-id","type":"prompt","message":"/image request-id"}
 ```
 
-编辑可把 `message` 换成 `/image openai-flare-26 --image 'original.png' -- 修改背景`；千问可用 `/image wan --size 2K -- 一只水彩橘猫`。
+保存通知 `Image request ID: ID` 中的 ID。在同一进程把下例的 `REQUEST_ID` 换成该 ID，再发送生成命令；若重传，仍用原 ID 和原命令。
+
+```json
+{"id":"image-1","type":"prompt","message":"/image openai-flare-26 --request-id REQUEST_ID --quality high --complexity medium -- 一只水彩橘猫"}
+```
+
+如果首次提交的是编辑，`message` 可用 `/image openai-flare-26 --request-id REQUEST_ID --image 'original.png' -- 修改背景`；千问生成可用 `/image wan --request-id REQUEST_ID --size 2K -- 一只水彩橘猫`。
 **RPC 破坏性变化：生成命令只返回受理号，不再等待成品。** 按 LF 持续读取 stdout JSONL：
 
 - `response.id` 对应外层 RPC 请求；`response.success: true` 只表示 Pi 处理了命令。串行消费请求和通知，从 `type: "extension_ui_request"`、`method: "notify"` 的 `Image task accepted: ID` 取任务号，再发 `/image status ID`。通知无需回复，通知 `id` 不是外层请求 ID。
@@ -174,7 +181,7 @@ npm test
 npm run test:host
 ```
 
-测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE，以及原生 TUI、历史链接与预览降级。独立进程测试覆盖 Pi 退出后继续、同 ID 重传、IPC 或磁盘回执丢失、控制端探测超时、响应体或 Wan 下载挂起时取消、迟到授权、同长度文件替换与发布失败。
+测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE，以及原生 TUI、历史链接与预览降级。独立进程测试覆盖 Pi 退出后继续、同 ID 重传、IPC 或磁盘回执丢失、控制端探测超时、响应体或 Wan 下载挂起时取消、迟到授权、同长度文件替换与发布失败；另用真实回环 CONNECT 检查代理路由，并验证非法授权头和 POSIX FIFO 不发送生成请求。
 宿主测试使用完整的已安装 Pi 1.8.0 SDK 及依赖；`test/sdk.ts` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。
 
 模型顺序兼容检查（若环境变量原已设置，执行后恢复原值）：

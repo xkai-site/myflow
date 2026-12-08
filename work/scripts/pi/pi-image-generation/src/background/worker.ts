@@ -63,6 +63,7 @@ export async function runImageWorker(agentDir: string, fetch?: typeof globalThis
 	let accepted = false;
 	let release: (() => Promise<void>) | undefined;
 	let server: Awaited<ReturnType<typeof control>> | undefined;
+	let closeProxy: (() => Promise<void>) | undefined;
 	let auth: ResolvedImageAuth | undefined;
 	let record: TaskRecord | undefined;
 	const disconnected = () => { if (!accepted) beforeAcceptance.abort(new Error("Image controller disconnected before acceptance")); };
@@ -146,6 +147,10 @@ export async function runImageWorker(agentDir: string, fetch?: typeof globalThis
 		// receipt the controller refuses to start this ID a second time.
 		await send({ type: "receipt", record }).catch(() => {});
 		if (process.connected) process.disconnect!();
+		if (!fetch) {
+			const { installImageWorkerProxy } = await import("../http.ts");
+			closeProxy = await installImageWorkerProxy();
+		}
 		const { executeImage } = await import("../execution.ts");
 		const result = await executeImage(command, inputs, submission.cwd, async () => {
 			signal.throwIfAborted();
@@ -166,6 +171,7 @@ export async function runImageWorker(agentDir: string, fetch?: typeof globalThis
 		} else if (process.connected) await send({ type: "error", message: detail }).catch(() => {});
 	} finally {
 		process.removeListener("disconnect", disconnected);
+		await closeProxy?.().catch(() => {});
 		if (server) {
 			server.closeAllConnections();
 			await new Promise<void>(resolve => server!.close(() => resolve()));

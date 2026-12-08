@@ -108,7 +108,8 @@ export async function generateOpenAICodexImages(options: ImageTransportOptions):
 		signal: options.signal,
 	}, MAX_RESPONSE_BYTES, {
 		fetch: options.fetch, operation: options.images.length ? "edit" : "generate",
-		secrets: [options.apiKey, options.prompt, ...options.images.map((image) => image.data), ...(options.markup ? [options.markup.data] : [])],
+		secrets: [options.apiKey, options.prompt, ...options.images.map((image) => image.data), ...(options.markup ? [options.markup.data] : []),
+			...Object.values(options.headers ?? {}).filter((value): value is string => value !== null)],
 		onDiagnostic: options.onDiagnostic, model: options.model,
 		settings: { size: String(request.body.size), quality: String(request.body.quality), referenceCount: options.images.length },
 	});
