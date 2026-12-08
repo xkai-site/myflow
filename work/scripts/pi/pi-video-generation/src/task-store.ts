@@ -1,7 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { ensureSafeOutputDirectory } from "./video-files.ts";
 import type { StoredVideoTask, VideoTaskType } from "./types.ts";
 
 const MAX_TASK_STORE_BYTES = 1024 * 1024;
@@ -25,31 +23,7 @@ export async function findStoredTask(cwd: string, taskId: string): Promise<Store
 	return (await readTaskStore(cwd)).tasks.find((task) => task.taskId === taskId);
 }
 
-export async function upsertStoredTask(cwd: string, task: StoredVideoTask): Promise<void> {
-	validateStoredTask(task, "task");
-	await withTaskStoreLock(cwd, async () => {
-		const store = await readTaskStore(cwd);
-		const index = store.tasks.findIndex((item) => item.taskId === task.taskId);
-		if (index >= 0) store.tasks[index] = task;
-		else store.tasks.push(task);
-		await writeTaskStore(cwd, store);
-	});
-}
-
-export async function removeStoredTask(cwd: string, taskId: string): Promise<void> {
-	validateTaskId(taskId, "taskId");
-	await withTaskStoreLock(cwd, async () => {
-		const store = await readTaskStore(cwd);
-		const tasks = store.tasks.filter((task) => task.taskId !== taskId);
-		if (tasks.length === store.tasks.length) return;
-		if (tasks.length === 0) {
-			await rm(getTaskStorePath(cwd), { force: true });
-			return;
-		}
-		await writeTaskStore(cwd, { version: 1, tasks });
-	});
-}
-
+// The pre-controller store is read-only. New ownership lives in the Profile task store.
 async function readTaskStore(cwd: string): Promise<TaskStore> {
 	const filePath = getTaskStorePath(cwd);
 	let text: string;
@@ -76,22 +50,6 @@ async function readTaskStore(cwd: string): Promise<TaskStore> {
 		ids.add(task.taskId);
 	}
 	return { version: 1, tasks };
-}
-
-async function writeTaskStore(cwd: string, store: TaskStore): Promise<void> {
-	const filePath = getTaskStorePath(cwd);
-	const directory = path.dirname(filePath);
-	await ensureSafeOutputDirectory(cwd, directory);
-	const temporaryPath = path.join(directory, `.tasks.json.${randomUUID()}.tmp`);
-	const serialized = `${JSON.stringify(store, null, 2)}\n`;
-	if (Buffer.byteLength(serialized) > MAX_TASK_STORE_BYTES) throw new Error("Video task store exceeds 1 MB");
-	try {
-		await writeFile(temporaryPath, serialized, { flag: "wx", mode: 0o600 });
-		await rename(temporaryPath, filePath);
-	} catch (error) {
-		await rm(temporaryPath, { force: true }).catch(() => undefined);
-		throw error;
-	}
 }
 
 function validateStoredTask(value: unknown, location: string): StoredVideoTask {
@@ -126,33 +84,6 @@ function validateStoredTask(value: unknown, location: string): StoredVideoTask {
 		status,
 		parameters,
 	};
-}
-
-async function withTaskStoreLock<T>(cwd: string, operation: () => Promise<T>): Promise<T> {
-	const filePath = getTaskStorePath(cwd);
-	await ensureSafeOutputDirectory(cwd, path.dirname(filePath));
-	const lockPath = `${filePath}.lock`;
-	const deadline = Date.now() + 10_000;
-	while (true) {
-		try {
-			await mkdir(lockPath);
-			break;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			const lockStats = await stat(lockPath).catch(() => undefined);
-			if (lockStats && Date.now() - lockStats.mtimeMs > 120_000) {
-				await rm(lockPath, { recursive: true, force: true }).catch(() => undefined);
-				continue;
-			}
-			if (Date.now() >= deadline) throw new Error("Timed out waiting for the video task-store lock");
-			await new Promise<void>((resolve) => setTimeout(resolve, 25));
-		}
-	}
-	try {
-		return await operation();
-	} finally {
-		await rm(lockPath, { recursive: true, force: true }).catch(() => undefined);
-	}
 }
 
 function validateTaskId(value: unknown, location: string): string {

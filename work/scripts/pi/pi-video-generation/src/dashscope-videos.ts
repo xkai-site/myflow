@@ -61,12 +61,20 @@ export async function submitDashscopeTask(
 	options: AdapterRuntimeOptions = {},
 ): Promise<SubmittedTask> {
 	const built = buildDashscopeSubmitRequest(request);
-	const response = await (options.fetch ?? globalThis.fetch)(built.url, {
-		method: "POST",
-		headers: built.headers,
-		body: JSON.stringify(built.body),
-		signal: options.signal,
-	});
+	const init: RequestInit & { duplex?: "half" } = {
+		method: "POST", headers: built.headers, signal: options.signal, redirect: "error",
+	};
+	if (request.model.task === "t2v") {
+		init.body = JSON.stringify(built.body);
+	} else {
+		// Reference images are already validated and Base64 encoded. Serialize in slices
+		// so a large paid request does not also allocate one giant JSON string and UTF-8 copy.
+		const transfer = streamImageRequest(request);
+		init.body = transfer.body;
+		init.duplex = "half";
+		built.headers.set("Content-Length", String(transfer.bytes));
+	}
+	const response = await (options.fetch ?? globalThis.fetch)(built.url, init);
 	const payload = await readJsonResponse(response, MAX_JSON_BYTES);
 	if (!response.ok) throw providerError(response, payload, [request.provider.apiKey]);
 	const parsed = parseTaskPayload(payload, request.provider.apiKey);
@@ -78,6 +86,35 @@ export async function submitDashscopeTask(
 	};
 	await options.onSubmitted?.(submitted);
 	return submitted;
+}
+
+function streamImageRequest(request: ResolvedVideoRequest): { body: ReadableStream<Uint8Array>; bytes: number } {
+	const mediaType = request.model.task === "i2v" ? "first_frame" : "reference_image";
+	const prefix = `{"model":${JSON.stringify(request.model.id)},"input":{"prompt":${JSON.stringify(request.prompt)},"media":[`;
+	const suffix = `]},"parameters":${JSON.stringify(request.parameters)}}`;
+	const frames = request.images.map((image, index) => ({
+		prefix: `${index ? "," : ""}{"type":${JSON.stringify(mediaType)},"url":${JSON.stringify(`data:${image.mimeType};base64,`).slice(0, -1)}`,
+		data: image.data,
+	}));
+	function* parts() {
+		yield prefix;
+		for (const frame of frames) {
+			yield frame.prefix;
+			for (let at = 0; at < frame.data.length; at += 64 * 1024) yield frame.data.slice(at, at + 64 * 1024);
+			yield '"}';
+		}
+		yield suffix;
+	}
+	const encoder = new TextEncoder();
+	const iterator = parts();
+	return {
+		bytes: Buffer.byteLength(prefix) + Buffer.byteLength(suffix) + frames.reduce((size, frame) => size + Buffer.byteLength(frame.prefix) + frame.data.length + 2, 0),
+		body: new ReadableStream({ pull(controller) {
+			const next = iterator.next();
+			if (next.done) controller.close();
+			else controller.enqueue(encoder.encode(next.value));
+		} }),
+	};
 }
 
 export async function pollDashscopeTask(
@@ -102,6 +139,7 @@ export async function pollDashscopeTask(
 						"User-Agent": "pi-video-generation/0.1.0",
 					}),
 					signal,
+					redirect: "error",
 				},
 			);
 			const payload = await readJsonResponse(response, MAX_JSON_BYTES);
@@ -144,6 +182,7 @@ export async function cancelDashscopeTask(
 					"User-Agent": "pi-video-generation/0.1.0",
 				}),
 				signal: options.signal,
+				redirect: "error",
 			},
 		);
 		const payload = await readJsonResponse(response, MAX_JSON_BYTES);

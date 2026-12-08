@@ -3,7 +3,7 @@ import test from "node:test";
 import { getEventListeners } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { cancelVideoTask, pollVideoTask, submitVideoTask } from "../src/adapters.ts";
-import { VideoTaskTimeoutError } from "../src/dashscope-videos.ts";
+import { buildDashscopeSubmitRequest, VideoTaskTimeoutError } from "../src/dashscope-videos.ts";
 import type { ResolvedVideoRequest, VideoProviderConfig } from "../src/types.ts";
 
 function provider(overrides: Partial<VideoProviderConfig> = {}): VideoProviderConfig {
@@ -70,6 +70,19 @@ test("dashscope dispatch: submit parses the task, poll returns the video, cancel
 		"not-cancelled",
 		"HTTP 400 means the task was already in a terminal state",
 	);
+});
+
+test("streamed image request preserves JSON bytes, image order and Content-Length", async () => {
+	const referenceRequest: ResolvedVideoRequest = { ...request, model: { ...request.model, task: "r2v" }, prompt: '参考图 "A"',
+		images: ["YQ==", "Yg=="].map(data => ({ path: "unused", data, bytes: 1, width: 1, height: 1, mimeType: "image/png" })) };
+	const expected = buildDashscopeSubmitRequest(referenceRequest).body;
+	await submitVideoTask(referenceRequest, { fetch: async (_url, init) => {
+		const bytes = Buffer.from(await new Response(init?.body).arrayBuffer());
+		assert.equal(bytes.length, Number(new Headers(init?.headers).get("content-length")));
+		assert.deepEqual(JSON.parse(bytes.toString("utf8")), expected);
+		assert.equal(init?.redirect, "error");
+		return json({ output: { task_id: "task-1", task_status: "PENDING" } });
+	} });
 });
 
 test("submit surfaces a provider error without echoing the API key", async () => {

@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `/video` 现在只受理任务并返回本地任务 ID；TUI/RPC 调用方通过 `/video status <task-id>` 获取成品，通过 `/video cancel <task-id>` 请求取消。不再使用 Escape 或 RPC `abort` 停止任务。
+
+### Added
+
+- 随包执行端按需启动，同一 Profile 支持多个视频任务在途。Pi 退出、重载或切换会话不会取消已受理任务；`/video drain` 可在更新前排空并退出执行端。
+- 继续支持对旧项目任务手动查询和下载；提交结果未知时不会自动重新生成。
+
+### Fixed
+
+- 下载按实际字节限额，处理磁盘短写并在完整校验后原子发布 MP4；相同远端状态不再反复写盘。
+
 ## [0.1.0]
 
 ### Added

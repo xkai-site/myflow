@@ -1,0 +1,14 @@
+name: Verify video task console
+
+on:
+  push:
+    branches: [ci/pi-video-task-console]
+
+permissions:
+  contents: read
+
+jobs:
+  video:
+    uses: ./.github/workflows/test-plugin.yml
+    with:
+      plugin: pi-video-generation

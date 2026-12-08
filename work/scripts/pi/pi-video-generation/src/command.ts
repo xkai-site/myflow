@@ -1,13 +1,9 @@
 import type {
-	InputImage,
 	ParameterDefinition,
 	ParsedVideoCommand,
-	ResolvedVideoRequest,
-	VideoGenerationConfig,
 	VideoModelConfig,
 	VideoTaskType,
 } from "./types.ts";
-import { isProviderConfigured } from "./config.ts";
 
 const TASKS = new Set<VideoTaskType>(["t2v", "i2v", "r2v"]);
 
@@ -26,10 +22,15 @@ export function parseVideoCommand(text: string): ParsedVideoCommand {
 	if (["--help", "-h", "help"].includes(tokens[0].value)) return { ...emptyGenerateCommand(), operation: "help" };
 	if (tokens[0].value === "config") return { ...emptyGenerateCommand(), operation: "config" };
 	if (tokens[0].value === "tasks") return { ...emptyGenerateCommand(), operation: "tasks" };
-	if (tokens[0].value === "resume") {
+	if (tokens[0].value === "drain") {
+		if (tokens.length !== 1) throw new Error("Usage: /video drain");
+		return { ...emptyGenerateCommand(), operation: "drain" };
+	}
+	const operation = tokens[0].value;
+	if (operation === "resume" || operation === "status" || operation === "cancel") {
 		const taskId = tokens[1]?.value;
-		if (!taskId || tokens.length !== 2) throw new Error("Usage: /video resume <task-id>");
-		return { ...emptyGenerateCommand(), operation: "resume", taskId };
+		if (!taskId || tokens.length !== 2) throw new Error(`Usage: /video ${operation} <task-id>`);
+		return { ...emptyGenerateCommand(), operation, taskId };
 	}
 
 	let task: VideoTaskType | undefined;
@@ -70,37 +71,6 @@ export function parseVideoCommand(text: string): ParsedVideoCommand {
 		prompt.push(token);
 	}
 	return { operation: "generate", task, model, prompt: prompt.join(" ").trim(), images, parameters };
-}
-
-export function resolveVideoRequest(
-	parsed: ParsedVideoCommand,
-	config: VideoGenerationConfig,
-	images: InputImage[],
-): ResolvedVideoRequest {
-	if (parsed.operation !== "generate") throw new Error("Only generation commands can be resolved");
-	if (!parsed.prompt) throw new Error("Video prompt must not be empty");
-	let candidates = config.models.filter((model) => {
-		const provider = config.providers.find((item) => item.id === model.provider);
-		return provider !== undefined && isProviderConfigured(provider);
-	});
-	if (parsed.task) candidates = candidates.filter((model) => model.task === parsed.task);
-	if (parsed.model) candidates = candidates.filter((model) => model.id === parsed.model);
-	if (candidates.length === 0) throw new Error("No configured video model matches the requested task/model");
-	if (candidates.length > 1) {
-		throw new Error("Multiple video models match; specify task and --model explicitly");
-	}
-	const model = candidates[0];
-	const provider = config.providers.find((item) => item.id === model.provider);
-	if (!provider) throw new Error(`Video provider is missing: ${model.provider}`);
-	validatePrompt(parsed.prompt, model);
-	validateImageCount(images.length, model);
-	return {
-		provider,
-		model,
-		prompt: parsed.prompt,
-		images,
-		parameters: resolveParameters(model.parameters, parsed.parameters),
-	};
 }
 
 export function resolveParameters(
@@ -164,7 +134,11 @@ export function usageText(): string {
 		"  /video",
 		"  /video config",
 		"  /video tasks",
+		"  /video status <task-id>",
+		"  /video cancel <task-id>",
+		"  /video drain",
 		"  /video resume <task-id>",
+		"Generation returns a local task ID; use status to retrieve the result.",
 		"Non-interactive/RPC usage:",
 		"  /video t2v --model MODEL [--param key=value] <prompt>",
 		"  /video i2v --model MODEL --image PATH [--param key=value] <prompt>",

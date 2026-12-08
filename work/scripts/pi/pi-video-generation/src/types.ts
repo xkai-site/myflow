@@ -90,7 +90,7 @@ export interface InputImage {
 }
 
 export interface ParsedVideoCommand {
-	operation: "generate" | "config" | "tasks" | "resume" | "help";
+	operation: "generate" | "config" | "tasks" | "resume" | "status" | "cancel" | "drain" | "help";
 	task?: VideoTaskType;
 	model?: string;
 	prompt: string;

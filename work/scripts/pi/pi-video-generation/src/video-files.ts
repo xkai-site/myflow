@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { requireHttpsUrl } from "./http.ts";
@@ -28,15 +29,18 @@ export function parseImagePaths(input: string): string[] {
 		});
 }
 
-export async function loadInputImages(cwd: string, filePaths: readonly string[], model: VideoModelConfig): Promise<InputImage[]> {
+export async function loadInputImages(cwd: string, filePaths: readonly string[], model: VideoModelConfig, maxTotalBytes = Infinity, signal?: AbortSignal): Promise<InputImage[]> {
 	const limits = model.inputImages;
 	if (filePaths.length < limits.minimum || filePaths.length > limits.maximum) {
 		throw new Error(`${model.id} requires ${limits.minimum} to ${limits.maximum} input image(s)`);
 	}
 	const images: InputImage[] = [];
+	let remaining = maxTotalBytes;
 	for (const [index, filePath] of filePaths.entries()) {
 		const absolutePath = path.isAbsolute(filePath) ? path.normalize(filePath) : path.resolve(cwd, filePath);
-		const bytes = await readBoundedInputFile(absolutePath, limits.maxBytes, index, filePath);
+		if (remaining === 0) throw new Error("Input images exceed the total byte limit");
+		const bytes = await readBoundedInputFile(absolutePath, Math.min(limits.maxBytes, remaining), index, filePath, signal);
+		remaining -= bytes.length;
 		const detected = detectImage(bytes);
 		if (!detected) throw new Error(`Input image ${index + 1} has an unsupported or invalid file signature`);
 		if (!limits.mimeTypes.includes(detected.mimeType)) {
@@ -82,54 +86,94 @@ export async function downloadAndSaveVideo(
 		provider: string;
 		model: string;
 		maxBytes: number;
+		artifactId?: string;
 		signal?: AbortSignal;
 		fetch?: typeof globalThis.fetch;
 	},
 ): Promise<SavedVideo> {
-	const response = await fetchVideoWithSafeRedirects(url, options);
-	if (!response.ok) throw new Error(`Generated video download failed: HTTP ${response.status}`);
-	if (!response.body) throw new Error("Generated video download has no response body");
-	const contentLength = Number(response.headers.get("content-length"));
-	if (Number.isFinite(contentLength) && contentLength > options.maxBytes) {
-		throw new Error("Generated video exceeds the configured size limit");
-	}
-	const contentType = normalizeMimeType(response.headers.get("content-type") ?? "");
-	if (contentType && contentType !== "video/mp4" && contentType !== "application/octet-stream") {
-		throw new Error(`Generated video has unexpected MIME type ${contentType}`);
-	}
-
 	const outputDirectory = path.resolve(options.cwd, ".pi", "generated-videos");
 	await ensureSafeOutputDirectory(options.cwd, outputDirectory);
 	const timestamp = new Date().toISOString().replace(/[:.]/gu, "-");
-	const filename = `${timestamp}-${safeSlug(options.provider)}-${safeSlug(options.model)}-${randomUUID().slice(0, 8)}.mp4`;
+	const filename = options.artifactId ? artifactName(options.artifactId)
+		: `${timestamp}-${safeSlug(options.provider)}-${safeSlug(options.model)}-${randomUUID().slice(0, 8)}.mp4`;
 	const finalPath = path.join(outputDirectory, filename);
 	const temporaryPath = path.join(outputDirectory, `.${filename}.${randomUUID()}.tmp`);
-	const file = await open(temporaryPath, "wx", 0o600);
-	let total = 0;
-	let signature = Buffer.alloc(0);
+	const response = await fetchVideoWithSafeRedirects(url, options);
+	const reader = response.body?.getReader();
 	try {
-		const reader = response.body.getReader();
-		while (true) {
-			options.signal?.throwIfAborted();
-			const chunk = await reader.read();
-			if (chunk.done) break;
-			total += chunk.value.length;
-			if (total > options.maxBytes) throw new Error("Generated video exceeds the configured size limit");
-			if (signature.length < 32) {
-				signature = Buffer.concat([signature, Buffer.from(chunk.value)]).subarray(0, 32);
+		if (!response.ok) throw new Error(`Generated video download failed: HTTP ${response.status}`);
+		if (response.status === 206 || response.headers.has("content-range")) throw new Error("Generated video response contained only part of a file");
+		if (!reader) throw new Error("Generated video download has no response body");
+		const contentLength = response.headers.get("content-length");
+		if (contentLength !== null && Number(contentLength) > options.maxBytes) throw new Error("Generated video exceeds the configured size limit");
+		const contentType = normalizeMimeType(response.headers.get("content-type") ?? "");
+		if (contentType && contentType !== "video/mp4" && contentType !== "application/octet-stream") throw new Error(`Generated video has unexpected MIME type ${contentType}`);
+		const file = await open(temporaryPath, "wx", 0o600);
+		let total = 0;
+		let signature = Buffer.alloc(0);
+		try {
+			while (true) {
+				options.signal?.throwIfAborted();
+				const chunk = await reader.read();
+				if (chunk.done) break;
+				total += chunk.value.length;
+				if (total > options.maxBytes) throw new Error("Generated video exceeds the configured size limit");
+				if (signature.length < 32) signature = Buffer.concat([signature, chunk.value.subarray(0, 32 - signature.length)]);
+				await writeVideoChunk(file, chunk.value);
 			}
-			await file.write(chunk.value);
+			if (!detectMp4(signature)) throw new Error("Generated video is not an MP4 file");
+			if (contentLength !== null && !response.headers.get("content-encoding") && total !== Number(contentLength)) {
+				throw new Error("Generated video size does not match Content-Length");
+			}
+			await file.sync();
+		} finally {
+			await file.close();
 		}
-		if (total === 0) throw new Error("Generated video download is empty");
-		if (!detectMp4(signature)) throw new Error("Generated video is not an MP4 file");
-		await file.sync();
-		await file.close();
+		options.signal?.throwIfAborted();
 		await rename(temporaryPath, finalPath);
 		return { path: finalPath, mimeType: "video/mp4", bytes: total };
+	} finally {
+		if (reader) {
+			void reader.cancel().catch(() => undefined);
+			reader.releaseLock();
+		}
+		await rm(temporaryPath, { force: true });
+	}
+}
+
+export async function writeVideoChunk(file: { write(bytes: Uint8Array): Promise<{ bytesWritten: number }> }, bytes: Uint8Array): Promise<void> {
+	let offset = 0;
+	while (offset < bytes.length) {
+		const { bytesWritten } = await file.write(bytes.subarray(offset));
+		if (bytesWritten === 0) throw new Error("No progress writing generated video");
+		offset += bytesWritten;
+	}
+}
+
+function artifactName(id: string): string {
+	if (!/^[a-z0-9]{8,10}\.[0-9a-f]{32}$/u.test(id)) throw new Error("Invalid video artifact ID");
+	return `${id}.mp4`;
+}
+
+export async function findPublishedVideo(cwd: string, artifactId: string, maxBytes: number): Promise<SavedVideo | undefined> {
+	const outputDirectory = path.resolve(cwd, ".pi", "generated-videos");
+	const published = path.join(outputDirectory, artifactName(artifactId));
+	try {
+		const stats = await lstat(published);
+		if (!stats.isFile() || stats.size > maxBytes) return undefined;
+		await ensureSafeOutputDirectory(cwd, outputDirectory);
+		const file = await open(published, "r");
+		try {
+			const signature = Buffer.alloc(32);
+			const { bytesRead } = await file.read(signature);
+			if (!detectMp4(signature.subarray(0, bytesRead))) return undefined;
+			return { path: published, mimeType: "video/mp4", bytes: stats.size };
+		} finally {
+			await file.close();
+		}
 	} catch (error) {
-		await file.close().catch(() => undefined);
-		await rm(temporaryPath, { force: true }).catch(() => undefined);
-		throw error;
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		return undefined;
 	}
 }
 
@@ -142,6 +186,7 @@ async function fetchVideoWithSafeRedirects(
 	for (let redirects = 0; redirects <= 5; redirects++) {
 		const response = await fetchImplementation(current, { signal: options.signal, redirect: "manual" });
 		if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+		void response.body?.cancel().catch(() => undefined);
 		if (redirects === 5) throw new Error("Generated video download exceeded 5 redirects");
 		const location = response.headers.get("location");
 		if (!location) throw new Error("Generated video redirect is missing Location");
@@ -189,10 +234,12 @@ async function readBoundedInputFile(
 	maxBytes: number,
 	index: number,
 	displayPath: string,
+	signal?: AbortSignal,
 ): Promise<Buffer> {
+	signal?.throwIfAborted();
 	let file: Awaited<ReturnType<typeof open>>;
 	try {
-		file = await open(absolutePath, "r");
+		file = await open(absolutePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") {
 			throw new Error(`Input image ${index + 1} does not exist: ${displayPath}`);
@@ -205,19 +252,16 @@ async function readBoundedInputFile(
 		if (fileStats.size > maxBytes) {
 			throw new Error(`Input image ${index + 1} exceeds ${Math.floor(maxBytes / 1024 / 1024)} MB`);
 		}
-		const chunks: Buffer[] = [];
-		let total = 0;
-		while (true) {
-			const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes - total + 1));
-			const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
-			if (bytesRead === 0) break;
-			total += bytesRead;
-			if (total > maxBytes) {
-				throw new Error(`Input image ${index + 1} exceeds ${Math.floor(maxBytes / 1024 / 1024)} MB`);
-			}
-			chunks.push(chunk.subarray(0, bytesRead));
+		const bytes = Buffer.allocUnsafe(fileStats.size);
+		let offset = 0;
+		while (offset < bytes.length) {
+			signal?.throwIfAborted();
+			const { bytesRead } = await file.read(bytes, offset, Math.min(64 * 1024, bytes.length - offset), null);
+			if (bytesRead === 0) throw new Error(`Input image ${index + 1} changed size while being read`);
+			offset += bytesRead;
 		}
-		return Buffer.concat(chunks, total);
+		if ((await file.read(Buffer.alloc(1))).bytesRead !== 0) throw new Error(`Input image ${index + 1} changed size while being read`);
+		return bytes;
 	} finally {
 		await file.close();
 	}
