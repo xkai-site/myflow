@@ -21,7 +21,11 @@ async function main(authPath: string, sdkEntry: string, id: string) {
   const onStop = () => { stopping = true; };
   const publish = (next = stage) => {
     stage = next;
-    save(dir, "status", { ...stage, id, version: VERSION, pid: process.pid, updatedAt: Date.now() });
+    try {
+      save(dir, "status", { ...stage, id, version: VERSION, pid: process.pid, updatedAt: Date.now() });
+    } catch {
+      // 心跳仅供展示，写入失败时仍按授权运行并响应撤权。
+    }
   };
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   process.on("SIGTERM", onStop);
@@ -50,9 +54,7 @@ async function main(authPath: string, sdkEntry: string, id: string) {
     let greatestTime = Date.now();
     let pauseReason: string | undefined;
     publish({ phase: "waiting", next: nextRead });
-    heartbeat = setInterval(() => {
-      try { publish(); } catch { stopping = true; }
-    }, 15_000);
+    heartbeat = setInterval(publish, 15_000);
 
     const compatible = (value: Config) => value.account === initialAccount && value.schedule.zone === localZone() &&
       (value.schedule.mode !== "continuous" || CONTINUOUS_AVAILABLE);

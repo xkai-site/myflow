@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, type BigIntStats } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -58,13 +58,26 @@ export function fileAuthPath(path: string, allowMissing = false): string {
   return realpathSync.native(path);
 }
 
+function authFileRevision(stat: BigIntStats): string | undefined {
+  if (!stat.isFile() || stat.nlink !== 1n) return undefined;
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
 // 仅在准备发送时比较文件快照，不解析、写入或记录凭据；OAuth 仍完全由 Pi 管理。
 export function authFileSnapshot(path: string): string | undefined {
+  const options = { bigint: true } as const;
   try {
-    const stat = lstatSync(path, { bigint: true });
-    if (!stat.isFile() || stat.nlink !== 1n || realpathSync.native(path) !== path) return undefined;
-    const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
-    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${digest}`;
+    const revision = authFileRevision(lstatSync(path, options));
+    if (revision === undefined || realpathSync.native(path) !== path) return undefined;
+    const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      if (authFileRevision(fstatSync(fd, options)) !== revision) return undefined;
+      const digest = createHash("sha256").update(readFileSync(fd)).digest("hex");
+      // 旧字节可能已读出，但文件在读完前被原位改写，或路径已指向另一个文件。
+      if (authFileRevision(fstatSync(fd, options)) !== revision || realpathSync.native(path) !== path ||
+          authFileRevision(lstatSync(path, options)) !== revision) return undefined;
+      return `${revision}:${digest}`;
+    } finally { closeSync(fd); }
   } catch { return undefined; }
 }
 
