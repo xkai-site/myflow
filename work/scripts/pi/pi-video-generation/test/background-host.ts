@@ -45,7 +45,8 @@ async function fixture(t: TestContext) {
 	const children: (() => Promise<void>)[] = [];
 	t.after(async () => {
 		for (const close of children) await close();
-		await rm(root, { recursive: true, force: true });
+		// On Windows the detached executor can still hold its cwd briefly after removing the endpoint.
+		await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
 	});
 	async function start(idle = 4000) {
 		const child = spawn(process.execPath, [worker, agent, root], { stdio: ["ignore", "ignore", "inherit"],
