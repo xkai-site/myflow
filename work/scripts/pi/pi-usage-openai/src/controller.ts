@@ -19,13 +19,18 @@ function stateLock(dir: string) {
   return release;
 }
 
+function readHeartbeat(dir: string) {
+  // 展示心跳可以丢失或损坏；不能因此阻断撤权或显式恢复。
+  try { return load(dir, "status"); } catch { return undefined; }
+}
+
 export function backgroundState(dir: string) {
   ensureState(dir);
   const release = tryLock(dir, "worker");
   release?.();
   const running = !release;
   const launch = load(dir, "launch");
-  const status = load(dir, "status");
+  const status = readHeartbeat(dir);
   const current = status?.id === launch?.id ? status : undefined;
   const config = readConfig(dir);
   const history = load(dir, "history");
@@ -96,7 +101,7 @@ export async function startBackground(profile: Profile, identity: { account: str
   // 等真实 Worker 完成初始化；慢启动时保留「正在启动」，而不是把 spawn 当作就绪。
   const deadline = performance.now() + 5000;
   while (!spawnFailed && performance.now() < deadline) {
-    const status = load(dir, "status");
+    const status = readHeartbeat(dir);
     if (status?.id === launch.id) {
       if (status.phase === "paused" || status.phase === "failed" || status.phase === "stopped") return "failed";
       if (backgroundState(dir).running) return "ready";

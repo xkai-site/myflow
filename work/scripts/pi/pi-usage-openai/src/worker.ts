@@ -120,13 +120,12 @@ async function main(authPath: string, sdkEntry: string, id: string) {
         request: async (commit) => {
           publish({ phase: "sending" });
           try {
-            return await requestWarmup({ runtime: workerRuntime, account: initialAccount!,
-              commitAndSend(send) {
+            return await requestWarmup({ runtime: workerRuntime, authPath, account: initialAccount!,
+              commitAndSend(send, credentialsCurrent) {
                 const release = tryLock(dir, "control");
                 if (!release) throw new Error("授权正在更新");
                 try {
-                  // commit() includes a fresh authorization check before and after the durable intent.
-                  if (!commit()) throw new Error("调度授权已变更");
+                  if (!commit(credentialsCurrent)) throw new Error("发送前检查未通过");
                   return send();
                 } finally { release(); }
               },

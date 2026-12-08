@@ -58,6 +58,16 @@ export function fileAuthPath(path: string, allowMissing = false): string {
   return realpathSync.native(path);
 }
 
+// 仅在准备发送时比较文件快照，不解析、写入或记录凭据；OAuth 仍完全由 Pi 管理。
+export function authFileSnapshot(path: string): string | undefined {
+  try {
+    const stat = lstatSync(path, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || realpathSync.native(path) !== path) return undefined;
+    const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${digest}`;
+  } catch { return undefined; }
+}
+
 export function supportsNodeVersion(version: string): boolean {
   if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
   const parts = version.split(".").map(Number);

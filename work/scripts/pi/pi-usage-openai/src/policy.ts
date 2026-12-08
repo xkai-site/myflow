@@ -16,7 +16,7 @@ interface Check {
   authorized(): boolean;
   // 调用方在最终传输处持有配置锁；将检查、同步落盘和启动传输放在同一临界区。
   save(history: History): void;
-  request(commit: () => boolean): Promise<RequestResult | undefined>;
+  request(commit: (credentialsCurrent: () => boolean) => boolean): Promise<RequestResult | undefined>;
 }
 
 export class AccountChanged extends Error {}
@@ -136,16 +136,16 @@ export async function checkWindow(check: Check): Promise<void> {
   const eligibleAt = (at: number) => inTime(at) && at - state.evidence.observedAt <= 15_000 &&
     at >= samples.at(-1)!.receivedAt && samples.every(sample => subscriptionAllows(sample, at));
   try {
-    response = await check.request(() => {
+    response = await check.request((credentialsCurrent) => {
       if (submitted || !check.authorized()) return false;
       const submittedAt = now();
       if (!eligibleAt(submittedAt)) return false;
       const intent = { ...record, before: state.evidence, submittedAt };
       try { persist(update(history, intent)); } catch (error) { writeError = error; throw error; }
       submitted = intent;
-      // 同步落盘可能跨过时窗或额度证据的有效期。临界区内再检查一次，随后立即发送。
+      // 落盘期间凭据可能变更，时窗或额度证据也可能过期。临界区内复核后立即发送。
       preventedAfterWrite = true;
-      if (!check.authorized() || !eligibleAt(now())) return false;
+      if (!check.authorized() || !credentialsCurrent() || !eligibleAt(now())) return false;
       preventedAfterWrite = false;
       return true;
     });
@@ -154,7 +154,7 @@ export async function checkWindow(check: Check): Promise<void> {
     // 传输异常无法证明服务端未收到；已落盘的提交记录继续走只读核查。
   }
   if (writeError) throw writeError;
-  if (preventedAfterWrite) return saveResult(submitted, "skipped", "意图已记录，但发送前授权、时窗或额度证据已变更；未发送", response);
+  if (preventedAfterWrite) return saveResult(submitted, "skipped", "意图已记录，但发送前授权、凭据、时窗或额度证据无法确认；未发送", response);
   if (!submitted) return saveResult(record, "skipped", response?.blocked ? "实际发送前的授权或认证检查未通过" : "低成本模型不可用或未提交请求", response);
   let afterSamples: Observation[];
   try {

@@ -13,6 +13,8 @@ import { classify, FIVE_HOURS, subscriptionAllows, type Observation } from "../s
 
 const ACCOUNT = "a".repeat(64);
 const START = Date.UTC(2026, 6, 10, 5);
+type Commit = (credentialsCurrent: () => boolean) => boolean;
+const unchangedCredentials = () => true;
 const quota = (resetAt: number, used = 0, week = 25) => ({
   allowed: true, limit_reached: false,
   primary_window: { limit_window_seconds: 18_000, reset_at: resetAt / 1000, used_percent: used },
@@ -123,9 +125,9 @@ function simulation(samples = series("drifting"), start = START) {
       return observation;
     },
     save(next: History) { mocked.history = structuredClone(next); },
-    async request(commit: () => boolean) {
+    async request(commit: Commit) {
       mocked.calls++;
-      mocked.submitted = commit();
+      mocked.submitted = commit(unchangedCredentials);
       // See the saved intent at the moment the transport is called.
       if (mocked.submitted) assert.equal(mocked.history.executions.at(-1)?.submittedAt, time);
       return { model: "gpt-6-luna", stop: "stop" };
@@ -210,9 +212,9 @@ test("blocked paths cannot submit: active, unknown, guard, history, paid balance
   const account = simulation(series("drifting").map((s) => ({ ...s, account: "b" })));
   await assert.rejects(checkWindow(account), AccountChanged);
   assert.equal(account.calls, 0);
-  const stopAtSend = Object.assign(simulation(), { async request(commit: () => boolean) {
+  const stopAtSend = Object.assign(simulation(), { async request(commit: Commit) {
     stopAtSend.authorized = () => false;
-    assert.equal(commit(), false);
+    assert.equal(commit(unchangedCredentials), false);
     return { blocked: true };
   } });
   await checkWindow(stopAtSend);
@@ -246,7 +248,7 @@ test("does not commit when the weekly window expires or the quota samples go sta
     p.request = async (commit) => {
       p.calls++;
       await p.wait(delay);
-      assert.equal(commit(), false);
+      assert.equal(commit(unchangedCredentials), false);
       return { model: "gpt-6-luna", stop: "aborted" };
     };
     await checkWindow(p);
@@ -284,9 +286,9 @@ test("closing after commit does not undo the request; still verifies and records
   const p = simulation();
   p.request = async (commit) => {
     p.calls++;
-    p.submitted = commit();
+    p.submitted = commit(unchangedCredentials);
     assert.ok(p.submitted);
-    assert.equal(commit(), false);
+    assert.equal(commit(unchangedCredentials), false);
     p.authorized = () => false;
     return { model: "gpt-6-luna", stop: "stop" };
   };
@@ -347,9 +349,9 @@ test("an ambiguous model failure is not retried, 429 is a failure, and successfu
     [{ stop: "stop" }, "unconfirmed"], [{ stop: "aborted" }, "unconfirmed"], [{ stop: "error", httpStatus: 429 }, "failed"],
   ] as const) {
     const p = simulation([...series("drifting"), ...series("drifting", START + 20_000)]);
-    Object.assign(p, { async request(commit: () => boolean) {
+    Object.assign(p, { async request(commit: Commit) {
       p.calls++;
-      assert.ok(commit());
+      assert.ok(commit(unchangedCredentials));
       return response;
     } });
     await checkWindow(p);

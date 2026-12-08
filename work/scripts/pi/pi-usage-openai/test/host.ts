@@ -289,8 +289,12 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
     const bound = accountKey("rotated-account");
     let sends = 0;
     let receipts = 0;
-    const guard = (send: () => Promise<Response>) => { receipts++; return send(); };
-    const opts = { runtime: standalone, account: bound, commitAndSend: guard };
+    const guard = (send: () => Promise<Response>, credentialsCurrent: () => boolean) => {
+      assert.ok(credentialsCurrent());
+      receipts++;
+      return send();
+    };
+    const opts = { runtime: standalone, authPath, account: bound, commitAndSend: guard };
     const guarded = await requestWarmup({ ...opts, transport: async (url, init) => {
       sends++;
       assert.equal(init?.redirect, "error");
@@ -484,7 +488,11 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
       assert.equal(readConfig(dir).permission, AUTO_RELOAD_CONFIRMED);
     }],
   );
-  await stopWorker();
+  assert.equal(backgroundState(dir).running, true);
+  writeFileSync(path.join(dir, "status.json"), "");
+  await navigate([home, "关闭自动预热"], [home, "退出"]);
+  assert.equal(readConfig(dir).enabled, false);
+  await until(() => backgroundState(dir).running ? undefined : true, "worker did not stop after a broken heartbeat");
   assert.equal(requests.length, requestCount);
   assert.equal(readConfig(dir).permission, "observe");
   assert.deepEqual(session.messages, []);
@@ -605,6 +613,9 @@ assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGHUP, status
   await until(() => backgroundState(dir).running ? undefined : true, "kernel did not release the crashed Worker's lock");
   assert.equal(backgroundState(dir).config.enabled, true);
   assert.equal(backgroundState(dir).status!.id, firstRun.status!.id, "status does not falsely declare a new worker");
+  // 即使旧心跳损坏，启动宽限期结束后也可显式恢复。
+  save(dir, "launch", { ...firstRun.launch!, at: 0 });
+  writeFileSync(path.join(dir, "status.json"), '{"phase":"waiting"}');
   assert.equal(await run(), "ready");
   assert.notEqual(backgroundState(dir).status?.id, firstRun.status?.id);
 
@@ -685,7 +696,7 @@ test("real child processes use Pi's OAuth lock and finish a rotation even when s
   assert.equal(backgroundState(dir).running, false);
 });
 
-for (const mode of ["observe", "authorized", "credits"] as const) test(`scheduled Worker: ${mode}`, async (t) => {
+for (const mode of ["observe", "authorized", "credits", "auth-changed"] as const) test(`scheduled Worker: ${mode}`, async (t) => {
   const root = mkdtempSync(path.join(temporary, "scheduled-"));
   const authPath = path.join(root, "auth.json");
   const sdkEntry = realpathSync.native(process.env.PI_SDK!);
@@ -698,13 +709,14 @@ for (const mode of ["observe", "authorized", "credits"] as const) test(`schedule
   const day = new Date(2026, 6, 10, 5).getTime();
   const deferred = mode === "authorized";
   const safeAt = day + 240_000;
-  writeFileSync(authPath, JSON.stringify({ "openai-codex": {
-    type: "oauth", access: codexToken("read-only-worker"), refresh: "not-used", expires: day + 3_600_000,
-  } }));
+  const credentialFile = (name: string) => JSON.stringify({ "openai-codex": {
+    type: "oauth", access: codexToken(name), refresh: "not-used", expires: day + 3_600_000,
+  } });
+  writeFileSync(authPath, credentialFile("read-only-worker"));
   writeFileSync(preload, `
     import assert from 'node:assert/strict';
     import { EventEmitter } from 'node:events';
-    import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+    import fs, { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
     import { syncBuiltinESMExports } from 'node:module';
     import { Readable } from 'node:stream';
     import https from 'node:https';
@@ -718,6 +730,27 @@ for (const mode of ["observe", "authorized", "credits"] as const) test(`schedule
     };
     Date.now = () => ${deferred ? safeAt - 10_000 : day} + clock();
     Object.defineProperty(performance, 'now', { value: clock });
+    if (${mode === "auth-changed"}) {
+      const intentFile = ${JSON.stringify(path.join(dir, "history.json.tmp"))};
+      const { openSync, fsyncSync } = fs;
+      let historyFd;
+      fs.openSync = (file, ...args) => {
+        const fd = openSync(file, ...args);
+        if (file === intentFile) historyFd = fd;
+        return fd;
+      };
+      fs.fsyncSync = fd => {
+        fsyncSync(fd);
+        if (fd !== historyFd) return;
+        historyFd = undefined;
+        const { executions } = JSON.parse(readFileSync(intentFile, 'utf8'));
+        if (executions.some(entry => entry.submittedAt !== undefined && !entry.result)) {
+          // 原位换号；仍是同一路径、同一文件，两个账号的凭据长度也相同。
+          writeFileSync(${JSON.stringify(authPath)}, ${JSON.stringify(credentialFile("new-login-worker"))});
+          appendFileSync(${JSON.stringify(events)}, 'SWITCH\\n');
+        }
+      };
+    }
     let anchor;
     https.request = (url, options, onResponse) => {
       appendFileSync(${JSON.stringify(events)}, 'POST\\n');
@@ -803,6 +836,11 @@ for (const mode of ["observe", "authorized", "credits"] as const) test(`schedule
     assert.ok(history.executions[0].submittedAt);
     assert.equal(samples[2].resetAt, samples[0].resetAt);
     assert.equal(readFileSync(events, "utf8"), "GET\nGET\nGET\nPOST\nGET\nGET\nGET\n");
+  } else if (mode === "auth-changed") {
+    assert.equal(readFileSync(events, "utf8"), "GET\nGET\nGET\nSWITCH\n");
+    assert.ok(history.executions[0].submittedAt, "the send intent was written before the switch");
+    assert.equal(diagnostics.outcome, "skipped");
+    assert.match(diagnostics.reason, /发送前.*未发送/);
   } else {
     assert.match(diagnostics.reason, mode === "observe" ? /仅允许只读/ : /Credits 非零/);
     assert.equal(history.executions[0].submittedAt, undefined);
