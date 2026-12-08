@@ -10,11 +10,11 @@ const until=async predicate=>{
  assert.fail('Expected advanced offline event did not arrive');
 };
 
-export async function runAdvancedHostChecks({t,harness,jiti,sdk,dir,token,config,themeModule,display,dark,keybindings}) {
+export async function runAdvancedHostChecks({t,harness,jiti,sdk,dir,token,config,themeModule}) {
  const {generateAndSave,createRuntimeImagesModels}=await jiti.import('../src/runtime.ts');
  const {parseImageCommand,resolveImageCommand}=await jiti.import('../src/command.ts');
  const {selectParameters,parameterItems}=await jiti.import('../src/tui-options.ts');
- const {createResultView}=await jiti.import('../src/result-view.ts');
+ const {createPreviewView: createResultView}=await jiti.import('../src/result-view.ts');
  const {ExtensionSelectorComponent,ExtensionInputComponent,initTheme}=await import(sdk);
  const {getCapabilities,setCapabilities,visibleWidth,stripTerminalSequences}=await jiti.import('@earendil-works/pi-tui');
  const capabilities=getCapabilities(),originalFetch=globalThis.fetch;
@@ -34,7 +34,7 @@ export async function runAdvancedHostChecks({t,harness,jiti,sdk,dir,token,config
  await writeFile(path.join(fixtureRoot,'package.json'),'{"type":"module"}');
  await writeFile(path.join(fixtureRoot,'models.jsonc'),JSON.stringify(c));
  await symlink(fileURLToPath(new URL('../node_modules',import.meta.url)),path.join(fixtureRoot,'node_modules'),'junction');
- const {default:extensionFactory}=await jiti.import(path.join(fixtureRoot,'extensions','index.ts'));
+ const {registerImageCommands:extensionFactory}=await jiti.import(path.join(fixtureRoot,'extensions','index.ts'));
  const command=(extra={},count=0)=>resolveImageCommand({prompt:'offline advanced',help:false,...extra},model,count,c);
  const auth=async()=>({apiKey:token,baseUrl});
  try {
@@ -73,14 +73,14 @@ export async function runAdvancedHostChecks({t,harness,jiti,sdk,dir,token,config
    const h=await harness({extensionFactory});
    await h.handler(`${model.key} --image '${sourcePath}' --markup '${overlayPath}' change vase`,{...h.ctx,mode:'rpc'});
    assert.equal(calls,1);assert.equal(h.entries.length,1,JSON.stringify(h.notices));assert.match(h.notices.at(-1).text,/Saved 1 image/);
-   assert.ok(h.notices.at(-1).text.includes(pathToFileURL(h.entries[0].data.path).href));assert.equal(h.entries[0].data.prompt,'change vase');
+   assert.ok(h.notices.at(-1).text.includes(pathToFileURL(h.entries[0].data.path).href));assert.equal(h.submissions[0].prompt,'change vase');
    const broken=await harness({extensionFactory,auth:async()=>{assert.fail('Opaque markup must not resolve auth')}});
    // Error matching distinguishes validation failure from an assertion swallowed by the handler.
    await broken.handler(`${model.key} --image '${sourcePath}' --markup '${opaquePath}' x`,{...broken.ctx,mode:'rpc'});
    assert.equal(calls,1);assert.equal(broken.entries.length,0);assert.match(broken.notices.at(-1).text,/actual transparent pixels/);
   });
 
-  await t.test('Markup real TUI offers one optional PNG path only for editing and uses the existing loader',async()=>{
+  await t.test('Markup TUI offers one optional PNG path and passes it to the executor',async()=>{
    let menus=0,calls=0,inputs=0;
    const h=await harness({extensionFactory,edit:true,editor:(title,prefill)=>title.startsWith('参考图')?sourcePath:prefill,
     choose:(title,labels)=>{
@@ -155,25 +155,21 @@ export async function runAdvancedHostChecks({t,harness,jiti,sdk,dir,token,config
    assert.equal(authCalls,1);assert.equal(calls,1);assert.deepEqual(await files(),before);
   });
 
-  await t.test('SVG and Markup cancelled late HTTP retain the same busy/reload lock and never save or publish',async()=>{
+  await t.test('cancelled SVG and Markup reject a late successful transport response',async()=>{
    for(const capability of ['svg','markup']) {
-    initTheme('dark',false);let loader,sent=false,release,menus=0,settled=false,calls=0;
-    globalThis.fetch=async()=>{calls++;sent=true;return new Promise(resolve=>{release=()=>resolve(Response.json({data:[{b64_json:capability==='svg'?svgImage.data:original.data}]}))})};
-    const h=await harness({extensionFactory,editor:(title,prefill)=>title.startsWith('参考图')?sourcePath:prefill,
-     choose:(title,labels)=>{
-      if(title==='图片任务')return labels[capability==='markup'?1:0];if(title==='图片模型')return labels.find(l=>l.startsWith(model.name));
-      if(title.endsWith(' - 参数'))return ++menus===1?labels.find(l=>l.startsWith(capability==='svg'?'输出格式':'标记 PNG')):labels[0];
-      if(title==='输出格式')return labels.find(l=>l.startsWith('SVG'));return undefined;
-     },custom:factory=>new Promise(resolve=>{loader=factory(display,dark,keybindings,value=>{loader.dispose();resolve(value)})})});
-    h.ctx.ui.input=async()=>overlayPath;
-    const before=await files();const pending=h.handler('offline cancelled advanced',h.ctx).then(()=>{settled=true});
-    try {
-     await until(()=>sent&&loader);loader.handleInput('\x1b');await until(()=>h.notices.some(n=>n.text.startsWith('已取消图片生成')));
-     assert.equal(settled,false);const reloaded=await harness({extensionFactory});
-     await reloaded.handler('--help',{...reloaded.ctx,mode:'rpc'});assert.equal(reloaded.notices.at(-1).type,'warning');assert.match(reloaded.notices.at(-1).text,/reload.*不会解除/);
-    } finally {release?.();await pending;}
-    assert.equal(calls,1);assert.equal(h.entries.length,0);assert.deepEqual(await files(),before);
-    const recovered=await harness({extensionFactory});await recovered.handler('--help',{...recovered.ctx,mode:'rpc'});assert.equal(recovered.notices.at(-1).type,'info');
+    const cancelled=new AbortController();
+    const answer=Promise.withResolvers();
+    let calls=0;
+    const markup=capability==='markup';
+    const before=await files();
+    const pending=generateAndSave(c,command(markup?{markupPath:overlayPath,referencePaths:[sourcePath]}:{outputFormat:'svg'}),[],dir,auth,cancelled.signal,
+     async()=>{calls++;return answer.promise});
+    const failure=assert.rejects(pending,/cancelled/i);
+    await until(()=>calls===1);
+    cancelled.abort();
+    answer.resolve(Response.json({data:[{b64_json:markup?original.data:svgImage.data}]}));
+    await failure;
+    assert.deepEqual(await files(),before);
    }
   });
 

@@ -16,6 +16,7 @@ export function parseImageCommand(text: string, config: ImageConfig): ParsedImag
 
 	const tokens = tokenize(text.slice("/image".length).trim());
 	let modelKey: string | undefined;
+	let requestId: string | undefined;
 	let size: string | undefined;
 	let quality: string | undefined;
 	let complexity: string | undefined;
@@ -40,6 +41,12 @@ export function parseImageCommand(text: string, config: ImageConfig): ParsedImag
 		}
 		if (parseOptions && (token === "--help" || token === "-h")) {
 			help = true;
+			continue;
+		}
+		if (parseOptions && (token === "--request-id" || token.startsWith("--request-id="))) {
+			if (requestId !== undefined) throw new Error("--request-id must not be repeated");
+			requestId = token === "--request-id" ? tokens[++index]?.value : token.slice("--request-id=".length);
+			if (!requestId || requestId.startsWith("--")) throw new Error("--request-id requires a value");
 			continue;
 		}
 		if (parseOptions && (token === "--size" || token.startsWith("--size="))) {
@@ -102,7 +109,7 @@ export function parseImageCommand(text: string, config: ImageConfig): ParsedImag
 		prompt.push(token);
 	}
 
-	return { modelKey, prompt: prompt.join(" ").trim(), size, quality, complexity, outputFormat, background, ...animation,
+	return { modelKey, ...(requestId !== undefined ? { requestId } : {}), prompt: prompt.join(" ").trim(), size, quality, complexity, outputFormat, background, ...animation,
 		...(referencePaths.length ? { referencePaths } : {}), ...(markupPath !== undefined ? { markupPath } : {}), help };
 }
 
@@ -154,7 +161,10 @@ export function usageText(config?: ImageConfig): string {
 		"编辑任务需填写参考图路径，每行一个；Escape 取消，参数选项内 Escape 返回菜单。",
 		"OpenAI 参考图限制按 Platform JSON 编辑接口配置，含 data URL 前缀与 Base64 编码开销；张数和大小见 models.jsonc，并非 Codex 通道实测上限。",
 		"账户：/image --settings（秘密输入仅支持 TUI，不要将 Key 写入命令）",
-		"非交互/RPC：/image [model-key] [--size VALUE] [--quality VALUE] [--complexity VALUE] [--format VALUE] [--background VALUE] [--image PATH ...] [--markup PATH] [--] <prompt>",
+		"历史：/image --preview（仅 TUI，选择已保存的图片并校验后打开）",
+		"生成仅返回任务 ID。使用 /image tasks、/image status ID 或 /image cancel ID。",
+		"RPC 可先用 /image request-id 领取 ID，再用 --request-id 提交或重传同一意图。",
+		"非交互/RPC：/image [model-key] [--request-id ID] [--size VALUE] [--quality VALUE] [--complexity VALUE] [--format VALUE] [--background VALUE] [--image PATH ...] [--markup PATH] [--] <prompt>",
 		"支持时可选 --format png|jpeg|webp（默认 png）、--background auto|opaque|transparent（默认 auto）；transparent 与 jpeg 不兼容。新参数不可重复，支持 --option=value。",
 		"格式按真实字节校验，与请求或服务端声明不符则不保存、不重试。透明背景是请求意图，不代表已验证存在透明像素。Codex 新参数尚未在线验证。",
 		"高级能力默认关闭，Codex 尚未在线验证。可按模型显式开启实验性 GIF、SVG 或 Markup；Streaming 只有独立离线适配器，不开放生产入口。",

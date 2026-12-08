@@ -6,13 +6,15 @@
   "license": "MIT",
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "test:host": "node test/host-lifecycle.mjs"
+    "test:host": "node test/host-lifecycle.mjs && node --test test/background-host.mjs"
   },
   "dependencies": {
+    "fs-native-extensions": "1.6.0",
     "jsonc-parser": "3.3.1",
     "proper-lockfile": "4.1.2",
     "saxes": "6.0.0",
-    "sharp": "0.35.5"
+    "sharp": "0.35.5",
+    "undici": "8.12.4"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

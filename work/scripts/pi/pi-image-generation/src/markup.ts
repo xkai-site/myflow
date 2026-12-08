@@ -1,4 +1,5 @@
-import { open } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, stat } from "node:fs/promises";
 import { endianness } from "node:os";
 import path from "node:path";
 import { decodeGeneratedImage, validateInputImages } from "./image-files.ts";
@@ -15,10 +16,15 @@ const prepared = new WeakMap<InputImage, readonly InputImage[]>();
 
 export async function loadMarkupImage(cwd: string, filePath: string, signal?: AbortSignal): Promise<InputImage> {
  signal?.throwIfAborted();
- const file = await open(path.resolve(cwd, filePath), "r");
+ const absolutePath = path.resolve(cwd, filePath);
+ // POSIX must not block opening a FIFO before fstat. On Windows, precheck paths
+ // without O_NONBLOCK (e.g. named pipes) and still validate the opened descriptor.
+ if (!constants.O_NONBLOCK && !(await stat(absolutePath)).isFile()) throw new Error("Markup PNG is not a file");
+ const file = await open(absolutePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
  try {
   const stats = await file.stat();
-  if (!stats.isFile() || stats.size > MARKUP_MAX_JSON_BYTES) throw new Error("Markup PNG exceeds the file/data URL size limit or is not a file");
+  if (!stats.isFile()) throw new Error("Markup PNG is not a file");
+  if (stats.size > MARKUP_MAX_JSON_BYTES) throw new Error("Markup PNG exceeds the file/data URL size limit");
   // Bound reads even if the file grows after stat; do not allocate its reported size.
   const bytes = Buffer.alloc(MARKUP_MAX_JSON_BYTES + 1);
   let count = 0;

@@ -12,6 +12,18 @@ test('upstream rejection redacts opaque Key and disables redirects',async()=>{
   assert.equal(options?.redirect,'error');return Response.json({message:'invalid opaque-secret'},{status:401});
  }}),(error:Error)=>error.message.includes('[redacted]')&&!error.message.includes('opaque-secret'));
 });
+test('Wan requested one image; an unexpected result count performs no downloads or replay', async () => {
+ const methods: string[] = [];
+ await assert.rejects(generateAliWanImages({ apiKey: 'fixture-key', baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com',
+  prompt: 'cat', model: 'test', size: '2K', images: [], fetch: async (_url, options) => {
+   methods.push(options?.method ?? 'GET');
+   return Response.json({ output: { choices: [{ message: { content: [
+    { image: 'https://fixture.example/first.png' }, { image: 'https://fixture.example/second.png' },
+   ] } }] } });
+  },
+ }), /unexpected image count/);
+ assert.deepEqual(methods, ['POST']);
+});
 for(const phase of ['before-rename','after-rename'])test(`cancellation ${phase} rolls back the last saved image and temporary files`,async(t)=>{
  const dir=await mkdtemp(path.join(tmpdir(),'image-save-cancel-'));
  const output=path.join(dir,'.pi','generated-images');

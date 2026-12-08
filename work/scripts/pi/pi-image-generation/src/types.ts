@@ -3,6 +3,7 @@ import type { DiagnosticWriter } from "./diagnostics.ts";
 
 export interface ParsedImageCommand {
 	modelKey?: string;
+	requestId?: string;
 	prompt: string;
 	size?: string;
 	quality?: string;
