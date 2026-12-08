@@ -123,7 +123,7 @@ try {
     transport: { type: "smtp", profile: "qq" },
     from: "sender@qq.com", to: ["good@example.org", "bad@example.org"], subjectPrefix: "[Pi]",
   }, { log: logger, sender: fake });
-  assert.equal(email.validate({ from: "sender@qq.com", to: ["good@example.org", "bad@example.org"] }), undefined);
+  assert.equal(email.validate({ from: "sender@qq.com", to: ["good@example.org", "bad@example.org"], transport: { type: "smtp", profile: "qq" } }), undefined);
   const request = { dedupeKey: "same", title: "title", body: "body", kind: "run_completed", level: "info", channels: ["email"], meta: { sessionId: "s", runId: "r", level: "info" } };
   await assert.rejects(email.send(request, new AbortController().signal), /1 个收件人.*EAUTH/);
   assert.deepEqual(attempts, ["good@example.org", "bad@example.org"]);

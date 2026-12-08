@@ -17,7 +17,7 @@
  * Isolation, per host:
  *   - its own `PI_CODING_AGENT_DIR`, so user-level config never bleeds across hosts;
  *   - its own `PI_NOTIFY_LOG_FILE` and `PROBE_LOG`, so log cursors cannot drift between hosts;
- *   - fully offline: the fake provider emits events directly and a fetch trap proves it.
+ *   - fully offline: fake model/SMTP; network guards observe both Pi and the real delivery worker.
  *
  * Under Git Bash this script requires `MSYS_NO_PATHCONV=1`:
  *   MSYS_NO_PATHCONV=1 node test/host-lifecycle.mjs
@@ -25,6 +25,7 @@
 
 import "./fixtures/isolate-keyring.cjs";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHmac } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -32,12 +33,14 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { readSdkVersion, resolveSdkEntry, sdkUrl } from "./sdk-path.ts";
 
 const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
 const PLUGIN_ENTRY = path.join(PLUGIN_DIR, "extensions", "index.ts");
 const PROBE_ENTRY = path.join(PLUGIN_DIR, "test", "fixtures", "probe-ext.ts");
 const BLOCKING_ENTRY = path.join(PLUGIN_DIR, "test", "fixtures", "blocking-ext.ts");
+const DELIVERY_WORKER = path.join(PLUGIN_DIR, "src", "delivery-worker.ts");
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-notify-host-"));
 const BLOCK_MS = 1500;
@@ -55,13 +58,19 @@ delete process.env.PI_NOTIFY_DISABLE;
 // Network trap: any **external** access fails the regression, so being offline is enforced rather
 // than assumed. Loopback is the exception: the webhook end-to-end assertion needs a local HTTP
 // server, which uses no external network.
-const networkAttempts = [];
+const requireForTest = createRequire(import.meta.url);
+const { guardWorkerFork } = requireForTest("./fixtures/loopback-delivery.cjs");
+const workerNetworkLog = path.join(TMP, "worker-network.jsonl");
+const workerGuard = guardWorkerFork(workerNetworkLog);
+const parentNetworkAttempts = [];
+const networkAttempts = () => [...parentNetworkAttempts, ...readJsonl(workerNetworkLog)];
+process.env.NO_PROXY = process.env.no_proxy = "*";
 const realFetch = globalThis.fetch;
 const LOOPBACK_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
 globalThis.fetch = (input, init) => {
   const url = typeof input === "string" ? input : input?.url ?? String(input);
   if (LOOPBACK_RE.test(url)) return realFetch(input, init);
-  networkAttempts.push(url);
+  parentNetworkAttempts.push(url);
   throw new Error(`回归脚本禁止外部网络访问: ${url}`);
 };
 
@@ -707,7 +716,7 @@ await step("E 无扩展异常、无网络访问、未改写配置文件", async 
   await host.dispose();
   assert.deepEqual(host.runtimeErrors, [], "扩展运行期出现异常");
   assertNoPluginErrors(host);
-  assert.deepEqual(networkAttempts, [], "出现了外部网络访问");
+  assert.deepEqual(networkAttempts(), [], "出现了外部网络访问");
   // The SDK writes auth.json and models-store.json itself; what is asserted here is that the
   // **plugin** wrote nothing. The `pi-notification/` directory is the config directory this test
   // pre-seeded, so it is no longer a sign of a plugin write.
@@ -1511,14 +1520,31 @@ async function withEnv(values, run) {
   }
 }
 
+// The plugin always launches the real worker. Intercept only its Node preload in these tests.
+function captureMail(label, expectedAuth, readVault = () => undefined) {
+  const cp = requireForTest("node:child_process");
+  const { fork } = cp;
+  const file = path.join(TMP, `${label}-smtp.jsonl`);
+  cp.fork = function(modulePath, args, options) {
+    if (modulePath !== DELIVERY_WORKER) return fork(modulePath, args, options);
+    const vault = readVault();
+    return fork(modulePath, args, { ...options,
+      execArgv: [...options.execArgv, "--require", path.join(PLUGIN_DIR, "test", "fixtures", "offline-smtp.cjs")],
+      env: { ...options.env, NOTIFY_TEST_SMTP_LOG: file, NOTIFY_TEST_EXPECTED_AUTH: expectedAuth,
+        NOTIFY_TEST_ACCOUNT_HOME: os.userInfo().homedir, ...(vault ? { NOTIFY_TEST_VAULT: vault } : {}) },
+    });
+  };
+  syncBuiltinESMExports();
+  return {
+    messages: () => readJsonl(file),
+    restore() { cp.fork = fork; syncBuiltinESMExports(); },
+  };
+}
 // Both journeys enter through /notify and settle a real offline Agent session. Only the
 // external vault, DNS and SMTP edges are fixtures; no manual submission or route patch.
 for (const existing of [true, false]) await step(existing ? "邮箱旅程：修复 v0.2.3 未使用渠道" : "邮箱旅程：从空 Profile 连接并启用", async () => {
-  const require = createRequire(import.meta.url);
-  const binding = require("@napi-rs/keyring"); // isolate-keyring preloaded before the plugin
-  const dns = require("node:dns/promises");
-  const mail = require("nodemailer");
-  const original = { Entry: binding.Entry, lookup: dns.lookup, createTransport: mail.createTransport };
+  const binding = requireForTest("@napi-rs/keyring"); // isolate-keyring preloaded before the plugin
+  const original = binding.Entry;
   const code = "fixture-journey-only";
   let saved = existing ? code : null;
   const fileConfirmation = process.platform === "linux" && !existing;
@@ -1527,18 +1553,9 @@ for (const existing of [true, false]) await step(existing ? "邮箱旅程：修�
     getPassword() { return saved; }
     setPassword(value) { saved = value; }
   };
-  dns.lookup = async () => [{ address: "203.0.113.10", family: 4 }];
-  syncBuiltinESMExports();
-  const accepted = [];
-  mail.createTransport = (options) => {
-    assert.ok(options.auth.pass === code);
-    return { async sendMail(message) {
-      accepted.push({ to: message.to, subject: message.subject });
-      return { accepted: [message.to], rejected: [] };
-    } };
-  };
   const driver = createUiDriver();
   const label = existing ? "email-repair" : "email-first";
+  const capture = captureMail(label, code, () => saved);
   let host;
   try {
     host = await makeHost({ label, extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", persisted: true, driver,
@@ -1554,8 +1571,9 @@ for (const existing of [true, false]) await step(existing ? "邮箱旅程：修�
     const open = (row) => [{ row }, K.enter];
     const run = async (expectEmail, routed = expectEmail) => {
       await host.useModel("probe-fake", "fake-model");
-      const before = accepted.length;
+      const before = capture.messages().length;
       const delta = await promptForReceipts(host, expectEmail ? 2 : 1);
+      const accepted = capture.messages();
       const submit = delta.plugin.find((entry) => entry.event === "submit");
       assert.equal(submit?.kind, "run_completed");
       assert.deepEqual(submit.channels, routed ? ["terminal", "email"] : ["terminal"]);
@@ -1564,6 +1582,7 @@ for (const existing of [true, false]) await step(existing ? "邮箱旅程：修�
       assert.deepEqual(results.map((row) => row.providerId).sort(), expectEmail ? ["email", "terminal"] : ["terminal"]);
       assert.equal(accepted.length - before, expectEmail ? 1 : 0);
       if (expectEmail) {
+        assert.notEqual(accepted.at(-1).pid, process.pid);
         assert.equal(accepted.at(-1).to, "reader@example.com");
         assert.match(accepted.at(-1).subject, /^\[Pi\]已完成/);
         console.log(`    ${label}: agent_settled → run_completed → ${results.map((row) => row.providerId).join(", ")}；模拟 SMTP 已接受 ${accepted.at(-1).to}`);
@@ -1613,26 +1632,13 @@ for (const existing of [true, false]) await step(existing ? "邮箱旅程：修�
     assert.deepEqual(host.runtimeErrors, []);
   } finally {
     await host?.dispose();
-    binding.Entry = original.Entry;
-    dns.lookup = original.lookup;
-    mail.createTransport = original.createTransport;
-    syncBuiltinESMExports();
+    binding.Entry = original;
+    capture.restore();
   }
 });
 
 await step("R 实际宿主：旧配置简要，显式完整仅邮件发送多轮工具后的最终回复", async () => {
-  const require = createRequire(import.meta.url);
-  const dns = require("node:dns/promises");
-  const nodemailer = require("nodemailer");
-  const { lookup } = dns;
-  const { createTransport } = nodemailer;
-  const messages = [];
-  dns.lookup = async () => [{ address: "203.0.113.10", family: 4 }];
-  syncBuiltinESMExports();
-  nodemailer.createTransport = () => ({ async sendMail(message) {
-    messages.push(message);
-    return { accepted: [message.to] };
-  } });
+  const capture = captureMail("content", "test-only");
   const finalReply = "\n# PRIVATE FINAL\n\n- list\n  - nested\n\n```js\n\tconst a = '<tag>';\n```\n\n" + "long paragraph\n".repeat(200) + "final tail\n";
   const config = {
     ...NO_COALESCE,
@@ -1649,9 +1655,11 @@ await step("R 实际宿主：旧配置简要，显式完整仅邮件发送多轮
       try {
         await host.useModel("probe-fake", "fake-model");
         async function run(name, totalCost) {
-          const before = messages.length;
-          const delta = await host.prompt("offline content test");
+          const before = capture.messages().length;
+          const delta = await promptForReceipts(host, 2);
+          const messages = capture.messages();
           assert.equal(messages.length, before + 1);
+          assert.notEqual(messages.at(-1).pid, process.pid);
           assert.equal(delta.osc.osc777.length, 1);
           const [osc] = delta.osc.osc777;
           const title = oscTitle(osc);
@@ -1685,9 +1693,7 @@ await step("R 实际宿主：旧配置简要，显式完整仅邮件发送多轮
       } finally { await host.dispose(); }
     });
   } finally {
-    dns.lookup = lookup;
-    syncBuiltinESMExports();
-    nodemailer.createTransport = createTransport;
+    capture.restore();
   }
 });
 
@@ -1886,6 +1892,47 @@ await s6.dispose();
 // Host 10: webhook end to end - adding a channel means one new file, one registry line and one config entry
 // ---------------------------------------------------------------------------
 
+await step("真实 Pi Webhook 代理：环境删除或替换后仍用原 CONNECT；NO_PROXY 仍可跳过", async () => {
+  const posts = [];
+  const connects = [];
+  const sink = http.createServer((req, res) => {
+    posts.push(req.method);
+    req.resume();
+    res.writeHead(204).end();
+  });
+  sink.on("connect", (_req, socket) => {
+    posts.push("unexpected CONNECT");
+    socket.destroy();
+  });
+  const proxy = http.createServer();
+  proxy.on("connect", (req, socket) => {
+    connects.push(req.headers["proxy-authorization"]);
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+  });
+  const listen = server => new Promise(resolve => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
+  const networkLog = path.join(TMP, "proxy-worker-network.jsonl");
+  try {
+    const sinkPort = await listen(sink);
+    const proxyPort = await listen(proxy);
+    const fixture = path.join(PLUGIN_DIR, "test", "fixtures", "proxy-host.mjs");
+    await promisify(execFile)(process.execPath, [fixture, `http://127.0.0.1:${sinkPort}/hook?token=synthetic-query`, "pi", networkLog], {
+      timeout: 12_000, cwd: TMP, env: { ...process.env, HOME: TMP, USERPROFILE: TMP, PI_CODING_AGENT_DIR: TMP,
+        NODE_OPTIONS: "", NODE_USE_ENV_PROXY: "", NODE_EXTRA_CA_CERTS: "", NO_PROXY: "", no_proxy: "", ALL_PROXY: "", all_proxy: "",
+        NOTIFY_TEST_PI_DISPATCHER: new URL("./core/http-dispatcher.js", sdkUrl(sdkEntry)).href,
+        NOTIFY_TEST_PI_PROXY: `http://fixture-proxy-user:fixture-proxy-password@127.0.0.1:${proxyPort}` },
+    });
+    const auth = `Basic ${Buffer.from("fixture-proxy-user:fixture-proxy-password").toString("base64")}`;
+    assert.deepEqual(connects, Array(6).fill(auth));
+    assert.deepEqual(posts, ["POST", "POST"], "only the two explicit NO_PROXY sends bypass CONNECT");
+    assert.equal(fs.existsSync(networkLog), false);
+  } finally {
+    for (const server of [proxy, sink]) {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+});
+
 const hookRequests = [];
 const heldMachineRequest = Promise.withResolvers();
 let machineRequestHeld = false;
@@ -1981,7 +2028,8 @@ await step("M2 非法 webhook 配置降级为 noop，绝不发到错地方", asy
   await webhookHost.during(() => webhookHost.session.reload());
 
   const requestsBefore = hookRequests.length;
-  const delta = await webhookHost.prompt("hi");
+  const workersBefore = workerGuard.starts();
+  const delta = await promptForReceipts(webhookHost, 2);
   const degraded = delta.plugin.filter((row) => row.event === "channel_degraded");
   assert.equal(degraded.length, 2, `期望 2 条降级记录，实际 ${JSON.stringify(degraded)}`);
   const reasons = JSON.stringify(degraded.map((row) => row.reason));
@@ -1989,7 +2037,8 @@ await step("M2 非法 webhook 配置降级为 noop，绝不发到错地方", asy
   assert.match(reasons, /环境变量/);
   assert.equal(delta.deliveries.length, 2, "降级渠道仍应记录投递（noop 成功），不能静默消失");
   assert.equal(hookRequests.length, requestsBefore, "降级渠道不得真的发出去");
-  assert.deepEqual(networkAttempts, [], "出现了外部网络访问");
+  assert.equal(workerGuard.starts(), workersBefore, "降级渠道不得启动投递进程");
+  assert.deepEqual(networkAttempts(), [], "出现了外部网络访问");
 });
 
 await step("通知状态与规则通过通用投递接口连接渠道", () => {
@@ -2306,6 +2355,44 @@ await step("N8 print/json/rpc 宿主模式：HTTP 可用，不写额外 stdout",
     }
   } finally { setStdoutTTY(true); }
 });
+await step("运行中启用通知并热重读 API：保留首次 agent_start 的费用基线", async () => {
+  const driver = createUiDriver();
+  const hotHost = await makeHost({ label: "hot-enable-cost", extensions: [PROBE_ENTRY, PLUGIN_ENTRY],
+    userConfig: { ...NO_COALESCE, enabled: false }, mode: "tui", driver });
+  try {
+    await hotHost.useModel("probe-fake", "fake-model");
+    const before = machineRows().length;
+    const history = await withEnv({ PROBE_COST_USD: "1" }, () => hotHost.prompt());
+    assert.equal(history.notifies, 0);
+    assert.equal(hotHost.session.getSessionStats().cost, 1);
+    assert.equal(machineRows().length, before);
+
+    const delta = await withEnv({ PROBE_COST_USD: "0.25", PROBE_DELAY_MS: "1500" }, () => hotHost.during(async () => {
+      const started = waitForProbeEvent(hotHost, "agent_start");
+      const prompt = hotHost.session.prompt("enable notifications while streaming");
+      try {
+        await started;
+        assert.equal(hotHost.session.isStreaming, true);
+        // Ctrl+R updates the API without rebuilding the lifecycle; Enter enables human notifications.
+        hotHost.writeUserConfig({ ...machineConfig, ...NO_COALESCE });
+        driver.setKeys([K.ctrlR, { row: "通知总开关" }, K.enter, K.esc]);
+        await hotHost.session.prompt("/notify");
+        assert.equal(hotHost.session.isStreaming, true);
+        assert.equal(driver.opened, true);
+      } finally {
+        await prompt;
+      }
+    }));
+    assert.equal(delta.notifies, 1);
+    const messages = assertCosts(hotHost, before, 0.25, 1.25);
+    assert.equal(messages.find((message) => message.type === "state.snapshot")?.snapshot.sessionCostUsd, 1);
+    assert.match(oscTitle(delta.osc.osc777[0]), /\$0\.2500\]/);
+    assert.deepEqual(hotHost.runtimeErrors, []);
+  } finally {
+    await hotHost.dispose();
+  }
+});
+
 hookServer.closeAllConnections();
 await new Promise((resolve) => hookServer.close(resolve));
 delete process.env.PI_NOTIFY_TEST_WEBHOOK_SECRET;
@@ -2314,6 +2401,10 @@ delete process.env.PI_NOTIFY_TEST_WEBHOOK_SECRET;
 // Teardown
 // ---------------------------------------------------------------------------
 
+await step("真实投递进程与宿主都没有尝试外部访问", () => {
+  assert.deepEqual(networkAttempts(), []);
+});
+workerGuard.restore();
 globalThis.fetch = realFetch;
 
 if (failures === 0) {

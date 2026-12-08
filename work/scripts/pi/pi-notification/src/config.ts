@@ -21,6 +21,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, w
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
+import { emailOptionProblems } from "./mail/options.ts";
 import { isPlainObject, mergePatch, removeArrayEntryField, removePath, removeProviderOption, type ConfigPatch } from "./patch.ts";
 import { validateHttpOptions } from "./providers/http.ts";
 
@@ -32,14 +33,9 @@ import type {
   UIPromptKind,
 } from "./types.ts";
 
-export const CONFIG_VERSION = 1;
+export { containsCredentialKey } from "./mail/options.ts";
 
-/** External config/session boundary: credential-bearing fields cannot be persisted as settings. */
-export function containsCredentialKey(value: unknown): boolean {
-  return isPlainObject(value)
-    ? Object.entries(value).some(([key, nested]) => /password|auth.?code|credential|secret/i.test(key) || containsCredentialKey(nested))
-    : Array.isArray(value) ? value.some(containsCredentialKey) : false;
-}
+export const CONFIG_VERSION = 1;
 
 const LEVELS: NotifyLevel[] = ["info", "warning", "error"];
 
@@ -344,35 +340,11 @@ function checkProviders(
       return;
     }
     if (id === "email" && type === "email" && isPlainObject(options)) {
-      const sensitive = containsCredentialKey(options);
-      if (sensitive) {
-        errors.push({ path: `${fieldPath}.options`, message: "邮箱凭据禁止明文配置；请使用系统安全存储或授权码环境注入" });
-        return;
+      const problems = emailOptionProblems(options);
+      for (const { field, message } of problems) {
+        errors.push({ path: `${fieldPath}.options${field ? `.${field}` : ""}`, message });
       }
-      const checkString = (key: string, max: number, required = false): void => {
-        const value = options[key];
-        if (value === undefined) return;
-        if (typeof value !== "string" || value.length > max || /[\r\n\0]/.test(value)) {
-          errors.push({ path: `${fieldPath}.options.${key}`, message: `必须是无换行且不超过 ${max} 字符的字符串` });
-        } else if (required && value.trim() === "") {
-          errors.push({ path: `${fieldPath}.options.${key}`, message: "不能为空" });
-        }
-      };
-      checkString("from", 254);
-      if (typeof options.from === "string" && options.from !== "" && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(options.from)) {
-        errors.push({ path: `${fieldPath}.options.from`, message: "必须是有效邮箱地址" });
-      }
-      checkString("subjectPrefix", 120);
-      if (options.transport !== undefined && (!isPlainObject(options.transport)
-        || options.transport.type !== "smtp" || options.transport.profile !== "qq")) {
-        errors.push({ path: `${fieldPath}.options.transport`, message: "首期仅支持 smtp/qq 预置传输" });
-      }
-      if (options.to !== undefined && (!Array.isArray(options.to) || options.to.length > 50
-        || options.to.some((value) => typeof value !== "string" || value.length > 254 || /[\r\n\0]/.test(value)))) {
-        errors.push({ path: `${fieldPath}.options.to`, message: "必须是最多 50 个、每个不超过 254 字符且无换行的地址字符串数组" });
-      } else if (Array.isArray(options.to) && options.to.some((value) => !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value as string))) {
-        errors.push({ path: `${fieldPath}.options.to`, message: "收件人必须是有效邮箱地址" });
-      }
+      if (problems.some(problem => !problem.field)) return;
     }
     // A non-boolean `enabled` (for example the string "false") used to be coerced to true, which
     // silently turned a channel on; it must degrade loudly like every other boolean in this file.

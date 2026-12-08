@@ -22,6 +22,7 @@
 import { execFile } from "node:child_process";
 
 import { singleLine } from "../log.ts";
+import { UnconfirmedDeliveryError } from "./decorators.ts";
 import type { Logger, Notifier, NotificationRequest } from "../types.ts";
 
 export type TerminalChannel = "osc99" | "osc777" | "toast" | "none";
@@ -47,7 +48,7 @@ export interface ToastInvocation {
 export interface TerminalIo {
   environment(): TerminalEnvironment;
   write(text: string): void;
-  runToast(invocation: ToastInvocation): Promise<void>;
+  runToast(invocation: ToastInvocation, signal: AbortSignal): Promise<void>;
 }
 
 /**
@@ -151,7 +152,7 @@ export function createDefaultTerminalIo(): TerminalIo {
     write(text: string): void {
       process.stdout.write(text);
     },
-    runToast(invocation: ToastInvocation): Promise<void> {
+    runToast(invocation: ToastInvocation, signal: AbortSignal): Promise<void> {
       return new Promise((resolve, reject) => {
         execFile(
           invocation.command,
@@ -159,10 +160,14 @@ export function createDefaultTerminalIo(): TerminalIo {
           {
             env: { ...process.env, ...invocation.env },
             timeout: 8000,
+            signal,
+            killSignal: "SIGKILL",
             windowsHide: true,
           },
           (error) => {
-            if (error) reject(new Error(`Windows toast 失败: ${error.message}`));
+            if (error?.killed || error?.signal || signal.aborted) {
+              reject(new UnconfirmedDeliveryError("Windows toast 已超时或取消，显示结果未知"));
+            } else if (error) reject(new Error(`Windows toast 失败: ${error.message}`));
             else resolve();
           },
         );
@@ -208,7 +213,7 @@ export function createTerminalNotifier(id: string, options: TerminalNotifierOpti
 
       const { title, body } = req;
       if (selection.channel === "toast") {
-        await io.runToast(buildToastInvocation(title, body));
+        await io.runToast(buildToastInvocation(title, body), signal);
         return;
       }
       oscCounter = (oscCounter + 1) % 100000;

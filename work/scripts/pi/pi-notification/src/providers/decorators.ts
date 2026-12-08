@@ -15,6 +15,9 @@
 import { redact } from "../log.ts";
 import type { Logger, Notifier } from "../types.ts";
 
+/** The side effect may already have happened; running it again could duplicate it. */
+export class UnconfirmedDeliveryError extends Error {}
+
 type Numberish = number | (() => number);
 
 function resolveNumber(value: Numberish | undefined, fallback: number): number {
@@ -56,16 +59,24 @@ export function withTimeout(
       const timerId = setTimeout(() => timer.abort(new Error("timeout")), timeoutMs);
       const combined = AbortSignal.any([signal, timer.signal]);
       const timedOut = () => timer.signal.aborted && !signal.aborted;
+      let onAbort!: () => void;
+      const interrupted = new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(combined.reason);
+        combined.addEventListener("abort", onAbort, { once: true });
+      });
       try {
-        await inner.send(req, combined);
-        // If the inner channel swallowed the abort and returned normally, the timeout still
-        // happened and must not be reported as a successful delivery.
-        if (timedOut()) throw new Error("timeout");
+        await Promise.race([inner.send(req, combined), interrupted]);
+        combined.throwIfAborted();
       } catch (error) {
-        if (timedOut()) throw new Error(`投递超时（${timeoutMs}ms）: ${inner.id}`);
+        if (timedOut()) {
+          const message = `投递超时（${timeoutMs}ms）: ${inner.id}`;
+          // OSC writes are synchronous; an asynchronous terminal timeout is a Windows toast.
+          throw inner.type === "terminal" ? new UnconfirmedDeliveryError(message) : new Error(message);
+        }
         throw error;
       } finally {
         clearTimeout(timerId);
+        combined.removeEventListener("abort", onAbort);
       }
     },
     dispose: () => inner.dispose(),
@@ -126,7 +137,7 @@ export function withRetry(
             maxRetries,
             error: redact(describe(error)),
           });
-          if (attempt === maxRetries) break;
+          if (error instanceof UnconfirmedDeliveryError || attempt === maxRetries) break;
           await sleep(baseDelay * 2 ** attempt, signal);
         }
       }

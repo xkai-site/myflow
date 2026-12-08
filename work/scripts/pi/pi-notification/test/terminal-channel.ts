@@ -11,6 +11,7 @@
  */
 
 import assert from "node:assert/strict";
+import { withReliability } from "../src/providers/decorators.ts";
 import * as terminal from "../src/providers/terminal.ts";
 import type { TerminalEnvironment, TerminalIo, ToastInvocation } from "../src/providers/terminal.ts";
 import type { Logger, NotificationRequest } from "../src/types.ts";
@@ -198,6 +199,25 @@ await step("TTY 下真的写出 OSC；win32 下走 toast；toast 失败会冒泡
       .send(request("run_completed"), new AbortController().signal),
     /toast/,
   );
+});
+
+await step("Windows toast 超时后结果不确定，不重复启动 PowerShell", async () => {
+  let launches = 0;
+  let signalSeen: AbortSignal | undefined;
+  const { io, log } = withIo({
+    environment: () => env({ platform: "win32" }),
+    runToast: (_invocation, signal?: AbortSignal) => {
+      launches += 1;
+      signalSeen = signal;
+      return new Promise(() => {}); // Launch is still pending after its deadline.
+    },
+  });
+  const notifier = withReliability(terminal.createTerminalNotifier("terminal", { log, io }), () => ({
+    attemptTimeoutMs: 10, maxRetries: 1, retryDelayMs: 0, breakerFailures: 0, breakerCooldownMs: 30000,
+  }), log);
+  await assert.rejects(notifier.send(request("run_completed"), new AbortController().signal), /投递超时/);
+  assert.equal(launches, 1);
+  assert.equal(signalSeen?.aborted, true);
 });
 
 await step("取消信号：已 abort 时不得写出任何字节", async () => {
