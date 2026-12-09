@@ -1,7 +1,9 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { BorderedLoader, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import { cancelImageTask, checkImageResult, findImageArtifact, imageStatus, imageTasks, issueImageTaskId, submitImageTask } from "../src/background/client.ts";
+import { active, EXECUTION_TIMEOUT_MS, type TaskStatus } from "../src/background/protocol.ts";
 import { inferModelForSingleAccount, isImageCommand, parseImageCommand, resolveImageCommand, usageText } from "../src/command.ts";
 import { parseReferenceImagePaths } from "../src/image-files.ts";
 import { sanitizeError } from "../src/http.ts";
@@ -10,7 +12,7 @@ import { formatImageLink } from "../src/preview-link.ts";
 import { getAccountStatus, resolveRegistryImageAuth } from "../src/credentials.ts";
 import { runAccountSettings } from "../src/account-settings.ts";
 import { selectItem, selectParameters } from "../src/tui-options.ts";
-import { createPreviewView, createResultView } from "../src/result-view.ts";
+import { createResultView } from "../src/result-view.ts";
 import type { GeneratedImageEntryData, GenerationOutcome, ResolvedImageCommand } from "../src/types.ts";
 
 const ENTRY_TYPE = "pi-image-generation";
@@ -36,10 +38,96 @@ export async function registerImageCommands(pi: ExtensionAPI, tasks: ImageContro
 		return createResultView(data, theme, model?.name);
 	});
 
+	async function showTask(record: TaskStatus, ctx: ExtensionContext, prompt = ""): Promise<void> {
+		if (record.phase === "succeeded" && record.output) {
+			checkImageResult(record, record.output);
+			const entry = { ...record.output, provider: record.provider, model: record.model, prompt, createdAt: record.createdAt };
+			const registered = ctx.sessionManager.getBranch().some(item => item.type === "custom" && item.customType === ENTRY_TYPE &&
+				(item.data as GeneratedImageEntryData | undefined)?.path === entry.path);
+			await publishOutcome(pi, ctx, { entries: [entry], texts: [] }, !registered);
+			return;
+		}
+		const artifact = record.phase === "submission_unknown" ? await findImageArtifact(record) : undefined;
+		if (session.signal.aborted) return;
+		const hint = record.phase === "submission_unknown" ? "\n提交结果不明；请检查供应商，不要换 ID 重发。" :
+			record.phase === "unreachable" ? "\n图片执行端暂不可达；请稍后查询，不要换 ID 重发。" : "";
+		const error = ctx.mode === "tui" && (record.phase === "failed" || record.phase === "submission_unknown" || record.phase === "interrupted");
+		ctx.ui.notify(`${record.id} ${record.phase}${record.detail ? `\n${record.detail}` : ""}${hint}${artifact ? `\n可能已落盘（尚未校验）：${artifact}` : ""}`, error ? "error" : "info");
+	}
+
+	async function requestCancellation(id: string, ctx: ExtensionContext): Promise<void> {
+		await tasks.cancel(agentDir, ctx.cwd, id);
+		if (!session.signal.aborted) ctx.ui.notify(`已请求取消 ${id}；这不代表服务商已取消。请查询状态。`, "info");
+	}
+
 	async function submit(command: ResolvedImageCommand, images: readonly ImageContent[], ctx: ExtensionContext): Promise<void> {
-		const task = await tasks.submit(agentDir, ctx.cwd, command, images,
-			() => resolveRegistryImageAuth(command.providerConfig, ctx.modelRegistry), command.requestId, session.signal);
-		ctx.ui.notify(`Image task accepted: ${task.id} (${task.phase})\n/image status ${task.id}`, "info");
+		const start = (signal: AbortSignal, cancel?: AbortSignal) => tasks.submit(agentDir, ctx.cwd, command, images,
+			() => resolveRegistryImageAuth(command.providerConfig, ctx.modelRegistry), command.requestId, signal, cancel);
+		if (ctx.mode !== "tui") {
+			const task = await start(session.signal);
+			ctx.ui.notify(`Image task accepted: ${task.id} (${task.phase})\n/image status ${task.id}`, "info");
+			return;
+		}
+		const teardown = new AbortController();
+		const lifetime = AbortSignal.any([session.signal, teardown.signal]);
+		let pending: { receipt: Promise<TaskStatus>; escape: AbortSignal } | undefined;
+		try {
+			const result = await ctx.ui.custom<{ record: TaskStatus } | { error: unknown } | undefined>((tui, theme, _keys, done) => {
+				const edit = images.length || command.referencePaths?.length;
+				const loader = new BorderedLoader(tui, theme, `${edit ? "正在编辑" : "正在生成"}：${command.modelConfig.name}`);
+				const waiting = AbortSignal.any([loader.signal, lifetime]);
+				let closed = false;
+				const finish: typeof done = value => {
+					if (closed || teardown.signal.aborted) return;
+					closed = true;
+					done(value);
+				};
+				loader.onAbort = () => finish(undefined);
+				session.signal.addEventListener("abort", () => finish(undefined), { once: true, signal: teardown.signal });
+				const receipt = Promise.resolve().then(() => {
+					waiting.throwIfAborted();
+					return start(lifetime, loader.signal);
+				});
+				pending = { receipt, escape: loader.signal };
+				void receipt.then(async record => {
+					const deadline = AbortSignal.timeout(EXECUTION_TIMEOUT_MS + 5000);
+					const signal = AbortSignal.any([waiting, deadline]);
+					try {
+						while (active(record.phase)) {
+							await sleep(300, undefined, { signal });
+							record = await tasks.status(agentDir, ctx.cwd, record.id);
+							signal.throwIfAborted();
+						}
+					} catch (error) {
+						if (waiting.aborted) throw error;
+						throw new Error(`无法继续等待图片任务 ${record.id}；请用 /image status ${record.id} 查询，不要换 ID 重发。`);
+					}
+					return { record };
+				}).then(finish, error => finish({ error }));
+				return loader;
+			});
+			if (session.signal.aborted) return;
+			if (pending?.escape.aborted) {
+				ctx.ui.notify("已退出图片生成等待；取消不会撤回服务商已收到的请求。", "info");
+				// Escape can race the receipt. Close the UI immediately, but use any late
+				// receipt to cancel this task; never publish a late result into the session.
+				const reason = pending.escape.reason;
+				const task = await pending.receipt.catch(error => {
+					if (error !== reason) throw error;
+				});
+				if (!task || session.signal.aborted) return;
+				if (active(task.phase)) {
+					try { await requestCancellation(task.id, ctx); }
+					catch (error) {
+						const detail = error instanceof Error ? `\n${error.message}` : "";
+						throw new Error(`未确认取消 ${task.id}；请用 /image status ${task.id} 查询。${detail}`);
+					}
+				} else ctx.ui.notify(`图片任务 ${task.id} 已结束；请用 /image status ${task.id} 查询结果。`, "info");
+				return;
+			}
+			if (result && "error" in result) throw result.error;
+			if (result) await showTask(result.record, ctx, command.prompt);
+		} finally { teardown.abort(); }
 	}
 
 	async function handle(args: string, images: readonly ImageContent[], ctx: ExtensionContext, wizard: boolean): Promise<void> {
@@ -56,25 +144,10 @@ export async function registerImageCommands(pi: ExtensionAPI, tasks: ImageContro
 				return;
 			}
 			const action = /^(status|cancel)\s+(\S+)$/u.exec(input);
-			if (action?.[1] === "cancel") {
-				await tasks.cancel(agentDir, ctx.cwd, action[2]);
-				ctx.ui.notify(`已请求取消 ${action[2]}；这不代表服务商已取消。请查询状态。`, "info");
-				return;
-			}
+			if (action?.[1] === "cancel") { await requestCancellation(action[2], ctx); return; }
 			if (action) {
 				const record = await tasks.status(agentDir, ctx.cwd, action[2]);
-				if (record.phase === "succeeded" && record.output) {
-					checkImageResult(record, record.output);
-					const entry = { ...record.output, provider: record.provider, model: record.model, prompt: "", createdAt: record.createdAt };
-					const registered = ctx.sessionManager.getBranch().some(item => item.type === "custom" && item.customType === ENTRY_TYPE &&
-						(item.data as GeneratedImageEntryData | undefined)?.path === entry.path);
-					await publishOutcome(pi, ctx, { entries: [entry], texts: [] }, !registered);
-				} else {
-					const artifact = record.phase === "submission_unknown" ? await findImageArtifact(record) : undefined;
-					const hint = record.phase === "submission_unknown" ? "\n提交结果不明；请检查供应商，不要换 ID 重发。" :
-						record.phase === "unreachable" ? "\n图片执行端暂不可达；请稍后查询，不要换 ID 重发。" : "";
-					ctx.ui.notify(`${record.id} ${record.phase}${record.detail ? `\n${record.detail}` : ""}${hint}${artifact ? `\n可能已落盘（尚未校验）：${artifact}` : ""}`, "info");
-				}
+				if (!session.signal.aborted) await showTask(record, ctx);
 				return;
 			}
 			if (input === "status" || input === "cancel" || /^(status|cancel)\s/u.test(input)) throw new Error("用法：/image status ID 或 /image cancel ID");
@@ -87,7 +160,9 @@ export async function registerImageCommands(pi: ExtensionAPI, tasks: ImageContro
 				if (wizard) await runImageWizard(args, ctx, config, agentDir, submit);
 				else await runRawImageRequest(`/image ${args}`.trimEnd(), images, ctx, config, agentDir, submit);
 			} finally { busy = false; }
-		} catch (error) { ctx.ui.notify(sanitizeError(error instanceof Error ? error.message : "图片生成失败"), "error"); }
+		} catch (error) {
+			if (!session.signal.aborted) ctx.ui.notify(sanitizeError(error instanceof Error ? error.message : "图片生成失败"), "error");
+		}
 	}
 	pi.registerCommand("image", {
 		description: "生成或编辑图片，使用 --settings 管理账户",
@@ -96,8 +171,7 @@ export async function registerImageCommands(pi: ExtensionAPI, tasks: ImageContro
 	pi.on("session_shutdown", () => { session.abort(); });
 	pi.on("input", async (event, ctx) => {
 		if (!isImageCommand(event.text)) return { action: "continue" };
-		const images = event.images ?? [];
-		await handle(event.text.slice("/image".length).trim(), images, ctx, ctx.mode === "tui" && images.length === 0);
+		await handle(event.text.slice("/image".length).trim(), event.images ?? [], ctx, false);
 		return { action: "handled" };
 	});
 }
@@ -124,7 +198,7 @@ async function showHistoryPreview(ctx: ExtensionContext, config?: ImageConfig): 
 	const entry = byPath.get(paths[index]);
 	const modelName = config?.models.find(model => model.id === entry?.model && model.provider === entry?.provider)?.name;
 	await ctx.ui.custom<void>((_tui, theme, _keys, done) => {
-		const view = createPreviewView(entry, theme, modelName);
+		const view = createResultView(entry, theme, modelName);
 		return {
 			render: width => view.render(width),
 			invalidate: () => view.invalidate(),
@@ -198,7 +272,7 @@ async function getAvailableProviders(ctx: ExtensionContext, config: ImageConfig,
 function notifyCancelled(ctx: ExtensionContext): void { ctx.ui.notify("已取消图片生成", "info"); }
 export async function publishOutcome(pi: ExtensionAPI, ctx: ExtensionContext, outcome: GenerationOutcome, append = true): Promise<void> {
 	if (append) for (const entry of outcome.entries) pi.appendEntry(ENTRY_TYPE, entry);
-	// TUI history offers explicit preview. Non-TUI consumers get plain URLs for the new, checked output.
+	// TUI renders the original link in the session entry; non-TUI consumers need plain URLs.
 	const links = ctx.mode !== "tui" && outcome.entries.length
 		? `\n\nOpen original image(s) (open manually):\n${outcome.entries.map((entry) => formatImageLink(entry.path)).join("\n")}` : "";
 	ctx.ui.notify(ctx.mode === "tui" ? `已保存 ${outcome.entries.length} 张图片` : `Saved ${outcome.entries.length} image(s):\n${outcome.entries.map((entry) => entry.path).join("\n")}${links}`, "info");

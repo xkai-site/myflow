@@ -105,15 +105,15 @@ function accepted(notice) {
 	return id;
 }
 
-await test("standalone image worker survives real Pi TUI and RPC controllers, and replay does not send again", { timeout: 50_000 }, async t => {
+await test("Pi TUI waits for the standalone worker and publishes once; RPC replay does not send again", { timeout: 50_000 }, async t => {
 	const f = await fixture(t);
 	assert.deepEqual(await taskIds(stateDir(f.profile)), []);
-	const tui = await f.pi("tui", "/image fixture-held");
-	const id = accepted(tui.notices[0]);
-	assert.equal(tui.entries.length, 0);
+	const waiting = f.pi("tui", "/image fixture-held");
+	void waiting.catch(() => {});
 	await until(() => f.held.has("fixture-held"));
+	const [id] = await taskIds(stateDir(f.profile));
+	assert.ok(id);
 	assert.equal(f.calls.length, 1);
-	assert.notEqual(tui.pid, f.calls[0].pid);
 	assert.match(f.calls[0].url, /^https:\/\/chatgpt\.com\/backend-api\/codex\/images\/generations$/u);
 	assert.equal(f.calls[0].auth, `Bearer ${codex}`);
 	const rpc = await f.pi("rpc", `/image status ${id}`, "/image openai-flare-26 busy-fixture");
@@ -122,6 +122,12 @@ await test("standalone image worker survives real Pi TUI and RPC controllers, an
 	assert.equal(f.calls.length, 1);
 	f.held.get("fixture-held")();
 	const finished = await f.phase(id, "succeeded");
+	const tui = await waiting;
+	assert.notEqual(tui.pid, f.calls[0].pid);
+	assert.deepEqual(tui.notices, ["已保存 1 张图片"]);
+	assert.equal(tui.entries.length, 1);
+	assert.equal(tui.entries[0].data.path, finished.output.path);
+	assert.equal(tui.entries[0].data.prompt, "fixture-held");
 	await f.idle();
 	const reopened = await f.pi("rpc", `/image status ${id}`, `/image status ${id}`);
 	assert.match(reopened.notices[0], /Saved 1 image\(s\):[\s\S]*file:\/\//u);
@@ -216,18 +222,27 @@ await test("cancel keeps the lock until actual fetch settles; a killed executor 
 	await assert.rejects(submit(f.command("expired"), newImageTaskId(Date.now() - RETENTION_MS - 1000)), /expired/u);
 });
 
-await test("cancellation cannot release the lock while the dispatch receipt is still being written", { timeout: 20_000 }, async t => {
+await test("Escape racing acceptance can cancel the worker without releasing its dispatch lock", { timeout: 20_000 }, async t => {
 	const f = await fixture(t);
 	t.after(interceptWorker(f.origin, f.children, { pauseDispatch: true }));
-	const submit = prompt => submitImageTask(f.profile, f.cwd, f.command(prompt), [], openaiAuth);
-	const task = await submit("cancel before dispatch");
+	const escape = new AbortController();
+	const authorization = Promise.withResolvers();
+	const pending = submitImageTask(f.profile, f.cwd, f.command("cancel before dispatch"), [], () => {
+		authorization.resolve();
+		return openaiAuth();
+	}, undefined, undefined, escape.signal);
+	await authorization.promise;
+	// Deliver Escape just before the submitter's IPC handler receives the accepted receipt.
+	f.children[0].prependListener("message", message => { if (message.type === "receipt") escape.abort(); });
+	const task = await pending;
+	assert.ok(escape.signal.aborted);
 	const receiptPath = path.join(stateDir(f.profile), `${task.id}.json`);
 	await until(() => exists(`${receiptPath}.paused`));
 	await cancelImageTask(f.profile, f.cwd, task.id);
 	// Give a faulty worker time to report cancellation and release the lock before resuming its write.
 	await sleep(150);
 	assert.equal((await f.status(task.id)).phase, "cancel_requested");
-	await assert.rejects(submit("must not submit while receipt is held"), /已有图片任务/u);
+	await assert.rejects(submitImageTask(f.profile, f.cwd, f.command("must not submit while receipt is held"), [], openaiAuth), /已有图片任务/u);
 	await writeFile(`${receiptPath}.resume`, "");
 	await f.phase(task.id, "cancelled");
 	await f.idle();
@@ -428,20 +443,25 @@ await test("a POSIX markup FIFO is rejected without provider POST and releases t
 await test("late native auth is not sent after controller cancellation; an expired token cannot generate", { timeout: 25_000 }, async t => {
 	const f = await fixture(t);
 	t.after(interceptWorker(f.origin, f.children));
-	const controller = new AbortController();
-	const entered = Promise.withResolvers();
-	const auth = Promise.withResolvers();
-	const cmd = f.command("late authorization must not generate");
-	const id = await issueImageTaskId(f.profile, f.cwd);
-	const pending = submitImageTask(f.profile, f.cwd, cmd, [], () => { entered.resolve(); return auth.promise; }, id, controller.signal);
-	const rejected = assert.rejects(pending, /No confirmed image receipt/u);
-	await entered.promise;
-	controller.abort();
-	await rejected;
-	auth.resolve(await openaiAuth());
-	await until(() => f.children[0].exitCode !== null || f.children[0].signalCode !== null);
-	await assert.rejects(f.status(id), /找不到/u);
-	assert.equal(f.calls.length, 0);
+	for (const event of ["shutdown", "Escape"]) {
+		const controller = new AbortController();
+		const entered = Promise.withResolvers();
+		const auth = Promise.withResolvers();
+		const cmd = f.command("late authorization must not generate");
+		const id = await issueImageTaskId(f.profile, f.cwd);
+		const lifetime = event === "shutdown" ? controller.signal : undefined;
+		const escape = event === "Escape" ? controller.signal : undefined;
+		const pending = submitImageTask(f.profile, f.cwd, cmd, [], () => { entered.resolve(); return auth.promise; }, id, lifetime, escape);
+		const rejected = assert.rejects(pending, event === "shutdown" ? /No confirmed image receipt/u : { name: "AbortError" });
+		await entered.promise;
+		controller.abort();
+		await rejected;
+		auth.resolve(await openaiAuth());
+		const child = f.children.at(-1);
+		await until(() => child.exitCode !== null || child.signalCode !== null);
+		await assert.rejects(f.status(id), /找不到/u);
+		assert.equal(f.calls.length, 0);
+	}
 	const expired = `header.${Buffer.from(JSON.stringify({ exp: 1 })).toString("base64url")}.signature`;
 	const acceptedTask = await submitImageTask(f.profile, f.cwd, f.command("expired token"), [], async () => ({ apiKey: expired, baseUrl: "https://chatgpt.com/backend-api" }));
 	assert.match((await f.phase(acceptedTask.id, "failed")).detail, /expired before dispatch/u);

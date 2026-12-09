@@ -32,7 +32,9 @@ export async function issueImageTaskId(agent: string, cwd: string): Promise<stri
 }
 
 export async function submitImageTask(agent: string, cwd: string, command: ResolvedImageCommand, images: readonly InputImage[],
-	authorize: () => Promise<ResolvedImageAuth>, requestId?: string, signal?: AbortSignal): Promise<TaskStatus> {
+	authorize: () => Promise<ResolvedImageAuth>, requestId?: string, signal?: AbortSignal, cancel?: AbortSignal): Promise<TaskStatus> {
+	const handoff = signal && cancel ? AbortSignal.any([signal, cancel]) : signal ?? cancel;
+	handoff?.throwIfAborted();
 	const id = requestId ?? newImageTaskId();
 	if (!isImageTaskId(id)) throw new Error("Invalid --request-id; use /image request-id to obtain one");
 	const { modelConfig, providerConfig, provider: _provider, model: _model, markup, requestId: _requestId, ...parameters } = command;
@@ -55,14 +57,14 @@ export async function submitImageTask(agent: string, cwd: string, command: Resol
 		if (previous.intent !== digest(submission)) throw new Error("Image request ID conflicts with a previous submission");
 		return await project(root, previous);
 	}
-	signal?.throwIfAborted();
+	handoff?.throwIfAborted();
 	if (requestId !== undefined) {
 		if (Date.now() - timestampOf(id) > RETENTION_MS) throw new Error("Image request ID is expired");
 		const reservation = issued.get(id);
 		if (reservation?.profile !== profile || reservation.cwd !== submission.cwd) throw missingReceipt(id);
 	}
 	if (await ready(root)) throw new Error("此 Profile 已有图片任务，底层执行完全结束前不会接受新任务。请用 /image tasks 查询。");
-	signal?.throwIfAborted();
+	handoff?.throwIfAborted();
 	// An atomic rename need not survive power loss. Only a fresh, single-use reservation
 	// from this process can start an explicit ID without a receipt, even across restarts.
 	if (requestId !== undefined && !issued.delete(id)) throw missingReceipt(id);
@@ -75,32 +77,45 @@ export async function submitImageTask(agent: string, cwd: string, command: Resol
 	const child = fork(entry, [profile], { detached: true, cwd: profile, env, stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true, execArgv: [] });
 	const deadline = AbortSignal.timeout(START_TIMEOUT_MS + 1000);
 	const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+	const transfer = cancel ? AbortSignal.any([stop, cancel]) : stop;
 	let onAbort: (() => void) | undefined;
+	let onCancel: (() => void) | undefined;
 	try {
 		return await new Promise<TaskRecord>((resolve, reject) => {
 			const uncertain = () => missingReceipt(id);
 			onAbort = () => reject(uncertain());
 			stop.addEventListener("abort", onAbort, { once: true });
 			if (stop.aborted) onAbort();
+			// After a reply the worker may already be recording acceptance. Keep listening
+			// for the receipt so the TUI can cancel that exact task, rather than lose its ID.
+			let waitingForWorker = false;
+			onCancel = () => { if (!waitingForWorker) reject(cancel?.reason); };
+			cancel?.addEventListener("abort", onCancel, { once: true });
+			if (cancel?.aborted) onCancel();
 			child.once("exit", () => reject(uncertain()));
 			child.once("disconnect", () => reject(uncertain()));
 			child.once("error", () => reject(uncertain()));
 			const send = (message: ParentMessage) => {
 				stop.throwIfAborted();
+				cancel?.throwIfAborted();
 				if (!child.connected) throw uncertain();
+				waitingForWorker = true;
 				child.send(message, error => { if (error) reject(uncertain()); });
 			};
 			child.on("message", (message: ChildMessage) => {
 				void (async () => {
 					if (message.type === "ready") send({ type: "init", submission });
 					else if (message.type === "stage") {
+						waitingForWorker = false;
 						if (!/^[0-9a-f]{32}$/u.test(message.slot)) throw new Error("Invalid image attachment slot");
 						for (const [index, image] of images.entries()) {
-							stop.throwIfAborted();
-							await writeFile(attachmentPath(root, message.slot, index), image.data, { flag: "wx", mode: 0o600, signal: stop });
+							transfer.throwIfAborted();
+							await writeFile(attachmentPath(root, message.slot, index), image.data, { flag: "wx", mode: 0o600, signal: transfer });
 						}
 						send({ type: "staged" });
 					} else if (message.type === "authorization") {
+						waitingForWorker = false;
+						transfer.throwIfAborted();
 						const auth = await authorize();
 						if (Buffer.byteLength(JSON.stringify(auth)) > MAX_PACKET_BYTES) throw new Error("Image request authorization exceeds local message limit");
 						send({ type: "authorize", auth });
@@ -113,6 +128,7 @@ export async function submitImageTask(agent: string, cwd: string, command: Resol
 		});
 	} finally {
 		if (onAbort) stop.removeEventListener("abort", onAbort);
+		if (onCancel) cancel?.removeEventListener("abort", onCancel);
 		child.removeAllListeners("message");
 		// Acknowledged work is independent now. Before that point disconnect invalidates the handoff.
 		if (child.connected) child.disconnect();

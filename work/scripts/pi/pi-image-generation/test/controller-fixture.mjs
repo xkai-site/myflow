@@ -23,6 +23,7 @@ if (origin === "loopback-only") {
 	globalThis.fetch = async () => assert.fail("The Pi controller must not fetch image resources");
 }
 const sdk = await import(sdkUrl);
+const themeModule = await import(new URL("./modes/interactive/theme/theme.js", sdkUrl));
 sdk.initTheme("dark", false);
 const tui = await import(pathToFileURL(siblingEntry(sdkUrl, "@earendil-works/pi-tui")).href);
 const settingsManager = sdk.SettingsManager.inMemory({}, { projectTrusted: true });
@@ -37,7 +38,17 @@ const notices = [], errors = [];
 const ui = {
 	async editor(_title, prefill) { assert.equal(prefill, "fixture-held"); return prefill; },
 	async select(_title, options) { return options[0]; },
-	async custom() { assert.fail("Image submission must not open a wait-for-result loader"); },
+	custom(factory) {
+		assert.equal(mode, "tui", "RPC must not open a wait-for-result loader");
+		return new Promise(resolve => {
+			const display = { terminal: { columns: 80, rows: 24 }, requestRender() {} };
+			const component = factory(display, themeModule.theme, tui.getKeybindings(), value => {
+				component.dispose();
+				resolve(value);
+			});
+			assert.ok(component instanceof sdk.BorderedLoader);
+		});
+	},
 	notify(text) { notices.push(text); },
 };
 try {

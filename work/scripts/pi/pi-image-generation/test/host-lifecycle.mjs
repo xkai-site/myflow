@@ -224,16 +224,17 @@ try {
  assert.ok(notices.at(-1).includes(`Saved ${expectedImageCount} image`));
  assert.doesNotMatch(notices.at(-1),/\x1b|Browser preview|\.html/); // RPC stays plain text.
  assert.deepEqual((await readdir(outputDir)).sort(),outputFilesBefore);
- // Reloaded history is text-only; the explicit preview validates just the selected file.
+ // Reloaded entries use the default checked preview, including legacy metadata.
  await extension(pi);
  const theme={fg:(color,text)=>color==='mdLink'?`\x1b[94m${text}\x1b[39m`:text,underline:(text)=>`\x1b[4m${text}\x1b[24m`};
  const renderer=renderers.get('pi-image-generation');
- const {createPreviewView}=await jiti.import('../src/result-view.ts');
+ const reloadedView=data=>renderer({data:JSON.parse(JSON.stringify(data))},{},theme);
  for(const data of [entries[0].data,{...entries[0].data,galleryPath:legacyGalleryPath}]){
-  const rendered=renderer({data:JSON.parse(JSON.stringify(data))},{},theme).render(1000).join('\n');
-  assert.match(rendered,/\/image --preview/);
+  const rendered=reloadedView(data).render(1000).join('\n');
+  assert.match(rendered,/打开原图/);
   assert.ok(rendered.includes(data.path));
-  assert.doesNotMatch(rendered,/file:\/\/|\x1b\]8;|\.html/);
+  assert.ok(rendered.includes(imageUrl));
+  assert.doesNotMatch(rendered,/\/image --preview|\.html/);
  }
  let previewClosed=false;
  const previewNotices=notices.length;
@@ -259,7 +260,7 @@ try {
  const corruptPath=path.join(outputDir,'corrupt.png');
  await writeFile(corruptPath,'not an image');
  for(const filePath of [path.join(outputDir,'missing.png'),corruptPath]){
-  const rendered=createPreviewView({...generatedEntries[0],path:filePath},theme).render(1000).join('\n');
+  const rendered=reloadedView({...generatedEntries[0],path:filePath}).render(1000).join('\n');
   assert.match(rendered,/图片预览不可用/);
   assert.ok(rendered.includes(filePath));
   assert.ok(!rendered.includes(pathToFileURL(filePath).href));assert.doesNotMatch(rendered,/\x1b\]8;/);
@@ -299,19 +300,19 @@ try {
     assert.equal(getOsc8LinkAtColumn(line+' AFTER',width),undefined);
    }
   }
-  const component=createPreviewView(entries[0].data,theme);
+  const component=reloadedView(entries[0].data);
   const linkLine=component.render(1000).find(line=>stripTerminalSequences(line).startsWith('file:///'));
   assert.equal(getOsc8LinkAtColumn(linkLine,0),imageUrl);
   assert.ok(linkLine.includes('\x1b[94m'));
   // A theme refresh must recompute styles rather than reuse pre-styled cached text.
   const changedTheme={...theme};
-  const themedComponent=createPreviewView(entries[0].data,changedTheme);
+  const themedComponent=renderer({data:entries[0].data},{},changedTheme);
   themedComponent.render(1000);
   changedTheme.fg=(color,text)=>color==='mdLink'?`\x1b[96m${text}\x1b[39m`:text;
   themedComponent.invalidate();
   assert.ok(themedComponent.render(1000).join('\n').includes('\x1b[96m'));
-  // The explicit preview displays one original link, including when hyperlinks are unsupported.
-  // Neither the normal history entries nor the completion notification expose one.
+  // Each transcript entry displays one original link, even without hyperlink support.
+  // The TUI completion notification does not duplicate it.
   for(const hyperlinks of [true,false]){
    setCapabilities({images:null,trueColor:true,hyperlinks});
    for(const batch of [[generatedEntries[0]],generatedEntries]){
@@ -323,9 +324,8 @@ try {
     assert.equal(notices.at(-1),`已保存 ${batch.length} 张图片`);
     for(const entry of batch)assert.ok(!notices.at(-1).includes(entry.path));
     assert.ok(published.every(entry=>!('galleryPath' in entry.data)));
-    const history=published.flatMap(entry=>renderer({data:entry.data},{},theme).render(1000));
-    assert.doesNotMatch(history.join('\n')+notices.at(-1),/file:\/\/|\x1b\]8;/);
-    const rendered=published.flatMap(entry=>createPreviewView(entry.data,theme).render(1000));
+    assert.doesNotMatch(notices.at(-1),/file:\/\/|\x1b\]8;/);
+    const rendered=published.flatMap(entry=>reloadedView(entry.data).render(1000));
     const visible=rendered.map(stripTerminalSequences).join('\n');
     assert.equal(visible.split('打开原图').length-1,batch.length);
     assert.doesNotMatch(visible,/Browser preview|\.html/);

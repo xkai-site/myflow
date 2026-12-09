@@ -8,7 +8,7 @@ export async function runNativeHostChecks({t,harness,jiti,sdk,dir,token,config,t
  const {generateAndSave,createRuntimeImagesModels}=await jiti.import('../src/runtime.ts');
  const {parseImageCommand,resolveImageCommand}=await jiti.import('../src/command.ts');
  const {selectParameters}=await jiti.import('../src/tui-options.ts');
- const {createPreviewView: createResultView}=await jiti.import('../src/result-view.ts');
+ const {createResultView}=await jiti.import('../src/result-view.ts');
  const {ExtensionSelectorComponent,ExtensionInputComponent,initTheme}=await import(sdk);
  const {getCapabilities,setCapabilities,visibleWidth,stripTerminalSequences}=await jiti.import('@earendil-works/pi-tui');
  const bytes=await readFile(new URL('./fixtures/native-two-frame.gif',import.meta.url));

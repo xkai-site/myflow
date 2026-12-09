@@ -13,9 +13,9 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
  const {executeImage}=await jiti.import('../src/execution.ts');
  const {newImageTaskId}=await jiti.import('../src/background/protocol.ts');
  const {itemOptions,selectItem}=await jiti.import('../src/tui-options.ts');
- const {createPreviewView: createResultView}=await jiti.import('../src/result-view.ts');
+ const {createResultView}=await jiti.import('../src/result-view.ts');
  const host=await import(sdk);
- const {ExtensionSelectorComponent,ExtensionEditorComponent,initTheme}=host;
+ const {BorderedLoader,ExtensionSelectorComponent,ExtensionEditorComponent,initTheme}=host;
  const themeModule=await import(new URL('./modes/interactive/theme/theme.js',sdk));
  const tui=await jiti.import('@earendil-works/pi-tui');
  const {getKeybindings,visibleWidth,stripTerminalSequences,getCapabilities,setCapabilities,CURSOR_MARKER}=tui;
@@ -31,13 +31,13 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
  const light=themeModule.getThemeByName('light');
  assert.ok(light);
 
- async function harness({modelKey='openai-flare-26',edit=false,providers=['openai'],choose,editor,custom,auth,draft='',confirm,extensionFactory=extension}={}) {
-  let handler,input;
+ async function harness({modelKey='openai-flare-26',edit=false,providers=['openai'],choose,editor,custom,auth,draft='',confirm,extensionFactory=extension,controller}={}) {
+  let handler,input,renderer,shutdown;
   const entries=[],notices=[],questions=[],editors=[],prefills=[],submissions=[];
   const records=new Map();
   // These tests drive the SDK UI against injected controller receipts; the process suite
   // verifies the real worker/IPC. This lets each native format reuse its precise fetch fixture.
-  await extensionFactory({registerEntryRenderer(){},registerCommand(_name,c){handler=c.handler},on(name,fn){if(name==='input')input=fn},appendEntry(type,data){entries.push({type,data})}}, {
+  await extensionFactory({registerEntryRenderer(_type,fn){renderer=fn},registerCommand(_name,c){handler=c.handler},on(name,fn){if(name==='input')input=fn;if(name==='session_shutdown')shutdown=fn},appendEntry(type,data){entries.push({type,data})}}, {
    async submit(_agent,cwd,command,images,authorize,id=newImageTaskId(),signal){
     submissions.push(command);
     const result=await executeImage(command,images,cwd,authorize,signal,globalThis.fetch,id);
@@ -46,6 +46,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
     return record;
    },
    list:async()=>[...records.values()],status:async(_agent,_cwd,id)=>records.get(id),cancel:async()=>assert.fail('Unexpected cancellation'),
+   ...controller,
   });
   const ctx={mode:'tui',cwd:dir,isIdle:()=>true,sessionManager:{getBranch:()=>entries.map(e=>({type:'custom',customType:e.type,data:e.data}))},modelRegistry:{
    getProvider(id){return id==='openai-codex'&&providers.includes('openai')?{baseUrl:'https://chatgpt.com/backend-api/codex'}:id==='qwen-token-plan-cn'&&providers.includes('qwen')?{baseUrl:'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1'}:undefined},
@@ -77,15 +78,16 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    })),
   }};
   async function dispatch(args, ctx) {
-   const before=entries.length;
+   if(ctx.mode==='tui')return handler(args,ctx);
+   const before=entries.length, noticeCount=notices.length;
    await handler(args, ctx);
-   const id=/^Image task accepted: (\S+)/u.exec(notices.at(-1)?.text)?.[1];
+   const id=/^Image task accepted: (\S+)/u.exec(notices[noticeCount]?.text)?.[1];
    if(id){
     assert.equal(entries.length,before,'Acceptance must not append a result');
     await handler(`status ${id}`,ctx);
    }
   }
-  return {handler:dispatch,input,ctx,entries,notices,questions,editors,prefills,submissions};
+  return {handler:dispatch,input,renderer,shutdown,ctx,entries,notices,questions,editors,prefills,submissions};
  }
 
  try {
@@ -242,7 +244,8 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    await h.handler('预填中文 prompt',h.ctx);
    assert.equal(h.entries.length,1,JSON.stringify(h.notices));
    assert.equal(h.entries[0].data.model,model.id);
-   assert.equal(h.submissions[0].prompt,'预填中文 prompt');
+   assert.equal(h.entries[0].data.prompt,'预填中文 prompt');
+   assert.deepEqual(h.notices,[{text:'已保存 1 张图片',type:'info'}]);
    assert.equal(h.questions[0].title,'图片任务');
    assert.equal(h.editors[0].prefill,'预填中文 prompt');
    assert.equal(h.questions.some(q=>q.title==='图片账户'),false);
@@ -296,12 +299,12 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
     await h.handler('--format=jpeg 是完整提示词',h.ctx);
     assert.equal(requests,1);assert.equal(h.entries.length,1,JSON.stringify(h.notices));
     const entry=JSON.parse(JSON.stringify(h.entries[0].data));
-    assert.equal(h.submissions[0].prompt,'--format=jpeg 是完整提示词');
+    assert.equal(entry.prompt,'--format=jpeg 是完整提示词');
     assert.equal(entry.mimeType,fixture.mimeType);assert.equal(path.extname(entry.path),`.${fixture.extension}`);
     assert.deepEqual(await readGeneratedImage(entry.path,entry.mimeType),{data:fixture.data,mimeType:fixture.mimeType});
     for(const appearance of ['dark','light'])for(const images of [null,'iterm2','kitty']) {
      initTheme(appearance,false);setCapabilities({images,trueColor:true,hyperlinks:true});
-     const result=createResultView(entry,themeModule.theme,model.name);
+     const result=h.renderer({data:entry},{},themeModule.theme);
      for(const width of [24,40,80,120]) {
       const lines=result.render(width);
       // OSC 1337 carries base64, not printable columns; visibleWidth is a text-only helper.
@@ -499,6 +502,100 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
   const notIdle=await harness();await notIdle.handler('',{...notIdle.ctx,isIdle:()=>false});
   assert.equal(notIdle.notices[0].type,'warning');assert.equal(notIdle.questions.length,0);
 
+  function captureLoader(test, theme) {
+   const shown=Promise.withResolvers(), closed=Promise.withResolvers();
+   return {shown:shown.promise,closed:closed.promise,custom:factory=>new Promise(resolve=>{
+    const loader=factory(display,theme,keybindings,value=>{loader.dispose();closed.resolve();resolve(value)});
+    test.after(()=>loader.dispose());
+    shown.resolve(loader);
+   })};
+  }
+
+  await t.test('Escape before the loader submits never starts a worker', {timeout:5000}, async()=>{
+   let submissions=0;
+   const h=await harness({controller:{submit:async()=>{submissions++;throw new Error('Unexpected submission')}},custom:factory=>new Promise(resolve=>{
+    const loader=factory(display,dark,keybindings,value=>{loader.dispose();resolve(value)});
+    loader.handleInput('\x1b');
+   })});
+   await h.handler('离线测试',h.ctx);
+   assert.equal(submissions,0);
+   assert.deepEqual(h.entries,[]);
+   assert.equal(h.notices.some(n=>n.type==='error'),false);
+  });
+
+  await t.test('original bordered loader for generate and edit, and Escape racing acceptance', {timeout:5000}, async test=>{
+   for(const theme of [dark,light])for(const edit of [false,true]) {
+    const dialog=captureLoader(test,theme);
+    const entered=Promise.withResolvers(), receipt=Promise.withResolvers();
+    const task={id:newImageTaskId(),phase:'accepted'};
+    const cancelled=[];
+    const h=await harness({edit,custom:dialog.custom,controller:{
+     submit(_agent,_cwd,command,images,_authorize,_id,lifetime,escape){
+      entered.resolve({command,images,lifetime,escape});
+      return receipt.promise;
+     },
+     status:async()=>assert.fail('Escape before acceptance must not poll'),
+     cancel:async(_agent,cwd,id)=>cancelled.push({cwd,id}),
+    }});
+    const running=h.handler('离线测试',h.ctx);
+    const loader=await dialog.shown;
+    const {command,images,lifetime,escape}=await entered.promise;
+    assert.ok(loader instanceof BorderedLoader);
+    assert.deepEqual(command.referencePaths,edit?[reference]:undefined);
+    assert.deepEqual(images,[],'Reference paths, not image bytes, cross the handoff');
+    const baseline=new BorderedLoader(display,theme,edit?'正在编辑：GPT Image 2.6 Flare':'正在生成：GPT Image 2.6 Flare');
+    try {
+     for(const width of [24,40,80,120]) {
+      const lines=loader.render(width);
+      assert.ok(lines.every(line=>visibleWidth(line)<=width));
+      assert.deepEqual(lines,baseline.render(width));
+      loader.invalidate();
+     }
+    } finally {baseline.dispose()}
+    loader.handleInput('\r'); // Only the native cancel binding exits the loader.
+    assert.equal(escape.aborted,false);
+    const questions=h.questions.length;
+    await h.handler('',h.ctx);
+    assert.equal(h.questions.length,questions);
+    assert.match(h.notices.at(-1).text,/当前操作尚未结束/);
+    loader.handleInput('\x1b');
+    await dialog.closed;
+    assert.equal(escape.aborted,true);assert.equal(lifetime.aborted,false);
+    assert.deepEqual(cancelled,[]);
+    receipt.resolve(task);
+    await running;
+    assert.deepEqual(cancelled,[{cwd:dir,id:task.id}]);
+    assert.deepEqual(h.entries,[]);
+    assert.match(h.notices.at(-1).text,/已请求取消/);
+   }
+  });
+
+  for(const event of ['escape','shutdown'])await t.test(`${event} during status polling closes loader and suppresses late results`, {timeout:5000},async test=>{
+   const dialog=captureLoader(test,dark);
+   const statusEntered=Promise.withResolvers(), status=Promise.withResolvers();
+   const task={id:newImageTaskId(),phase:'submitting'};
+   const cancellations=[];
+   const h=await harness({custom:dialog.custom,controller:{
+    submit:async()=>task,
+    status:async()=>{statusEntered.resolve();return status.promise},
+    cancel:async(_agent,_cwd,id)=>cancellations.push(id),
+   }});
+   const running=h.handler('离线测试',h.ctx);
+   const loader=await dialog.shown;
+   await statusEntered.promise;
+   assert.equal(h.notices.length,0);assert.equal(h.entries.length,0);
+   if(event==='escape')loader.handleInput('\x1b');
+   else h.shutdown();
+   await dialog.closed;
+   await running;
+   status.resolve({...task,phase:'succeeded',output:{path:reference}});
+   await new Promise(setImmediate);
+   assert.deepEqual(h.entries,[]);
+   assert.deepEqual(cancellations,event==='escape'?[task.id]:[]);
+   assert.equal(h.notices.some(n=>n.type==='error'),false);
+   if(event==='shutdown')assert.deepEqual(h.notices,[]);
+  });
+
   await runNativeHostChecks({t,harness,jiti,sdk,dir,token,config,themeModule});
   await runAdvancedHostChecks({t,harness,jiti,sdk,dir,token,config,themeModule,display,dark,keybindings});
   await runLifecycleHostChecks({t,jiti,dir});
@@ -549,7 +646,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
     for(const appearance of ['dark','light'])for(const images of [null,'kitty'])for(const filePath of [previewPath,corruptPath,missingPath]) {
      initTheme(appearance,false);setCapabilities({images,trueColor:true,hyperlinks:true});
      const historical=JSON.parse(JSON.stringify({...entry,path:filePath}));
-     const result=createResultView(historical,themeModule.theme,'GPT Image 2.6 Flare');
+     const result=rpc.renderer({data:historical},{},themeModule.theme);
      for(const width of [24,40,80,120]) {
       const lines=result.render(width);assert.ok(lines.every(line=>visibleWidth(line)<=width));
       const plain=lines.map(line=>stripTerminalSequences(line).trimEnd()).join('');

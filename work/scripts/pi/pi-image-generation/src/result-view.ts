@@ -11,17 +11,8 @@ const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 // Persisted paths/model labels must not inject their own OSC 8 links or terminal controls.
 const plain = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
-/** Session history is metadata-only. Only an explicit preview may read the file. */
+/** Validate once per view before exposing a link. The pathname/content may still change afterward. */
 export function createResultView(data: GeneratedImageEntryData | undefined, theme: Theme, modelName?: string): Container {
-	return resultView(data, theme, modelName, false);
-}
-
-/** Validate a fresh snapshot before exposing a link. The pathname/content may still change afterward. */
-export function createPreviewView(data: GeneratedImageEntryData | undefined, theme: Theme, modelName?: string): Container {
-	return resultView(data, theme, modelName, true);
-}
-
-function resultView(data: GeneratedImageEntryData | undefined, theme: Theme, modelName: string | undefined, previewRequested: boolean): Container {
 	const container = new Container();
 	const text = (content: () => string) => ({
 		render: (width: number) => new Text(content(), 0, 0).render(width),
@@ -51,10 +42,6 @@ function resultView(data: GeneratedImageEntryData | undefined, theme: Theme, mod
 		const filePath = path.resolve(savedPath);
 		if (!matchesResultType(filePath, entry.mimeType, entry.kind)) {
 			throw new Error("stored image metadata/type mismatch");
-		}
-		if (!previewRequested) {
-			container.addChild(text(() => theme.fg("dim", "使用 /image --preview 校验并打开历史图片")));
-			return container;
 		}
 		const { bytes, gif } = readCheckedImage(filePath, entry.mimeType);
 		// No URI/OSC 8 entry is created until filesystem and actual-content checks pass.
