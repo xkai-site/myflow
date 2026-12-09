@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,13 +9,23 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
 import { videoTaskSnapshot } from "../src/background/client.ts";
-import { newTaskId } from "../src/background/protocol.ts";
-import { backgroundDir, readEndpoint } from "../src/background/state.ts";
+import { newTaskId, type TaskRecord } from "../src/background/protocol.ts";
+import { backgroundDir, readEndpoint, TaskStore } from "../src/background/state.ts";
 import { resolveSdkUrl } from "./sdk.ts";
 
 const exec = promisify(execFile);
 const runner = fileURLToPath(new URL("./background-fixture.ts", import.meta.url));
 const controller = fileURLToPath(new URL("./controller-fixture.ts", import.meta.url));
+
+function videoController(agentDir: string, cwd: string) {
+	const sdkUrl = resolveSdkUrl();
+	return async (mode: "tui" | "rpc", ...commands: string[]) => {
+		const { stdout } = await exec(process.execPath, [controller, agentDir, cwd, mode, ...commands], {
+			timeout: 15_000, env: { ...process.env, PI_SDK: fileURLToPath(sdkUrl), PI_SKIP_VERSION_CHECK: "1" },
+		});
+		return JSON.parse(stdout.trim().split("\n").at(-1)!) as { pid: number; notices: string[]; taskLists: string[][]; entries: unknown[] };
+	};
+}
 
 export async function until<T>(read: () => Promise<T | undefined | null | false>, deadlineMs = 8000): Promise<T> {
 	const deadline = performance.now() + deadlineMs;
@@ -45,13 +55,7 @@ await test("Pi processes exit while two real video tasks share one simulator-bac
 		await rm(root, { recursive: true, force: true });
 	});
 	await until(() => readEndpoint(backgroundDir(agentDir)));
-	const sdkUrl = resolveSdkUrl();
-	const runPi = async (mode: string, ...commands: string[]) => {
-		const { stdout } = await exec(process.execPath, [controller, agentDir, cwd, mode, ...commands], {
-			timeout: 15_000, env: { ...process.env, PI_SDK: fileURLToPath(sdkUrl), PI_SKIP_VERSION_CHECK: "1" },
-		});
-		return JSON.parse(stdout.trim().split("\n").at(-1)!) as { pid: number; notices: string[]; entries: unknown[] };
-	};
+	const runPi = videoController(agentDir, cwd);
 	const accepted = (text: string) => {
 		const id = /Video task accepted: (\S+)/u.exec(text)?.[1];
 		assert.ok(id, text);
@@ -97,4 +101,42 @@ await test("Pi processes exit while two real video tasks share one simulator-bac
 	assert.match(reconnected.notices[0], /Saved video:.*file:\/\//s);
 	const record = (await tasks()).find(task => task.id === firstId);
 	assert.deepEqual(await readFile(record!.entry!.path), Buffer.from("000000186674797069736f6d0000020069736f6d", "hex"));
+});
+
+await test("video TUI task list distinguishes failed, uncertain and recoverable tasks without resuming them", { timeout: 20_000 }, async t => {
+	const root = await mkdtemp(path.join(tmpdir(), "pi-video-task-list-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const agentDir = path.join(root, "agent");
+	const cwd = await realpath(root);
+	const dir = backgroundDir(agentDir);
+	const store = new TaskStore(dir);
+	await store.initialize();
+	const modelId = "happyhorse-1.1-t2v";
+	const now = Date.now();
+	const states: Pick<TaskRecord, "phase" | "remoteId" | "detail">[] = [
+		{ phase: "needs_resume", remoteId: "provider-1", detail: "离线下载失败，可恢复查询" },
+		{ phase: "submitting" }, // The old executor is gone; the list must show submission_unknown.
+		{ phase: "running", remoteId: "provider-3" },
+		{ phase: "failed" },
+		{ phase: "cancel_unconfirmed", remoteId: "provider-5" },
+	];
+	const records: TaskRecord[] = states.map((state, index) => ({
+		id: newTaskId(now - index), instance: "old", intent: "test", cwd, createdAt: now - index, updatedAt: now,
+		providerId: "qwen-token-plan", modelId, task: "t2v", parameters: {}, ...state,
+	}));
+	await Promise.all(records.map(record => store.write(record)));
+
+	const result = await videoController(agentDir, cwd)("tui", "/video tasks");
+	const [resume, unknown, interrupted, failed, unconfirmed] = records;
+	const resumeLabel = `${resume.id} · ${modelId} · needs_resume · provider task provider-1`;
+	assert.deepEqual(result.taskLists, [[
+		resumeLabel,
+		`${unknown.id} · ${modelId} · submission_unknown`,
+		`${interrupted.id} · ${modelId} · interrupted · provider task provider-3`,
+		`${failed.id} · ${modelId} · failed`,
+		`${unconfirmed.id} · ${modelId} · cancel_unconfirmed · provider task provider-5`,
+	]]);
+	assert.deepEqual(result.notices, [`${resumeLabel}\n离线下载失败，可恢复查询`]);
+	assert.deepEqual(result.entries, []);
+	assert.equal(await readEndpoint(dir), undefined);
 });

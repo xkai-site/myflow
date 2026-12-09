@@ -20,10 +20,14 @@ const { session, extensionsResult } = await sdk.createAgentSession({ cwd, agentD
 	modelRuntime, noTools: "all", sessionManager: sdk.SessionManager.inMemory(cwd) });
 assert.deepEqual(extensionsResult.errors, []);
 const notices: string[] = [];
+const taskLists: string[][] = [];
 const errors: unknown[] = [];
 const ui: Partial<ExtensionUIContext> = {
 	async editor(title, prefill) { assert.equal(title, "Video prompt"); assert.equal(prefill, "prefill"); return `${prefill} edited`; },
-	async select(title, options) { return title.includes("Duration") ? "6" : options[0]; },
+	async select(title, options) {
+		if (title === "Video tasks — select to view") taskLists.push(options);
+		return title.includes("Duration") ? "6" : options[0];
+	},
 	async input(title) { assert.match(title, /Seed/); return "7"; },
 	async confirm() { return true; },
 	notify(text) { notices.push(text); },
@@ -34,7 +38,7 @@ try {
 		onError: error => errors.push(error) });
 	for (const command of commands) await session.prompt(command, { expandPromptTemplates: false });
 	assert.deepEqual(errors, []);
-	console.log(JSON.stringify({ pid: process.pid, notices, entries: session.sessionManager.getEntries().filter(entry => entry.type === "custom") }));
+	console.log(JSON.stringify({ pid: process.pid, notices, taskLists, entries: session.sessionManager.getEntries().filter(entry => entry.type === "custom") }));
 } finally {
 	await session.dispose();
 }

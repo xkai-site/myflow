@@ -133,6 +133,14 @@ try {
 		changingTheme.fg = (color, text) => color === "mdLink" ? `\x1b[96m${text}\x1b[39m` : text;
 		component.invalidate();
 		assert.ok(component.render(1000).join("\n").includes("\x1b[96m"));
+		for (const width of [24, 60]) {
+			const lines = component.render(width);
+			assert.ok(lines.every(line => visibleWidth(line) <= width));
+			// Soft wrapping can consume spaces; the CJK path and encoded URL must survive.
+			const plain = lines.map(stripTerminalSequences).join("").replace(/\s/gu, "");
+			assert.ok(plain.includes(videoPath.replace(/\s/gu, "")));
+			assert.equal(plain.split(url).length - 1, 1);
+		}
 		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
 		component.invalidate();
 		assert.doesNotMatch(component.render(1000).join("\n"), /\x1b\]8;/);

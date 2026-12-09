@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { imageFixtures } from './image-fixtures.ts';
-import { writeFile, rm, readdir } from 'node:fs/promises';
+import { mkdir, writeFile, rm, readdir } from 'node:fs/promises';
 import { runLifecycleHostChecks } from './lifecycle-host.mjs';
 import { runNativeHostChecks } from './native-host.mjs';
 import { runAdvancedHostChecks } from './advanced-host.mjs';
@@ -594,6 +594,114 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    assert.deepEqual(cancellations,event==='escape'?[task.id]:[]);
    assert.equal(h.notices.some(n=>n.type==='error'),false);
    if(event==='shutdown')assert.deepEqual(h.notices,[]);
+  });
+
+  for(const phase of ['failed','submission_unknown']) await t.test(`background ${phase} is shown once as a TUI error without resubmission`, {timeout:5000},async test=>{
+   const id=newImageTaskId();
+   const task={id,cwd:dir,phase:'accepted'};
+   const statusIds=[];
+   let submissions=0;
+   const h=await harness({controller:{
+    async submit(){
+     submissions++;
+     return task;
+    },
+    async status(_agent,cwd,taskId){
+     assert.equal(cwd,dir);
+     statusIds.push(taskId);
+     return {...task,phase,detail:phase==='failed'?'离线执行失败':undefined};
+    },
+   }});
+   test.after(h.shutdown);
+   let expected=`${id} failed\n离线执行失败`;
+   if(phase==='submission_unknown') {
+    const outputDir=path.join(dir,'.pi','generated-images');
+    await mkdir(outputDir,{recursive:true});
+    const artifact=path.join(outputDir,`${id}-01.png`);
+    await writeFile(artifact,Buffer.from(imageFixtures.png.data,'base64'));
+    test.after(()=>rm(artifact));
+    expected=`${id} submission_unknown\n提交结果不明；请检查供应商，不要换 ID 重发。\n可能已落盘（尚未校验）：${artifact}`;
+   }
+   await h.handler('离线测试',h.ctx);
+   assert.deepEqual(h.notices,[{text:expected,type:'error'}]);
+   assert.deepEqual(h.entries,[]);
+   assert.equal(submissions,1);
+   assert.deepEqual(statusIds,[id]);
+  });
+
+  await t.test('an unreachable worker keeps the TUI polling the same task until a terminal state', {timeout:5000},async test=>{
+   const task={id:newImageTaskId(),phase:'submitting'};
+   const statusIds=[];
+   const h=await harness({controller:{
+    submit:async()=>task,
+    async status(_agent,_cwd,id){
+     statusIds.push(id);
+     assert.ok(statusIds.length<=2);
+     return {...task,phase:statusIds.length===1?'unreachable':'cancelled'};
+    },
+   }});
+   test.after(h.shutdown);
+   await h.handler('离线测试',h.ctx);
+   assert.deepEqual(statusIds,[task.id,task.id]);
+   assert.deepEqual(h.notices,[{text:`${task.id} cancelled`,type:'info'}]);
+   assert.deepEqual(h.entries,[]);
+  });
+
+  await t.test('failed TUI polling retains the accepted ID and directs the user to status', {timeout:5000},async test=>{
+   const task={id:newImageTaskId(),phase:'accepted'};
+   let queries=0;
+   const h=await harness({controller:{
+    submit:async()=>task,
+    async status(_agent,_cwd,id){
+     assert.equal(id,task.id);
+     queries++;
+     if(queries===1)throw new Error('offline status failure');
+     return {...task,phase:'submitting'};
+    },
+   }});
+   test.after(h.shutdown);
+   await h.handler('离线测试',h.ctx);
+   assert.deepEqual(h.notices,[{
+    text:`无法继续等待图片任务 ${task.id}；请用 /image status ${task.id} 查询，不要换 ID 重发。`,type:'error',
+   }]);
+   assert.deepEqual(h.entries,[]);
+   assert.equal(queries,1);
+   await h.handler(`status ${task.id}`,h.ctx);
+   assert.equal(queries,2);
+   assert.deepEqual(h.notices.at(-1),{text:`${task.id} submitting`,type:'info'});
+  });
+
+  await t.test('unconfirmed TUI cancellation keeps the task ID and does not claim cancellation', {timeout:5000},async test=>{
+   const dialog=captureLoader(test,dark);
+   const statusEntered=Promise.withResolvers(), status=Promise.withResolvers();
+   const task={id:newImageTaskId(),phase:'accepted'};
+   const cancellations=[];
+   const h=await harness({custom:dialog.custom,controller:{
+    submit:async()=>task,
+    async status(){
+     statusEntered.resolve();
+     return status.promise;
+    },
+    async cancel(_agent,cwd,id){
+     cancellations.push({cwd,id});
+     throw new Error('离线取消失败');
+    },
+   }});
+   test.after(()=>{
+    h.shutdown();
+    status.resolve(task);
+   });
+   const running=h.handler('离线测试',h.ctx);
+   const loader=await dialog.shown;
+   await statusEntered.promise;
+   loader.handleInput('\x1b');
+   await running;
+   assert.deepEqual(cancellations,[{cwd:dir,id:task.id}]);
+   assert.deepEqual(h.notices,[
+    {text:'已退出图片生成等待；取消不会撤回服务商已收到的请求。',type:'info'},
+    {text:`未确认取消 ${task.id}；请用 /image status ${task.id} 查询。\n离线取消失败`,type:'error'},
+   ]);
+   assert.deepEqual(h.entries,[]);
   });
 
   await runNativeHostChecks({t,harness,jiti,sdk,dir,token,config,themeModule});

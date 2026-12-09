@@ -134,17 +134,48 @@ API Key **明文保存**在活动文件中。插件尝试设置 POSIX 目录 `07
 
 **RPC 破坏性变化：生成命令从等待成品改为返回本地任务 ID。** 旧客户端不能再在首次命令中等待 `Saved video:`；应先读取受理通知，再按任务 ID 查询状态。
 
-外部程序先完成活动配置，在目标项目启动 `pi --mode rpc`，向该进程 stdin 逐行发送 JSON（每行以 LF 结束）：
+外部程序先完成活动配置，在目标项目启动 `pi --mode rpc`，向该进程 stdin 逐行发送 JSON（每行以 LF 结束）。用 `prompt` 分发扩展命令，不用 `steer`、`follow_up` 或 RPC `bash`。RPC 的 `images` 附件不是本插件输入，图片仍通过 `--image` 指定 Pi 主机本地路径。
 
-```json
-{"id":"video-1","type":"prompt","message":"/video t2v --model happyhorse-1.1-t2v --param resolution=720P -- 清晨海面，镜头缓慢推进"}
+三个 ID 各有用途：
+
+| ID | 用途 |
+| --- | --- |
+| RPC 外层 `id` | 关联一条 RPC 命令及其 `response`；查询或重传是新的 RPC 命令，可用新的外层 ID |
+| 插件 request ID | 一次生成意图的标识，通过 `--request-id` 传入；在第一次发送前生成并保存 |
+| 本地 task ID | 从受理通知取得，用于 `status`、`cancel` 等任务操作；此提交接口使用 request ID 作为本地 task ID，两者字符串相同，不是供应商任务 ID |
+
+**1. 生成并保存请求。** 每个新意图执行一次；以下 Node.js 示例把 ID 和完整命令保存到客户端的 `video-request.json`，已存在时不会覆盖。重传时读回原文件，不重新生成 ID。
+
+```js
+import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+
+const requestId = `${Date.now().toString(36)}.${randomUUID().replaceAll("-", "")}`;
+const message = `/video t2v --model happyhorse-1.1-t2v --param resolution=720P --request-id ${requestId} -- 清晨海面，镜头缓慢推进`;
+await writeFile("video-request.json", JSON.stringify({ requestId, message }), { flag: "wx", mode: 0o600 });
 ```
 
-- 用 `prompt` 分发扩展命令，不用 `steer`、`follow_up` 或 RPC `bash`；RPC `images` 附件不是本插件输入，仍须用 `--image` 指定 Pi 主机本地路径。
-- 读取 stdout 的 `extension_ui_request` 中的 `notify`。生成请求成功受理返回 `Video task accepted: <task-id>`，不是 `Saved video:`。再通过 `prompt` 调用 `/video status <task-id>`，已完成时通知包含 `Saved video:` 和无终端转义的文件 URL。
-- `response.success: true` 只代表 Pi 处理了命令；不要等待 `agent_end` 或工具结果判定视频完成。用任务 ID 查询或取消；RPC `abort` 不取消该任务。
-- 自动化客户端应为一次生成意图预先保存 `--request-id ID`（不是 RPC JSON 外层的 `id`）。ID 形如 `` `${Date.now().toString(36)}.${randomUUID().replaceAll("-", "")}` ``，`randomUUID` 来自 `node:crypto`。遇到回执丢失，先用 `/video status ID` 查询；需重传时，在同一 Profile 和项目使用原 ID 与完全相同的生成参数。重用 ID 不重复提交，不同参数会被拒绝。过期 ID 不可当作新请求，状态为 `submission_unknown` 时先核查供应商，勿换 ID 重发。
-- 返回的是 **Pi 主机上的本地路径/URL，不是视频字节或公网下载链接**；远程客户端需自行取回该文件。
+**2. 提交。** 发送保存的 `message`，即下例中用保存值替换 `<request-id>` 后的命令：
+
+```json
+{"id":"video-submit-1","type":"prompt","message":"/video t2v --model happyhorse-1.1-t2v --param resolution=720P --request-id <request-id> -- 清晨海面，镜头缓慢推进"}
+```
+
+**3. 读取任务 ID 并查询。** 在 stdout 找 `type: "extension_ui_request"`、`method: "notify"` 的事件，从 `message` 首行 `Video task accepted: <task-id>` 提取 `<task-id>`。通知有它自己的外层 `id`，不会回显 `video-submit-1`。`response.success: true` 既不是受理回执，也不代表视频完成；不要用 `agent_end` 或工具结果判断。
+
+```json
+{"id":"video-status-1","type":"prompt","message":"/video status <task-id>"}
+```
+
+任务完成后，状态通知包含 `Saved video:` 和无终端转义的文件 URL。它是 **Pi 主机上的本地路径/URL，不是视频字节或公网下载链接**；远程客户端需自行取回文件。RPC `abort` 不取消视频任务，需要时用 `/video cancel <task-id>`。
+
+**4. 回执丢失时先查再重传。** 先用保存的 request ID 代替上例的 `<task-id>` 查状态。确需重传同一意图时，在同一 Profile 和项目重新发送原 `message`，只换外层 RPC `id`：
+
+```json
+{"id":"video-submit-2","type":"prompt","message":"/video t2v --model happyhorse-1.1-t2v --param resolution=720P --request-id <request-id> -- 清晨海面，镜头缓慢推进"}
+```
+
+已有受理记录时，使用原 ID 和原参数不会再次提交；同一 ID 配不同意图会被拒绝。过期 ID 不能用于新请求。若状态是 `submission_unknown`，先核查供应商，不要换 ID 重发。
 
 ## 测试
 
@@ -152,13 +183,12 @@ API Key **明文保存**在活动文件中。插件尝试设置 POSIX 目录 `07
 
 ```powershell
 npm ci --legacy-peer-deps --ignore-scripts
-npm run test:unit
-npm run test:adapters
-npm run test:host
 npm test
 ```
 
-`npm test` 依次运行适配器单测与宿主回归。后者用独立 Pi 进程及模拟服务商验证同 Profile 并发、退出后重连、取消、排空、未知提交、手动恢复、输出故障和历史链接。仅本机执行实例使用随 npm 安装的 `fs-native-extensions` 内核锁，不要求单独管理服务。
+`npm test` 已包含 `test:unit` 和 `test:host`。两者可单独运行以定位问题；`test:adapters` 只跑 `test:unit` 的适配器子集，不重复计数。统计以 Node 测试运行器的实测汇总为准；`test:host` 末尾直接运行的 `test/output-preview.ts` 是独立渲染检查，单列结果，不计作测试用例。
+
+宿主回归用独立 Pi 进程及模拟服务商验证同 Profile 并发、退出后重连、取消、排空、未知提交、手动恢复、TUI 任务状态、输出故障和历史链接。仅本机执行实例使用随 npm 安装的 `fs-native-extensions` 内核锁，不要求单独管理服务。
 
 `test/sdk.ts` 按命令行第二个参数 → `PI_SDK` → 本插件可解析的包 → Pi 托管安装 → PATH 定位 SDK。参数可为 `dist/index.js` 的绝对路径或 `file://` URL；其它安装方式可用 PowerShell 的 `$env:PI_SDK` 指定实际入口。全部测试与辅助文件位于本插件的 `test/`，复制本插件目录后即可独立测试。
 
