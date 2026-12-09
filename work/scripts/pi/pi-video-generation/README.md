@@ -20,6 +20,7 @@ pi update git:github.com/xkai-site/pi-video-generation
 以 **Pi 1.8.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行 PowerShell：
 
 ```powershell
+npm ci --legacy-peer-deps --ignore-scripts
 pi install .
 pi list
 ```

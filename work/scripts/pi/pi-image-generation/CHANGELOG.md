@@ -4,9 +4,15 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0]
+
+### Breaking Changes
+
+- RPC 生成和编辑只返回受理通知，不再等待成品。客户端应从 `Image task accepted: ID` 取任务 ID，用 `/image status ID` 取结果，用 `/image cancel ID` 请求取消。自动化先用 `/image request-id` 领取 ID，再通过 `--request-id ID` 提交；重传须沿用同一 ID 和参数。找不到旧回执时不要换 ID 自动重发。
+
 ### Changed
 
-- **RPC 破坏性变化：** 生成和编辑返回任务 ID，不再等待成品；使用 `/image status ID` 取结果，`/image cancel ID` 请求取消。每个 Profile 只有一个在途任务，由独立安装包内的执行端负责，Pi 退出或重载不停止已受理任务。RPC 用 `/image request-id` 领取首次提交用的单次 ID，`--request-id` 只重传同一意图；重启后找不到旧回执时不会按新任务发送。
+- 图片任务由随包执行端处理，每个 Profile 同时接受一个任务。Pi 退出或重载不停止已受理的任务；更新或回退前用 `/image tasks` 确认没有在途任务。
 - 保留本地 Key、启动环境、Pi registry 的授权顺序；OAuth 刷新留在 Pi，执行端只接收本次请求授权，不接收刷新令牌。
 - TUI 历史只显示图片元数据，不在打开会话时读取原图；用 `/image --preview` 选择一张图，校验通过后才显示原图链接和终端预览。
 

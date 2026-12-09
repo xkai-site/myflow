@@ -4,9 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.7]
+
 ### Changed
 
-- SMTP 和人员 Webhook 由插件自带的短时子进程发送，Pi 钩子只采集事实、受理通知，不等待传输。重载、切换会话及超出退出收尾时限仍会取消旧投递；不补发、不写投递队列到磁盘。机器消息 API 保持独立。
+- SMTP 和人员 Webhook 由插件自带的短时子进程发送，Pi 钩子不等待传输。重载、切换会话或超出退出收尾时限会取消旧投递；不补发、不写投递队列到磁盘。机器消息 API 不受影响。
+- 人员 Webhook 不再使用自定义的进程内 `fetch` 或 dispatcher。依赖 `--require`、`--import` 或自定义 loader 的启动环境需按 README 改用支持的代理和 TLS 设置，否则不会投递。
 
 ### Fixed
 

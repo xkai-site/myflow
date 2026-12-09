@@ -1,6 +1,6 @@
 {
   "name": "pi-edit-fallback",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Annotate ambiguous native edit failures with progressive recovery guidance",
   "type": "module",
   "private": true,

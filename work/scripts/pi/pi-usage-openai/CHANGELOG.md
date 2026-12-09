@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1]
+
 ### Fixed
 
 - 记录预热发送意图后、真正发送前，再次检查授权、Pi 凭据文件、时窗和额度证据；落盘过慢、授权变更或切换登录时不发送，包括凭据在最终读取期间被改写或替换的情况。
