@@ -66,7 +66,7 @@ function spawnWorker(profile: Profile, launch: Launch, onError: () => void): voi
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(path|systemroot|windir|temp|tmp|tmpdir|home|userprofile|appdata|localappdata|tz|https_proxy|no_proxy)$/i.test(key)));
   env.NODE_USE_ENV_PROXY = "1";
-  const child = spawn(process.execPath, [WORKER, profile.authPath, profile.sdkEntry, launch.id], {
+  const child = spawn(process.execPath, [WORKER, profile.authPath, profile.sdkEntry, profile.sdkVersion, launch.id], {
     detached: true, stdio: "ignore", windowsHide: true, cwd: dirname(profile.authPath), env,
   });
   child.once("error", onError);

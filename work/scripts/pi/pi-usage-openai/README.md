@@ -4,7 +4,7 @@
 
 ## 安装
 
-以 **Pi 1.9.0** 为兼容基线，要求 **Node.js 24.5.0 或更高版本**。后台预热管理和独立 Worker 仅支持 npm 安装的 Pi **1.9.0**，不接受其他版本。只读用量查询不经过这项版本门禁。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
+要求 **Node.js 24.5.0 或更高版本**。**Pi 1.9.0 是普通 CI 锁定的回归基线，不是生产环境的精确版本要求。** 后台预热需要可定位 SDK 的 Pi npm 宿主，并通过下述运行时检查。只读的 `/usage-openai` 不经过后台兼容性门禁。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
 
 ```sh
 pi install git:github.com/xkai-site/pi-usage-openai
@@ -39,7 +39,8 @@ Pi 本地安装引用该源码目录，后续加载仍需保留此路径。本�
 计划与后台运行：
 - 使用界面显示的系统本地时区；时区变化会暂停原计划。启用或改时间时取下一个尚未到达的计划，每日最多一次计划检查。若已确认的旧窗口还未经过重置后的 60 秒缓冲期，会暂缓检查，不消耗当日机会；宽限期仍从计划时间起算，最多 10 分钟且不跨日。夏令时跳过不存在的时刻，重复时刻只接受第一次。另有每小时一次的只读基线观测（每组最多三次），用于记录实际窗口边界。
 - 进程独立于 Pi Session。退出 Pi、切换 Session 或 `/reload` 不停止后台；在 **额度预热** 里明确关闭才停止。Linux 已实测关闭原 controlling PTY 后继续运行；Windows、macOS 生命周期由 CI 用例覆盖，仍待该版本实际运行。休眠时不保证检查，注销后不保证继续，关机或重启不会自动恢复。升级后仍运行的旧版本会继续持锁；在界面关闭并等它停止，再打开新版。只在一台设备上启用同一账号；没有跨设备去重。
-- 后台只继承实际可写的 Pi 文件认证存储，不使用 API Key 或会改变请求的 `openai-codex` 覆盖。本地模型成本显示不影响预热；后台始终使用内建模型。账号、模型配置文件或时区变更会暂停，重新启用需明确确认。后台使用继承的 `HTTPS_PROXY` / `NO_PROXY`（若设置），不禁用 TLS 校验。
+- Worker 从宿主提供的路径加载 Pi SDK，实际版本必须与宿主的 SDK 版本相同。宿主、授权验证和 Worker 各自检查实际运行时的原生文件认证存储身份及路径；授权与启动必须指向同一个可写认证文件、同一个账号。无法确认时不启动后台，不回退到默认认证文件或其他账号。OAuth 轮换、跨进程锁和写入结算仍由 Pi 管理。
+- 后台不使用 API Key、自定义、内存或只读认证存储，也不接受会改变请求的 `openai-codex` 覆盖。本地模型成本显示不影响预热；后台始终使用内建模型。账号、模型配置文件或时区变更会暂停，重新启用需明确确认。后台使用继承的 `HTTPS_PROXY` / `NO_PROXY`（若设置），不禁用 TLS 校验。
 
 ### 自动发送条件
 
@@ -57,9 +58,11 @@ Pi 本地安装引用该源码目录，后续加载仍需保留此路径。本�
 
 在插件目录执行 `npm ci --legacy-peer-deps --ignore-scripts` 和 `npm test`。离线测试覆盖解析、窗口识别、每日/连续日程、授权变更、请求凭证恢复和会话关闭，不需安装 Pi SDK 或编译。
 
-宿主验证需 Git、真实 Pi 1.9.0 和已缓存的 npm 依赖（Linux 终端测试还需 `python3`）。可用 `npm ci --cache <夹具缓存绝对路径> --legacy-peer-deps --ignore-scripts` 显式准备依赖，再以同一 `npm_config_cache` 运行 `npm run test:host`；`PI_SDK` 指向实际 Pi 安装的 `dist/index.js`。测试从隔离的本地 Git 来源实际安装、更新和运行插件，验证授权流程、独立 Worker、进程互斥、崩溃恢复、合成 OAuth 轮换及原生 SSE 的单次请求策略。使用模拟响应，不使用真实账号、不产生费用。
+宿主验证需 Git、实际安装的 Pi npm 宿主和已缓存的 npm 依赖（Linux 终端测试还需 `python3`）。可用 `npm ci --cache <夹具缓存绝对路径> --legacy-peer-deps --ignore-scripts` 显式准备依赖，再以同一 `npm_config_cache` 运行 `npm run test:host`；`PI_SDK` 指向实际 Pi 安装的 `dist/index.js`。测试报告实际 SDK 版本，从本地 Git 来源安装和更新插件，覆盖宿主/Worker 版本不一致、错误的存储或账号被拒绝且不发请求，以及真实子进程的 OAuth 并发锁、凭据轮换、停机写入结算、崩溃恢复和原生 SSE 的单次请求策略。使用合成凭据和模拟响应，不使用真实账号、不产生费用。
 
-执行 `npm run typecheck` 做严格静态检查，覆盖入口、源码及 `test/`，不生成文件。复用 `PI_SDK` 对应的宿主声明和 `@types/node@24`，并使用宿主安装中的 TypeScript 5.9.3（或通过 `PI_TSC` 指向已有的 `typescript/bin/tsc`）。如需一次性准备隔离宿主，可运行 `npm install --prefix <宿主目录> @earendil-works/pi-coding-agent@1.9.0 typescript@5.9.3 @types/node@24`。CI 在 Windows、Linux、macOS 运行插件测试及类型检查，并在 Linux 额外用 Node.js 24.5.0 跑单元测试。
+执行 `npm run typecheck` 做严格静态检查，覆盖入口、源码及 `test/`，不生成文件。复用 `PI_SDK` 对应的宿主声明和 `@types/node@24`，并使用宿主安装中的 TypeScript 5.9.3（或通过 `PI_TSC` 指向已有的 `typescript/bin/tsc`）。如需重现基线，可运行 `npm install --prefix <宿主目录> @earendil-works/pi-coding-agent@1.9.0 typescript@5.9.3 @types/node@24`；要测试另一版本，在另一个目录安装对应版本并重设 `PI_SDK` / `PI_TSC`。
+
+普通 CI 固定 Pi 1.9.0，在 Windows、Linux、macOS 运行插件测试及类型检查，在 Linux 额外用 Node.js 24.5.0 跑单元测试。独立的 [Usage 最新稳定版兼容性检查](https://github.com/xkai-site/myflow/actions/workflows/usage-pi-compatibility.yml) 每周在 Ubuntu 上测试 npm `latest`，也可手动运行；结果摘要记录实际版本和各项结果，不改普通 CI 宿主锁。正式 Pi 1.8.0 已在 Linux 通过本次宿主回归（包括真实子进程并发轮换和写入结算）。通过启动检查不代表已完成兼容性实测；其他版本或环境不能仅凭版本一致宣称兼容。
 
 ## 许可证
 

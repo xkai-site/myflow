@@ -1,0 +1,80 @@
+name: Usage compatibility with latest stable Pi
+
+on:
+  schedule:
+    - cron: '23 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  usage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: work/scripts/pi/pi-usage-openai
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+
+      - name: Install latest stable Pi from npm in isolation
+        id: pi
+        run: |
+          host="$RUNNER_TEMP/pi-usage-latest"
+          npm install --prefix "$host" --registry=https://registry.npmjs.org --no-audit --no-fund \
+            @earendil-works/pi-coding-agent@latest typescript@5.9.3 @types/node@24
+          sdk="$host/node_modules/@earendil-works/pi-coding-agent/dist/index.js"
+          version=$(PI_OFFLINE=1 node --input-type=module -e '
+            import { pathToFileURL } from "node:url";
+            const { VERSION } = await import(pathToFileURL(process.argv[1]).href);
+            if (typeof VERSION !== "string" || VERSION.length === 0) throw new Error("Missing Pi SDK version");
+            console.log(VERSION);
+          ' "$sdk")
+          echo "Testing Pi SDK $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "PI_SDK=$sdk" >> "$GITHUB_ENV"
+          echo "PI_TSC=$host/node_modules/typescript/bin/tsc" >> "$GITHUB_ENV"
+
+      - name: Install Usage dependencies and seed offline Git fixture downloads
+        id: deps
+        run: |
+          cache="$RUNNER_TEMP/pi-usage-fixture-npm"
+          npm ci --cache "$cache" --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund
+          echo "npm_config_cache=$cache" >> "$GITHUB_ENV"
+
+      - name: Run Usage unit tests
+        id: unit
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npm test
+
+      - name: Run real Pi Worker lifecycle and synthetic OAuth tests
+        id: host
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npm run test:host
+
+      - name: Typecheck against the installed Pi SDK
+        id: types
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npm run typecheck
+
+      - name: Record Pi version and results
+        if: always()
+        env:
+          PI_VERSION: ${{ steps.pi.outputs.version }}
+          UNIT: ${{ steps.unit.outcome }}
+          HOST: ${{ steps.host.outcome }}
+          TYPES: ${{ steps.types.outcome }}
+        run: |
+          {
+            printf '### Usage compatibility · Pi SDK %s\n\n' "${PI_VERSION:-not resolved}"
+            printf '| Check | Result |\n| --- | --- |\n'
+            printf '| Unit tests | %s |\n| Pi host tests | %s |\n| Typecheck | %s |\n' "$UNIT" "$HOST" "$TYPES"
+          } >> "$GITHUB_STEP_SUMMARY"
