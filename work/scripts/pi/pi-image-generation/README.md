@@ -15,7 +15,7 @@ pi update git:github.com/xkai-site/pi-image-generation
 
 安装或更新后重启 Pi 或执行 `/reload`。开发机可改用以下本地方式，不要同时加载两份。
 
-以 **Pi 1.8.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行：
+以 **Pi 1.9.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行：
 
 ```powershell
 npm install --ignore-scripts --legacy-peer-deps
@@ -184,7 +184,7 @@ npm run test:host
 `npm test` 只运行单元测试；宿主回归另跑 `npm run test:host`。两者按 Node 测试运行器的实测汇总分别统计，重跑（含下文的倒序兼容检查）不累计为新增用例。
 
 测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE，以及原生 TUI、历史链接与预览降级。TUI 回归包含任务失败、提交结果不明、执行端暂不可达及查询或取消失败时的提示。独立进程测试覆盖 Pi 退出后继续、同 ID 重传、IPC 或磁盘回执丢失、控制端探测超时、响应体或 Wan 下载挂起时取消、迟到授权、同长度文件替换与发布失败；另用真实回环 CONNECT 检查代理路由，并验证非法授权头和 POSIX FIFO 不发送生成请求。
-宿主测试使用完整的已安装 Pi 1.8.0 SDK 及依赖；`test/sdk.ts` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。
+宿主测试使用完整的已安装 Pi 1.9.0 SDK 及依赖；`test/sdk.ts` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。
 
 模型顺序兼容检查（若环境变量原已设置，执行后恢复原值）：
 

@@ -5,7 +5,7 @@
 ## 测试与发布
 
 - PR 测试合并结果，推送到 MyFlow `main` 测试本次推送涉及的插件。插件目录外的普通文档不触发插件测试；工作流、共用检查脚本（`.github/scripts/`）变动或无法确定比较基线时测试全部。删除整个插件不会执行已不存在的测试，也不会删除分发仓库。
-- CI 和手动发布调用同一个 [测试工作流](../../.github/workflows/test-plugin.yml)：Node 24.22.1，宿主测试使用 Pi 1.8.0，五个插件均在 Windows、Linux 和 macOS 上运行。图片和 OpenAI 用量插件另跑 `test:host`，编辑插件用 `test:offline` 覆盖单测、宿主和类型检查，其余用各自的 `npm test`。用量插件的宿主门禁也运行独立 Worker、Git 更新和合成 OAuth 并发测试；Linux 额外用 Python 3 分配 controlling PTY，验证关闭终端后的存活。不需要账号、付费模型或发布 Token。
+- CI 和手动发布调用同一个 [测试工作流](../../.github/workflows/test-plugin.yml)：Node 24.22.1，宿主测试使用锁定的 Pi 1.9.0，五个插件均在 Windows、Ubuntu 和 macOS 上运行；视频按现有门禁改在最低 Node 22.19.0 的独立包目录中运行。图片和 OpenAI 用量插件另跑 `test:host`，编辑插件用 `test:offline` 覆盖单测、宿主和类型检查，其余用各自的 `npm test`。用量插件的宿主门禁也运行独立 Worker、Git 更新和合成 OAuth 并发测试；Linux 额外用 Python 3 分配 controlling PTY，验证关闭终端后的存活。不需要账号、付费模型或发布 Token。
 - 安装依赖前检查 Manifest / Lockfile。本地从 MyFlow 根目录运行 `node .github/scripts/check-plugin-lock.mjs work/scripts/pi/<插件名>`。有运行、开发或可选依赖时必须提交 `package-lock.json`；只有宿主 peer 依赖时可不带锁。有锁时，其顶层及 `packages[""]` 的 `name`、`version` 均须与清单一致；通过后仍由 `npm ci` 校验依赖树。
 - 安装依赖前也执行 `node .github/scripts/check-plugin-changelog.mjs work/scripts/pi/<插件名>`。普通 CI 允许 `[Unreleased]` 保留待发布变更，也允许当前版本尚无条目。准备发布时按[开发规范](pi-extension-development.md#维护-changelog)归档，并为同一命令加 `--release`；手动发布作业会额外执行此严格检查，要求当前版本有实际说明、`[Unreleased]` 为空。
 - 在 MyFlow 提交目标插件、版本号和更新说明；版本取插件自身 `package.json` 的稳定 `X.Y.Z`，有 lockfile 时同步版本。首发可用现有版本，后续版本必须递增。无需给 MyFlow 打标签。
@@ -34,14 +34,14 @@ MyFlow 的普通 `GITHUB_TOKEN` 只读本仓库，不能用于跨仓库推送。
 
 ## 远程机器安装与更新
 
-五个插件的[首发验收记录](../../work/tasks/pi-git-distribution/README.md)列出了实际发布版本与加载结果。以 `pi-usage-openai` 为例，在远程机器或干净的 Pi Profile 中执行（Pi 1.8.0）；不要在已加载同一本地插件的 Profile 中再安装一份：
+五个插件的[首发验收记录](../../work/tasks/pi-git-distribution/README.md)列出了实际发布版本与加载结果。以 `pi-usage-openai` 为例，在远程机器或干净的 Pi 1.9.0 Profile 中执行；验收时将 `PI_CODING_AGENT_DIR` 指向临时目录，并从不含项目配置的目录启动。不要在已加载同一本地插件的 Profile 中再安装一份：
 
 ```sh
 pi install git:github.com/xkai-site/pi-usage-openai
 pi list
 ```
 
-1. **安装并建立基线。** 不指定 ref 的 Git Package 跟随分发仓库的默认分支。退出后全新启动 Pi，确认插件已加载（例如 RPC 的 `get_commands` 可单独验证 `/usage-openai` 注册，无需真实账户）。交互模式首次见到带 `CHANGELOG.md` 的包时，Pi 只记录 `package.json.version`，不会展示历史记录。Pi 1.8.0 不为没有 Changelog 的旧包建立基线，因此从这种旧包升级到首个带 Changelog 的版本时，也只会建立基线；这次更新的内容可直接看分发仓库根目录的 `CHANGELOG.md`。
+1. **安装并建立基线。** 不指定 ref 的 Git Package 跟随分发仓库的默认分支。退出后全新启动 Pi，确认插件已加载（例如 RPC 的 `get_commands` 可单独验证 `/usage-openai` 注册，无需真实账户）。交互模式首次见到带 `CHANGELOG.md` 的包时，Pi 只记录 `package.json.version`，不会展示历史记录。Pi 1.9.0 仍不为没有 Changelog 的旧包建立基线，因此从这种旧包升级到首个带 Changelog 的版本时，也只会建立基线；这次更新的内容可直接看分发仓库根目录的 `CHANGELOG.md`。
 2. **发现并更新。** 下一版发布后，用同一 Profile 启动 Pi。Pi 在交互界面异步检查未固定 ref 的已安装 Git Package；有更新时显示 **Package Updates Available**，但不会自动安装。退出 Pi 后执行：
 
    ```sh
@@ -51,4 +51,4 @@ pi list
    这会更新已安装包；只更新示例插件可用 `pi update git:github.com/xkai-site/pi-usage-openai`。不带参数的 `pi update` 更新 Pi 自身，不更新插件。
 3. **查看并验收。** 确认安装目录的 `git rev-parse HEAD` 与新标签对应同一提交。全新启动 Pi，不用 `/reload` 或恢复已有消息的会话；已有版本基线且新版本有说明时，**Extension Updates** 会显示高于上次见到版本的条目，并可复验插件仍已加载。用户设置 `collapseChangelog` 开启时只显示每包一行摘要。`/changelog` 查看的是 Pi 自身日志，插件详情仍可查分发仓库的 `CHANGELOG.md`。
 
-需要固定版本（或回退）时，可在干净 Profile 安装 `pi install git:github.com/xkai-site/pi-usage-openai@v0.1.0`；已跟踪默认分支的 Profile 可先 `pi remove git:github.com/xkai-site/pi-usage-openai` 再安装固定版本。固定标签或提交不会收到下一版提醒，也不会跟随新版。其他插件沿用同一流程，替换仓库名并检查对应命令或扩展行为。详见 [Pi 包文档](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/packages.md#show-a-changelog)；不需要安装 `pi-updater`。
+需要固定版本（或回退）时，可在干净 Profile 安装 `pi install git:github.com/xkai-site/pi-usage-openai@v0.1.0`；已跟踪默认分支的 Profile 可先 `pi remove git:github.com/xkai-site/pi-usage-openai` 再安装固定版本。固定标签或提交不会收到下一版提醒，也不会跟随新版。其他插件沿用同一流程，替换仓库名并检查对应命令或扩展行为。详见 [Pi 包文档](https://github.com/earendil-works/pi/blob/v1.9.0/packages/coding-agent/docs/packages.md#show-a-changelog)；不需要安装 `pi-updater`。

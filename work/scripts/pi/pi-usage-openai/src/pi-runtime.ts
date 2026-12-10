@@ -7,7 +7,7 @@ import type { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agen
 import { PROVIDER, usageAuth } from "../extensions/usage-service.ts";
 import type { Config } from "./state.ts";
 
-export const SDK_VERSION = "1.8.0";
+export const SDK_VERSION = "1.9.0";
 const MIN_NODE_VERSION = [24, 5, 0] as const;
 export type SDK = typeof import("@earendil-works/pi-coding-agent");
 export interface Profile {
@@ -104,7 +104,7 @@ export async function hostProfile(sdk: Pick<SDK, "getPackageDir" | "VERSION" | "
   if (!store.authPath || !isAbsolute(store.authPath) || store.authPath !== store.storage?.authPath) {
     throw unsupportedStorage();
   }
-  // Pi 1.8.0 的 CLI 与 SDK 文件各有一套类。用同一宿主创建空的原生文件存储作为参照，
+  // Pi 的 CLI bundle 与独立 SDK 各有一套类。用同一宿主创建空的原生文件存储作为参照，
   // 不按类名或字段猜测，也不为核验读写现有凭据。
   const probeDir = mkdtempSync(join(tmpdir(), "pi-usage-openai-auth-"));
   try {

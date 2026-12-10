@@ -17,7 +17,7 @@ pi update git:github.com/xkai-site/pi-video-generation
 
 安装或更新后重启 Pi 或执行 `/reload`。开发机可改用以下本地方式，不要同时加载两份。
 
-以 **Pi 1.8.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行 PowerShell：
+以 **Pi 1.9.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行 PowerShell：
 
 ```powershell
 npm ci --legacy-peer-deps --ignore-scripts
@@ -188,7 +188,7 @@ npm test
 
 `npm test` 已包含 `test:unit` 和 `test:host`。两者可单独运行以定位问题；`test:adapters` 只跑 `test:unit` 的适配器子集，不重复计数。统计以 Node 测试运行器的实测汇总为准；`test:host` 末尾直接运行的 `test/output-preview.ts` 是独立渲染检查，单列结果，不计作测试用例。
 
-宿主回归用独立 Pi 进程及模拟服务商验证同 Profile 并发、退出后重连、取消、排空、未知提交、手动恢复、TUI 任务状态、输出故障和历史链接。仅本机执行实例使用随 npm 安装的 `fs-native-extensions` 内核锁，不要求单独管理服务。
+宿主回归用独立 Pi 1.9.0 进程及模拟服务商验证同 Profile 并发、退出后重连、取消、排空、未知提交、手动恢复、TUI 任务状态、输出故障和历史链接。共用 CI 将插件复制到独立目录，在最低 Node.js 22.19.0 下运行 `npm test`。仅本机执行实例使用随 npm 安装的 `fs-native-extensions` 内核锁，不要求单独管理服务。
 
 `test/sdk.ts` 按命令行第二个参数 → `PI_SDK` → 本插件可解析的包 → Pi 托管安装 → PATH 定位 SDK。参数可为 `dist/index.js` 的绝对路径或 `file://` URL；其它安装方式可用 PowerShell 的 `$env:PI_SDK` 指定实际入口。全部测试与辅助文件位于本插件的 `test/`，复制本插件目录后即可独立测试。
 

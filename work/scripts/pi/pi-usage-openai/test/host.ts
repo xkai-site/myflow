@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { codexToken } from "./fixtures.ts";
 import { accountKey } from "../extensions/usage-service.ts";
-import { approvedIdentity, hostProfile, stateDir } from "../src/pi-runtime.ts";
+import { approvedIdentity, hostProfile, loadWorkerRuntime, stateDir } from "../src/pi-runtime.ts";
 import { requestWarmup, WARMUP_MODEL } from "../src/requester.ts";
 import { AccountChanged } from "../src/policy.ts";
 import { backgroundState, changeStartTime, startBackground, stopBackground } from "../src/controller.ts";
@@ -96,9 +96,9 @@ function installGitPackage(root: string, agentDir: string, cwd: string, sdkEntry
   return { installed, update };
 }
 
-test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and rotation", async (t) => {
+test("Pi 1.9.0 loads the Git package and owns Codex credential resolution and rotation", async (t) => {
   const sdk = process.env.PI_SDK;
-  assert.ok(sdk, "Set PI_SDK to the installed Pi 1.8.0 dist/index.js");
+  assert.ok(sdk, "Set PI_SDK to the installed Pi 1.9.0 dist/index.js");
   const sdkEntry = realpathSync(sdk);
   const root = mkdtempSync(path.join(temporary, "git-host-"));
   let disposeHost: (() => Promise<void>) | undefined;
@@ -178,7 +178,7 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
     VERSION, createAgentSession, SessionManager, ModelRuntime, ModelRegistry, readStoredCredential, getPackageDir,
   } = await import(sdkUrl) as typeof import("@earendil-works/pi-coding-agent");
   const sdkApi = { VERSION, getPackageDir, ModelRegistry, ModelRuntime };
-  assert.equal(VERSION, "1.8.0");
+  assert.equal(VERSION, "1.9.0");
   const modelRuntime = await ModelRuntime.create({ authPath, modelsPath: null, refreshOnCreate: false });
   const model = modelRuntime.getModels("anthropic")[0];
   assert.ok(model);
@@ -499,13 +499,34 @@ test("Pi 1.8.0 loads the Git package and owns Codex credential resolution and ro
   assert.deepEqual(extensionErrors, []);
 });
 
-test("bundled Pi accepts its native file storage, not a custom store with matching path fields", async () => {
+test("warmup management and the standalone runtime reject SDK versions other than 1.9.0", async () => {
+  const sdk = await import(pathToFileURL(realpathSync.native(process.env.PI_SDK!)).href) as typeof import("@earendil-works/pi-coding-agent");
+  const root = mkdtempSync(path.join(temporary, "sdk-version-"));
+  const authPath = path.join(root, "auth.json");
+  writeFileSync(authPath, "{}");
+  const runtime = await sdk.ModelRuntime.create({ authPath, modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
+  try {
+    const registry = new sdk.ModelRegistry(runtime);
+    for (const version of ["1.8.0", "1.9.1"]) {
+      await assert.rejects(hostProfile({ ...sdk, VERSION: version }, registry), /Pi 1\.9\.0 npm 宿主/);
+      const sdkEntry = path.join(root, `sdk-${version}.mjs`);
+      writeFileSync(sdkEntry, `export const VERSION = ${JSON.stringify(version)};`);
+      await assert.rejects(loadWorkerRuntime(authPath, sdkEntry), /后台 SDK 版本不兼容/);
+    }
+    assert.equal(readFileSync(authPath, "utf8"), "{}");
+  } finally {
+    await runtime.settleCredentialWrites();
+  }
+});
+
+test("bundled Pi accepts its own registry and native file storage, not a custom store with matching path fields", async () => {
   const root = mkdtempSync(path.join(temporary, "bundled-"));
   const sdkEntry = realpathSync.native(process.env.PI_SDK!);
   const bundle = path.join(path.dirname(sdkEntry), "bundle", "index.js");
   const sdk = await import(pathToFileURL(bundle).href) as typeof import("@earendil-works/pi-coding-agent");
   const modular = await import(pathToFileURL(sdkEntry).href) as typeof sdk;
   assert.notEqual(sdk.ModelRuntime, modular.ModelRuntime, "test must exercise the bundled CLI's class identity");
+  assert.notEqual(sdk.ModelRegistry, modular.ModelRegistry);
 
   const authPath = path.join(root, "custom-auth.json");
   const contents = JSON.stringify({ anthropic: { type: "api_key", key: "fixture-key" } });
@@ -525,6 +546,7 @@ test("bundled Pi accepts its native file storage, not a custom store with matchi
     assert.equal(profile.authPath, authPath);
     assert.equal(profile.sdkEntry, sdkEntry);
     assert.equal(profile.dir, stateDir(authPath));
+    await assert.rejects(hostProfile(modular, new sdk.ModelRegistry(native)), /无法确认当前 Pi 的实际认证作用域/);
     await assert.rejects(hostProfile(sdk, new sdk.ModelRegistry(custom)), /不支持自定义/);
     assert.equal(readFileSync(authPath, "utf8"), contents);
   } finally {

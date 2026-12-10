@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- 兼容基线改为 Pi 1.9.0。后台预热管理和独立 Worker 仅支持 npm 安装的 Pi 1.9.0；升级前请先关闭旧后台并等待退出，再升级 Pi 和插件。
+
 ## [0.3.1]
 
 ### Fixed
