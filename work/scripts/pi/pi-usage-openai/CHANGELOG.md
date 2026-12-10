@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0]
+
+### Breaking Changes
+
+- 后台预热管理和独立 Worker 改为仅支持 npm 安装的 Pi 1.9.0，不再支持 1.8.0。请在旧版 Pi 中关闭后台并等待退出，再升级 Pi 和插件。只读的 `/usage-openai` 不受此精确版本门禁影响。
+
 ## [0.3.1]
 
 ### Fixed

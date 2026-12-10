@@ -1,6 +1,6 @@
 # pi-notification
 
-Pi 通知扩展，以 **Pi 1.8.0** 为兼容基线。
+Pi 通知扩展，以 **Pi 1.9.0** 为兼容基线。
 
 - **人类通知**：运行结束、工具失败、压缩失败或等待输入时，发送本机、Webhook 或邮件提醒。
 - **消息 API**：独立的只读 HTTP 推送，供 Dashboard 和自动化接收结构化事件与状态快照，默认关闭。
@@ -57,7 +57,7 @@ pi -e ./extensions/index.ts
 
 非 TUI 下 `/notify` 只打印状态，不打开设置或写盘；print/json 模式通过 stderr 回显，保持 stdout 干净。`--no-notify` 或 `PI_NOTIFY_DISABLE=1` 强制停止通知和消息 API 的所有外发，不改配置文件。
 
-**终端自动恢复（OSC 7577）**：Pi 1.8.0 生成的恢复命令不会保留插件自定义的 `--no-notify`，也不应依赖恢复进程继承 `PI_NOTIFY_DISABLE=1`。自动恢复是一次新启动：若未重新提供静默参数或环境变量，通知和消息 API 可能按配置重新外发。需要静默时，请手动恢复并显式传入 `--no-notify`，或使用将通知与消息 API 均关闭的专用 Profile。
+**终端自动恢复（OSC 7577）**：Pi 1.9.0 生成的恢复命令会保留会话、非默认 Profile 路径及 `-e` 等内置资源和限制参数，但不会保留插件自定义的 `--no-notify`。恢复命令不记录原 Pi 进程的环境变量，不能依赖 `PI_NOTIFY_DISABLE=1` 续用。恢复后的通知和消息 API 可能按配置重新外发。需要静默时，请手动恢复并显式传入 `--no-notify`，或确认恢复使用的专用 Profile 与对话覆盖均不会开启通知或消息 API。
 
 ## 配置
 
@@ -122,9 +122,9 @@ pi -e ./extensions/index.ts
 
 本机通知、邮件主题和 Webhook 共用 `运行状态 [用时，成本] - 会话名称`，例如 `已完成 [2分35秒，$0.0246] - myflow`。未命名时用项目目录名；标题过长时按显示宽度只缩短名称。没有可靠的用时或成本就省略相应字段，两项都缺失时省略方括号。独立的等待输入、压缩失败事件不提供本次运行成本。
 
-**成本口径（Pi 1.8.0）**
+**成本口径**
 
-- **Session Cost**（消息 API 的 `snapshot.sessionCostUsd`）是生成快照时 Pi 已记账的会话总成本，与 `/session` 使用相同口径：所有分支和压缩前的历史都保留，纳入助手消息、带 Usage 的工具结果、压缩和分支摘要，以及独立 Usage Entry。`/reload`、`/resume` 从 Pi 恢复的记录读取，不从零重新累加。
+- **Session Cost**（消息 API 的 `snapshot.sessionCostUsd`）是生成快照时 Pi 已记账的会话总成本，与 `/session` 使用相同口径：所有分支和压缩前的历史都保留，纳入助手消息、带 Usage 的工具结果、压缩和分支摘要，以及 Pi 1.8.0 引入的独立 Usage Entry（由 `pi.appendUsage()` 写入，不进入模型上下文）。`/reload`、`/resume` 从 Pi 恢复的记录读取，不从零重新累加。
 - **Run Cost**（通知标题与消息 API 的 `costUsd`）是首次 `agent_start` 至最终 `agent_settled` 之间会话已入账的增量。自动重试、压缩恢复和同一逻辑运行的后续执行沿用同一基线；运行中通过 `/notify` 启用通知或通过 `Ctrl+R` 启用 API，也使用该基线。历史成本、首次 `agent_start` 之前的预压缩和运行外的手动压缩或分支摘要，不计入本次运行。
 - 这是按**入账时点**计算的区间差值，不是按任务归因的账单。结算后才入账的 Usage 不回填已发送的结果；空闲时入账的费用只反映在后续会话快照中。若后台或上一轮费用恰在下一轮的采样区间入账，Pi 的记录不足以区分归属，该费用仍反映在该区间增量中。不会为了成本变化单独发送消息。
 - 成功、失败和取消都按同一口径结算；没有新增费用时 API 保留已知的 `0`。未观察到开始、两次采样不全、会话总成本回退等情况省略 Run Cost，不用 `0` 代替未知值。不能读取有效总额时也省略 Session Cost，不影响运行状态判断或投递。
@@ -241,7 +241,7 @@ pi -e ./extensions/index.ts
 
 Webhook 保留 v1 字段与投递契约，发送经过规则筛选的简要标题与正文；即使选择 `full`，也不附上下文使用率或回复原文。`title` / `body` 是展示文案，自动化请使用 `event`、`level` 等结构化字段。Webhook 与下方消息 API 是不同契约。
 
-人类 Webhook 子进程使用与 Pi 1.8.0 相同的 Undici 环境代理，不依赖 Node 的 `--use-env-proxy`，兼容 Node.js 22.19.0。使用 Pi 已生效的 HTTP(S) 代理地址（包括 `httpProxy` 或 `HTTP_PROXY` / `HTTPS_PROXY`）；Pi 安装代理后修改这些环境变量，不会改变已生效的地址。`NO_PROXY` 按投递时的值及 Undici 规则处理，包括主机名、IP、可选端口和 `*`，同时支持小写变量。子进程沿用 Node CA 来源、TLS 版本及 cipher list 启动选项。`NODE_EXTRA_CA_CERTS` 须为绝对路径且能成功加载。如果代理、启动选项或额外 CA 无法继承，则不发送，不回退直连。不执行 `--require`、`--import` 或自定义 loader；使用这些启动选项的宿主须改用受支持的 Node 设置才能发送人类 Webhook。自定义进程内 `fetch` / dispatcher 不属于子进程传输配置。机器 API 仍使用 Pi 会话自身的 HTTP 设置。
+人类 Webhook 子进程使用与 Pi 1.9.0 相同的 Undici 环境代理，不依赖 Node 的 `--use-env-proxy`，兼容 Node.js 22.19.0。使用 Pi 已生效的 HTTP(S) 代理地址（包括 `httpProxy` 或 `HTTP_PROXY` / `HTTPS_PROXY`）；Pi 安装代理后修改这些环境变量，不会改变已生效的地址。`NO_PROXY` 按投递时的值及 Undici 规则处理，包括主机名、IP、可选端口和 `*`，同时支持小写变量。子进程沿用 Node CA 来源、TLS 版本及 cipher list 启动选项。`NODE_EXTRA_CA_CERTS` 须为绝对路径且能成功加载。如果代理、启动选项或额外 CA 无法继承，则不发送，不回退直连。不执行 `--require`、`--import` 或自定义 loader；使用这些启动选项的宿主须改用受支持的 Node 设置才能发送人类 Webhook。自定义进程内 `fetch` / dispatcher 不属于子进程传输配置。机器 API 仍使用 Pi 会话自身的 HTTP 设置。
 
 ```json
 {
@@ -403,7 +403,7 @@ npm run test:unit:serial  # 原 15 个专项逐个直跑，首错即停；不含
 npm test                  # 完整回归；提交、CI 和发布前仍跑全套
 ```
 
-测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.1 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.8.0 宽度工具；UI 与宿主测试使用本机 Pi 1.8.0 SDK/CLI 及其依赖。
+测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.2 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.9.0 宽度工具；UI 与宿主测试使用本机 Pi 1.9.0 SDK/CLI 及其依赖。
 
 `npm test` 先运行轻量组（含 SDK 定位，原生 `node --test`，最多 4 个文件进程），全部通过后再调度 UI、真实 SDK 生命周期和真实 CLI（最多 2 个文件进程）。SDK 定位也可以单独用 `npm run test:sdk-path` 验证。文件内的用例、Session 和 CLI 启停仍保序。不必为局部修改反复跑全套：例如改设置界面先跑 `test:ui`，改会话钩子先跑 `test:host`，涉及真实启动/退出再跑 `test:cli`。完整验证不要设置 `PI_SKIP_CLI`、专项筛选或快照更新变量。需要排查资源竞争时，可按旧顺序完整串跑：
 
@@ -425,7 +425,9 @@ npm run test:unit:serial && npm run test:sdk-path && node --test test/delivery-p
 | `test:webhook` / `test:api` / `test:email` | 签名、消息序列、回环 HTTP 与模拟邮件 |
 | `test:sdk-path` | 临时多安装布局：确认不串用其他安装的 SDK/CLI |
 | `npm test` 中的 `test/delivery-process.test.ts` | 真实子进程验证代理失败后不直连、回环白名单与取消；模拟 SMTP 验证原始地址列表校验及重试跳过已接受的收件人 |
-| `test:ui` / `test:host` / `test:cli` | 真实组件、会话与进程加载；需要 SDK/CLI |
+| `test:ui` | 使用真实 Pi TUI `Input` 和 `SelectList` 验证键盘操作、焦点与布局 |
+| `test:host` | 使用真实 SDK 验证 `/notify` 自定义界面接线、会话钩子及独立 Usage Entry 对运行/会话成本的影响 |
+| `test:cli` | 使用真实 CLI 验证插件加载、命令派发、`--no-notify` 静默及 print/JSON 输出 |
 
 测试使用临时目录、假模型/SMTP/凭据库与回环 HTTP，不修改真实用户配置、不读真实授权码，不发送真实邮件或系统通知。`test:ui` 从配置、启用到假 SMTP 验证外部注入，`test:cli` 另用真实 Pi 加载插件、查询来源并跑一次规则投递；这两条路径都拒绝访问本机凭据库。`test:credentials` 在 Linux 另使用真实文件系统和并发 Node 进程验证选源、权限、更新和删除；其他平台跳过这部分。原生错误分类使用受控信号，不替代在真实系统凭据服务上的验收；真实到箱需另行获得许可。发布 CI 在 Windows、macOS 和 Ubuntu 复用这些测试，不要求部署 pass、GPG、tmux 或 systemd。
 

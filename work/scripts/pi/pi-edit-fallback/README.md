@@ -13,7 +13,7 @@ pi update git:github.com/xkai-site/pi-edit-fallback
 
 安装或更新后重启 Pi 或执行 `/reload`。开发机可改用以下本地方式，不要同时加载两份。
 
-以 **Pi 1.8.0** 为兼容基线。扩展无额外运行时 npm 依赖，宿主直接加载 TypeScript。在本插件目录执行 PowerShell：
+以 **Pi 1.9.0** 为兼容基线。扩展无额外运行时 npm 依赖，宿主直接加载 TypeScript。在本插件目录执行 PowerShell：
 
 ```powershell
 pi install .
@@ -51,7 +51,7 @@ Copy-Item -LiteralPath ./extensions/index.ts -Destination (Join-Path $extensionD
 
 ### 显示与模型内容分离
 
-原生 edit 工具自行绘制外壳（`renderShell: "self"`）。它的 `renderResult` 会把全部文本块拼接后作为一块独立区域绘制在标题框之外，一旦该文本与标题预览错误不同，就会在框外重复错误并让附加提示溢出到工具块外面。扩展在渲染路径上只隐藏自己追加的那一块（`hideRecoveryHint`），其余块、`details` 与渲染器原样透传，因此 TUI 显示与原生一致：错误仍在工具框内，不重复、不外溢；持久化结果和发给模型的内容仍包含完整提示。成功编辑继续使用 Pi 的原生 diff 渲染，不修改补丁或渲染行。
+原生 edit 工具自行绘制外壳（`renderShell: "self"`）。出错时，原生 `renderResult` 拼接结果中的文本块；如果拼接后的内容与标题框内的错误预览不同，就会在框外另行显示。附加提示会使两者不再相同，导致错误重复。扩展通过 `registerToolRenderer` 包装后续渲染器，只在传给 `renderResult` 的副本中移除自己追加的提示块，保留其他文本块、`details`、外壳和调用渲染器。这样错误仍按原生方式显示，持久化结果和模型上下文也保留完整提示。成功编辑继续使用 Pi 的原生 diff 渲染，不修改补丁或渲染行。
 
 ## 测试
 
@@ -63,9 +63,9 @@ npm run test:host
 npm run typecheck
 ```
 
-单元测试由 Node 直接运行。宿主测试和类型检查要求 **Pi SDK 1.8.0**（版本不符时失败，而不是静默跳过）；宿主测试还需要 Git 和原生 bash 所需的 shell；`PI_SDK` 指向 SDK 的 `dist/index.js`。类型检查使用 TypeScript 5.9.3，覆盖扩展、单元测试、宿主及离线驱动；`PI_TSC` 指向 `typescript/bin/tsc`。两项环境变量均可在 PowerShell 中通过 `$env:PI_SDK` / `$env:PI_TSC` 设置为实际绝对路径；`test/sdk.ts` 也会尝试定位 Pi 托管安装及本插件可解析的 SDK。
+单元测试由 Node 直接运行。宿主测试和类型检查要求 **Pi SDK 1.9.0**（版本不符时失败，而不是静默跳过）；宿主测试还需要 Git 和原生 bash 所需的 shell；`PI_SDK` 指向 SDK 的 `dist/index.js`。类型检查使用 TypeScript 5.9.3，覆盖扩展、单元测试、宿主及离线驱动；`PI_TSC` 指向 `typescript/bin/tsc`。两项环境变量均可在 PowerShell 中通过 `$env:PI_SDK` / `$env:PI_TSC` 设置为实际绝对路径；`test/sdk.ts` 也会尝试定位 Pi 托管安装及本插件可解析的 SDK。
 
-宿主测试检查真实 edit 与 bash、结果元数据、幂等性、工具声明及 System Prompt，并在临时 agent 中运行 CLI install/list/remove 与 SDK reload。它通过 Pi 1.8.0 的实际扩展渲染解析链（`extensionRunner.resolveToolRenderers` + `withBuiltInRenderers`）驱动 `ToolExecutionComponent`，对比原生错误与历史成功结果的 diff 渲染，检查多种宽度、展开状态和重复渲染，并确认模型仍收到提示。缺失渲染依赖时测试会失败，不再静默跳过。`PI_EDIT_FALLBACK_INSTALLED` 可指定已安装入口进行一致性核对；缺少个人副本时跳过这项可选核对，隔离安装测试照常执行。
+宿主测试检查真实 edit 与 bash、结果元数据、幂等性、工具声明及 System Prompt，并在临时 agent 中运行 CLI install/list/remove 与 SDK reload。它通过 Pi 1.9.0 的实际渲染解析链（`extensionRunner.resolveToolRenderers` + `withBuiltInRenderers`）驱动 `ToolExecutionComponent`，对比有无扩展时的错误显示与历史成功结果的 diff，在 40、70、110 列检查折叠、展开和重复渲染，并确认模拟模型请求的上下文中恰好有一份提示。缺失渲染依赖时测试会失败，不再静默跳过。`PI_EDIT_FALLBACK_INSTALLED` 可指定已安装入口进行一致性核对；缺少个人副本时跳过这项可选核对，隔离安装测试照常执行。
 
 准备好 SDK 与 TypeScript 后，可将本次离线结果写到独立报告路径：
 

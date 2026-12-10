@@ -4,7 +4,7 @@
 
 ## 安装
 
-以 **Pi 1.8.0** 为兼容基线，要求 **Node.js 24.5.0 或更高版本**。后台预热管理需要 Pi 的 npm 安装版。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
+以 **Pi 1.9.0** 为兼容基线，要求 **Node.js 24.5.0 或更高版本**。后台预热管理和独立 Worker 仅支持 npm 安装的 Pi **1.9.0**，不接受其他版本。只读用量查询不经过这项版本门禁。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
 
 ```sh
 pi install git:github.com/xkai-site/pi-usage-openai
@@ -57,9 +57,9 @@ Pi 本地安装引用该源码目录，后续加载仍需保留此路径。本�
 
 在插件目录执行 `npm ci --legacy-peer-deps --ignore-scripts` 和 `npm test`。离线测试覆盖解析、窗口识别、每日/连续日程、授权变更、请求凭证恢复和会话关闭，不需安装 Pi SDK 或编译。
 
-宿主验证需 Git、真实 Pi 1.8.0 和已缓存的 npm 依赖（Linux 终端测试还需 `python3`）。可用 `npm ci --cache <夹具缓存绝对路径> --legacy-peer-deps --ignore-scripts` 显式准备依赖，再以同一 `npm_config_cache` 运行 `npm run test:host`；`PI_SDK` 指向实际 Pi 安装的 `dist/index.js`。测试从隔离的本地 Git 来源实际安装、更新和运行插件，验证授权流程、独立 Worker、进程互斥、崩溃恢复、合成 OAuth 轮换及原生 SSE 的单次请求策略。使用模拟响应，不使用真实账号、不产生费用。
+宿主验证需 Git、真实 Pi 1.9.0 和已缓存的 npm 依赖（Linux 终端测试还需 `python3`）。可用 `npm ci --cache <夹具缓存绝对路径> --legacy-peer-deps --ignore-scripts` 显式准备依赖，再以同一 `npm_config_cache` 运行 `npm run test:host`；`PI_SDK` 指向实际 Pi 安装的 `dist/index.js`。测试从隔离的本地 Git 来源实际安装、更新和运行插件，验证授权流程、独立 Worker、进程互斥、崩溃恢复、合成 OAuth 轮换及原生 SSE 的单次请求策略。使用模拟响应，不使用真实账号、不产生费用。
 
-执行 `npm run typecheck` 做严格静态检查，覆盖入口、源码及 `test/`，不生成文件。复用 `PI_SDK` 对应的宿主声明和 `@types/node@24`，并使用宿主安装中的 TypeScript 5.9.3（或通过 `PI_TSC` 指向已有的 `typescript/bin/tsc`）。如需一次性准备隔离宿主，可运行 `npm install --prefix <宿主目录> @earendil-works/pi-coding-agent@1.8.0 typescript@5.9.3 @types/node@24`。CI 在 Windows、Linux、macOS 运行插件测试及类型检查，并在 Linux 额外用 Node.js 24.5.0 跑单元测试。
+执行 `npm run typecheck` 做严格静态检查，覆盖入口、源码及 `test/`，不生成文件。复用 `PI_SDK` 对应的宿主声明和 `@types/node@24`，并使用宿主安装中的 TypeScript 5.9.3（或通过 `PI_TSC` 指向已有的 `typescript/bin/tsc`）。如需一次性准备隔离宿主，可运行 `npm install --prefix <宿主目录> @earendil-works/pi-coding-agent@1.9.0 typescript@5.9.3 @types/node@24`。CI 在 Windows、Linux、macOS 运行插件测试及类型检查，并在 Linux 额外用 Node.js 24.5.0 跑单元测试。
 
 ## 许可证
 
