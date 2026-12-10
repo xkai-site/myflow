@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { VERSION } from "./controller.ts";
 import { observeUsage, UsageAuthUnavailable } from "../extensions/usage-service.ts";
@@ -9,7 +10,7 @@ import { AUTO_RELOAD_CONFIRMED, configPoller, ensureState, load, readConfig, sav
 
 const POLL = 1000;
 
-async function main(authPath: string, sdkEntry: string, id: string) {
+async function main(authPath: string, sdkEntry: string, sdkVersion: string, id: string) {
   const dir = stateDir(authPath);
   ensureState(dir);
   const unlock = tryLock(dir, "worker");
@@ -35,7 +36,7 @@ async function main(authPath: string, sdkEntry: string, id: string) {
     let config = readConfig(dir);
     if (!launch || launch.id !== id || launch.version !== VERSION || launch.revision !== config.revision || !config.enabled) return;
     currentId = true;
-    runtime = await loadWorkerRuntime(authPath, sdkEntry);
+    runtime = await loadWorkerRuntime(authPath, sdkEntry, sdkVersion);
     const workerRuntime = runtime;
     const initialAccount = config.account;
     let history = load(dir, "history") ?? { executions: [] };
@@ -155,6 +156,6 @@ async function main(authPath: string, sdkEntry: string, id: string) {
   }
 }
 
-const [authPath, sdkEntry, id] = process.argv.slice(2);
-if (!authPath || !sdkEntry || !id) process.exitCode = 1;
-else await main(authPath, sdkEntry, id).catch(() => { process.exitCode = 1; });
+const [authPath, sdkEntry, sdkVersion, id] = process.argv.slice(2);
+if (!authPath || !isAbsolute(authPath) || !sdkEntry || !sdkVersion || !id) process.exitCode = 1;
+else await main(authPath, sdkEntry, sdkVersion, id).catch(() => { process.exitCode = 1; });

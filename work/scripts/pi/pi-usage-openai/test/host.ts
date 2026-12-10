@@ -7,7 +7,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { zstdDecompressSync } from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { CreateModelRuntimeOptions, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { SDK } from "../src/pi-runtime.ts";
 import { codexToken } from "./fixtures.ts";
 import { accountKey } from "../extensions/usage-service.ts";
 import { approvedIdentity, hostProfile, loadWorkerRuntime, stateDir } from "../src/pi-runtime.ts";
@@ -20,6 +21,10 @@ import { localZone } from "../src/schedule.ts";
 const exec = promisify(execFile);
 const temporary = process.env.PI_USAGE_OPENAI_HOST_TMP;
 assert.ok(temporary, "Run the host tests with npm run test:host");
+assert.ok(process.env.PI_SDK, "Set PI_SDK to the installed Pi dist/index.js");
+const sdkEntry = realpathSync.native(process.env.PI_SDK);
+const sdkUrl = pathToFileURL(sdkEntry).href;
+const worker = fileURLToPath(new URL("../src/worker.ts", import.meta.url));
 
 function timeOverOneHourAway(): string {
   return `${String((new Date().getHours() + 2) % 24).padStart(2, "0")}:00`;
@@ -96,10 +101,7 @@ function installGitPackage(root: string, agentDir: string, cwd: string, sdkEntry
   return { installed, update };
 }
 
-test("Pi 1.9.0 loads the Git package and owns Codex credential resolution and rotation", async (t) => {
-  const sdk = process.env.PI_SDK;
-  assert.ok(sdk, "Set PI_SDK to the installed Pi 1.9.0 dist/index.js");
-  const sdkEntry = realpathSync(sdk);
+test("Pi loads the Git package and owns Codex credential resolution and rotation", async (t) => {
   const root = mkdtempSync(path.join(temporary, "git-host-"));
   let disposeHost: (() => Promise<void>) | undefined;
   let stopWorker: (() => Promise<void>) | undefined;
@@ -173,12 +175,9 @@ test("Pi 1.9.0 loads the Git package and owns Codex credential resolution and ro
     throw new Error("Unexpected fetch in offline host test");
   });
 
-  const sdkUrl = pathToFileURL(sdkEntry).href;
-  const {
-    VERSION, createAgentSession, SessionManager, ModelRuntime, ModelRegistry, readStoredCredential, getPackageDir,
-  } = await import(sdkUrl) as typeof import("@earendil-works/pi-coding-agent");
-  const sdkApi = { VERSION, getPackageDir, ModelRegistry, ModelRuntime };
-  assert.equal(VERSION, "1.9.0");
+  const sdkApi = await import(sdkUrl) as SDK;
+  const { VERSION, createAgentSession, SessionManager, ModelRuntime, ModelRegistry, readStoredCredential } = sdkApi;
+  t.diagnostic(`Pi SDK ${VERSION}`);
   const modelRuntime = await ModelRuntime.create({ authPath, modelsPath: null, refreshOnCreate: false });
   const model = modelRuntime.getModels("anthropic")[0];
   assert.ok(model);
@@ -369,6 +368,7 @@ test("Pi 1.9.0 loads the Git package and owns Codex credential resolution and ro
   await assert.rejects(hostProfile(sdkApi, new ModelRegistry(custom)), /不支持自定义/);
   await modelRuntime.setRuntimeApiKey("openai-codex", oldToken);
   await checkUsage("error", /订阅登录/);
+  await assert.rejects(approvedIdentity(profile, sdkApi, registry), /订阅登录/);
   await modelRuntime.removeRuntimeApiKey("openai-codex");
 
   const modelsPath = path.join(agentDir, "models.json");
@@ -499,20 +499,29 @@ test("Pi 1.9.0 loads the Git package and owns Codex credential resolution and ro
   assert.deepEqual(extensionErrors, []);
 });
 
-test("warmup management and the standalone runtime reject SDK versions other than 1.9.0", async () => {
-  const sdk = await import(pathToFileURL(realpathSync.native(process.env.PI_SDK!)).href) as typeof import("@earendil-works/pi-coding-agent");
+test("SDK contract rejects missing versions and invalid SDK/auth paths", async () => {
+  const sdk = await import(sdkUrl) as SDK;
   const root = mkdtempSync(path.join(temporary, "sdk-version-"));
   const authPath = path.join(root, "auth.json");
   writeFileSync(authPath, "{}");
   const runtime = await sdk.ModelRuntime.create({ authPath, modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
   try {
     const registry = new sdk.ModelRegistry(runtime);
-    for (const version of ["1.8.0", "1.9.1"]) {
-      await assert.rejects(hostProfile({ ...sdk, VERSION: version }, registry), /Pi 1\.9\.0 npm 宿主/);
-      const sdkEntry = path.join(root, `sdk-${version}.mjs`);
-      writeFileSync(sdkEntry, `export const VERSION = ${JSON.stringify(version)};`);
-      await assert.rejects(loadWorkerRuntime(authPath, sdkEntry), /后台 SDK 版本不兼容/);
+    for (const [index, VERSION] of [undefined, "", "0.0.0", "not-a-version"].entries()) {
+      const invalidSdk = path.join(root, `invalid-sdk-${index}.mjs`);
+      writeFileSync(invalidSdk, `export const VERSION = ${JSON.stringify(VERSION)};`);
+      await assert.rejects(hostProfile({ ...sdk, VERSION: VERSION as string }, registry), /无法确认当前 Pi SDK 版本/);
+      await assert.rejects(loadWorkerRuntime(authPath, invalidSdk, VERSION as string), /版本与宿主不一致或无效/);
     }
+    const noVersion = path.join(root, "no-version.mjs");
+    writeFileSync(noVersion, "export {};");
+    await assert.rejects(loadWorkerRuntime(authPath, noVersion, sdk.VERSION), /版本与宿主不一致或无效/);
+    await assert.rejects(hostProfile({ ...sdk, getPackageDir: () => "relative" }, registry), /SDK 路径/);
+    await assert.rejects(hostProfile({ ...sdk, getPackageDir: () => root }, registry), /ENOENT/);
+    await assert.rejects(loadWorkerRuntime(authPath, "dist/index.js", sdk.VERSION), /SDK 路径/);
+    await assert.rejects(loadWorkerRuntime(authPath, root, sdk.VERSION), /SDK 路径/);
+    await assert.rejects(loadWorkerRuntime("auth.json", sdkEntry, sdk.VERSION), /认证路径/);
+    await assert.rejects(loadWorkerRuntime(root, sdkEntry, sdk.VERSION), /普通的 Pi 文件认证存储/);
     assert.equal(readFileSync(authPath, "utf8"), "{}");
   } finally {
     await runtime.settleCredentialWrites();
@@ -521,10 +530,9 @@ test("warmup management and the standalone runtime reject SDK versions other tha
 
 test("bundled Pi accepts its own registry and native file storage, not a custom store with matching path fields", async () => {
   const root = mkdtempSync(path.join(temporary, "bundled-"));
-  const sdkEntry = realpathSync.native(process.env.PI_SDK!);
   const bundle = path.join(path.dirname(sdkEntry), "bundle", "index.js");
-  const sdk = await import(pathToFileURL(bundle).href) as typeof import("@earendil-works/pi-coding-agent");
-  const modular = await import(pathToFileURL(sdkEntry).href) as typeof sdk;
+  const sdk = await import(pathToFileURL(bundle).href) as SDK;
+  const modular = await import(sdkUrl) as SDK;
   assert.notEqual(sdk.ModelRuntime, modular.ModelRuntime, "test must exercise the bundled CLI's class identity");
   assert.notEqual(sdk.ModelRegistry, modular.ModelRegistry);
 
@@ -545,6 +553,8 @@ test("bundled Pi accepts its own registry and native file storage, not a custom 
     const profile = await hostProfile(sdk, new sdk.ModelRegistry(native));
     assert.equal(profile.authPath, authPath);
     assert.equal(profile.sdkEntry, sdkEntry);
+    assert.equal(profile.sdkVersion, sdk.VERSION);
+    assert.equal(profile.sdkVersion, modular.VERSION);
     assert.equal(profile.dir, stateDir(authPath));
     await assert.rejects(hostProfile(modular, new sdk.ModelRegistry(native)), /无法确认当前 Pi 的实际认证作用域/);
     await assert.rejects(hostProfile(sdk, new sdk.ModelRegistry(custom)), /不支持自定义/);
@@ -554,9 +564,113 @@ test("bundled Pi accepts its own registry and native file storage, not a custom 
   }
 });
 
+test("authorization rechecks the live and independent runtimes' actual stores before reading OAuth", async (t) => {
+  const sdk = await import(sdkUrl) as SDK;
+  const root = mkdtempSync(path.join(temporary, "approve-auth-"));
+  const authPath = path.join(root, "auth.json");
+  const otherPath = path.join(root, "other.json");
+  const options = { modelsPath: null, refreshOnCreate: false, allowModelNetwork: false };
+  const create = sdk.ModelRuntime.create.bind(sdk.ModelRuntime);
+  const native = await create({ ...options, authPath });
+  const other = await create({ ...options, authPath: otherPath });
+  const registry = new sdk.ModelRegistry(native);
+  const profile = await hostProfile(sdk, registry);
+  await assert.rejects(approvedIdentity(profile, sdk, new sdk.ModelRegistry(other)), /认证存储已变更/);
+
+  // 使用 Pi 本身的内存和只读实现作为负例，不只是缺少字段的替身。
+  const storageModule = pathToFileURL(path.join(path.dirname(sdkEntry), "core", "auth-storage.js")).href;
+  type Store = NonNullable<CreateModelRuntimeOptions["credentials"]>;
+  const { AuthStorage, ReadOnlyAuthStorage } = await import(storageModule) as {
+    AuthStorage: { inMemory(): Store }; ReadOnlyAuthStorage: new (authPath: string) => Store;
+  };
+  for (const credentials of [AuthStorage.inMemory(), new ReadOnlyAuthStorage(authPath)]) {
+    const runtime = await create({ ...options, credentials });
+    await assert.rejects(hostProfile(sdk, new sdk.ModelRegistry(runtime)), /不支持自定义、内存或只读认证存储/);
+  }
+
+  const auth = t.mock.method(registry, "getProviderAuth", () => assert.fail("must verify both stores before reading OAuth"));
+  const changed = t.mock.method(sdk.ModelRuntime, "create", (opts?: CreateModelRuntimeOptions) =>
+    opts?.authPath === authPath ? Promise.resolve(other) : create(opts));
+  await assert.rejects(approvedIdentity(profile, sdk, registry), /认证存储已变更/);
+  assert.equal(auth.mock.callCount(), 0);
+  changed.mock.restore();
+});
+
+for (const mode of ["version-mismatch", "custom-store", "redirected-store", "different-account"] as const) {
+  test(`standalone Worker rejects ${mode} before any request`, async (t) => {
+    const root = mkdtempSync(path.join(temporary, "rejected-worker-"));
+    const { VERSION: version } = await import(sdkUrl) as SDK;
+    const authPath = path.join(root, "auth.json");
+    const otherPath = path.join(root, "other.json");
+    const dir = stateDir(authPath);
+    const requests = path.join(root, "requests");
+    const preload = path.join(root, "fixture.mjs");
+    const contents = JSON.stringify({ "openai-codex": {
+      type: "oauth", access: codexToken("worker-fixture-account"), refresh: "synthetic-refresh",
+      expires: Date.now() + (mode === "different-account" ? 3_600_000 : -1000),
+    } });
+    writeFileSync(authPath, contents);
+    writeFileSync(otherPath, contents);
+    writeFileSync(preload, `
+      import { appendFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import https from 'node:https';
+      import { ModelRuntime } from ${JSON.stringify(sdkUrl)};
+      globalThis.fetch = https.request = () => {
+        appendFileSync(${JSON.stringify(requests)}, 'unexpected request\\n');
+        throw new Error('unexpected request');
+      };
+      syncBuiltinESMExports();
+      const mode = ${JSON.stringify(mode)};
+      const authPath = ${JSON.stringify(authPath)};
+      const create = ModelRuntime.create.bind(ModelRuntime);
+      ModelRuntime.create = opts => {
+        if (opts.authPath !== authPath) return create(opts); // Let the empty native reference be created normally.
+        if (mode === 'redirected-store') return create({ ...opts, authPath: ${JSON.stringify(otherPath)} });
+        if (mode !== 'custom-store') return create(opts);
+        return create({ ...opts, credentials: {
+          authPath, storage: { authPath },
+          async read() {
+            appendFileSync(${JSON.stringify(requests)}, 'untrusted store read\\n');
+            throw new Error('untrusted store');
+          },
+          async list() { return []; },
+          async modify() { throw new Error('untrusted store'); }, async delete() {},
+        } });
+      };
+    `);
+    let childExit: Promise<unknown> | undefined;
+    t.after(async () => {
+      stopBackground(dir);
+      await childExit;
+    });
+    changeStartTime(dir, timeOverOneHourAway());
+    const sdkVersion = mode === "version-mismatch" ? "0.0.0-mismatched" : version;
+    const account = accountKey(mode === "different-account" ? "authorized-account" : "worker-fixture-account");
+    const result = await startBackground({ dir, authPath, sdkEntry, sdkVersion }, { account }, readConfig(dir).revision, {
+      permission: AUTO_RELOAD_CONFIRMED,
+      launchWorker(profile, launch, onError) {
+        const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, worker, authPath, sdkEntry, profile.sdkVersion, launch.id], {
+          cwd: root, stdio: "ignore", detached: true, windowsHide: true,
+        });
+        child.once("error", onError);
+        childExit = new Promise((resolve) => { child.once("close", resolve); });
+      },
+    });
+    assert.equal(result, "failed");
+    assert.equal(await childExit, 0);
+    assert.equal(backgroundState(dir).status?.phase, mode === "different-account" ? "paused" : "failed");
+    assert.equal(backgroundState(dir).running, false);
+    assert.equal(existsSync(requests), false);
+    assert.equal(load(dir, "history"), undefined);
+    assert.equal(readFileSync(authPath, "utf8"), contents);
+    assert.equal(readFileSync(otherPath, "utf8"), contents);
+  });
+}
+
 test("installed Worker survives its controller, owns a kernel lock across upgrades and recovers explicitly", async (t) => {
   const root = mkdtempSync(path.join(temporary, "git-worker-"));
-  const sdkEntry = realpathSync.native(process.env.PI_SDK!);
+  const { VERSION: sdkVersion } = await import(sdkUrl) as SDK;
   const agentDir = path.join(root, "profile");
   const cwd = path.join(root, "outside-repo");
   mkdirSync(cwd);
@@ -564,7 +678,7 @@ test("installed Worker survives its controller, owns a kernel lock across upgrad
   const authPath = path.join(agentDir, "custom-auth.json");
   const dir = stateDir(authPath);
   const { installed, update } = installGitPackage(root, agentDir, cwd, sdkEntry);
-  const profile = { authPath, sdkEntry, dir };
+  const profile = { authPath, sdkEntry, sdkVersion, dir };
   const identity = { account: accountKey("worker-account") };
   const seed = (account: string) => writeFileSync(authPath, JSON.stringify({ "openai-codex": {
     type: "oauth", access: codexToken(account), refresh: "fixture-refresh", expires: Date.now() + 3_600_000,
@@ -669,36 +783,43 @@ assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGHUP, status
 test("real child processes use Pi's OAuth lock and finish a rotation even when stopped", async (t) => {
   const root = mkdtempSync(path.join(temporary, "rotation-"));
   const authPath = path.join(root, "auth.json");
-  const sdkEntry = realpathSync.native(process.env.PI_SDK!);
+  const { VERSION: sdkVersion } = await import(sdkUrl) as SDK;
   const dir = stateDir(authPath);
   const account = "same-worker-account";
-  const rotated = codexToken(account);
+  const oldToken = codexToken(account);
+  const rotated = oldToken.replace(/signature$/, "rotated-signature");
   const marker = path.join(root, "oauth-count");
+  const secondReading = path.join(root, "second-reading");
+  const finishRotation = path.join(root, "finish-rotation");
   const preload = path.join(root, "fetch.mjs");
-  const worker = fileURLToPath(new URL("../src/worker.ts", import.meta.url));
   writeFileSync(authPath, JSON.stringify({ "openai-codex": {
-    type: "oauth", access: codexToken(account), refresh: "one-use", expires: Date.now() + 20_000,
+    type: "oauth", access: oldToken, refresh: "one-use", expires: Date.now() - 1000,
   } }));
   writeFileSync(preload, `
-    import { appendFileSync } from 'node:fs';
+    import { appendFileSync, existsSync } from 'node:fs';
     import { setTimeout as sleep } from 'node:timers/promises';
     globalThis.fetch = async (url, init) => {
       if (String(url) !== ${JSON.stringify(oauthUrl)}) throw new Error('unexpected request');
       if (new URLSearchParams(String(init?.body)).get('refresh_token') !== 'one-use') throw new Error('unexpected refresh');
       appendFileSync(${JSON.stringify(marker)}, 'refresh\\n');
-      await sleep(1200);
+      const deadline = performance.now() + 15_000;
+      while (!existsSync(${JSON.stringify(finishRotation)})) {
+        if (performance.now() >= deadline) throw new Error('rotation fixture not released');
+        await sleep(25);
+      }
       return Response.json({ access_token: ${JSON.stringify(rotated)}, refresh_token: 'saved-once', expires_in: 3600 });
     };
   `);
   let childExit: Promise<unknown> | undefined;
   t.after(async () => {
     stopBackground(dir);
+    writeFileSync(finishRotation, "");
     await childExit;
   });
   changeStartTime(dir, timeOverOneHourAway());
-  const starting = startBackground({ dir, authPath, sdkEntry }, { account: accountKey(account) }, readConfig(dir).revision, {
-    launchWorker(_profile, launch, onError) {
-      const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, worker, authPath, sdkEntry, launch.id], {
+  const starting = startBackground({ dir, authPath, sdkEntry, sdkVersion }, { account: accountKey(account) }, readConfig(dir).revision, {
+    launchWorker(profile, launch, onError) {
+      const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, worker, authPath, sdkEntry, profile.sdkVersion, launch.id], {
         cwd: root, stdio: "ignore", detached: true, windowsHide: true,
       });
       child.once("error", onError);
@@ -710,21 +831,32 @@ test("real child processes use Pi's OAuth lock and finish a rotation even when s
   }, "worker never started OAuth");
   const second = exec(process.execPath, ["--import", pathToFileURL(preload).href, "--input-type=module", "-e", `
     import assert from 'node:assert/strict';
-    import { ModelRuntime } from ${JSON.stringify(pathToFileURL(sdkEntry).href)};
-    const runtime = await ModelRuntime.create({ authPath: ${JSON.stringify(authPath)}, modelsPath: null, refreshOnCreate: false });
+    import { writeFileSync } from 'node:fs';
+    import { ModelRuntime } from ${JSON.stringify(sdkUrl)};
+    const runtime = await ModelRuntime.create({ authPath: ${JSON.stringify(authPath)}, modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
     try {
-      const auth = await runtime.getAuth('openai-codex');
+      const pendingAuth = runtime.getAuth('openai-codex');
+      writeFileSync(${JSON.stringify(secondReading)}, '');
+      const auth = await pendingAuth;
       assert.equal(auth?.source, 'OAuth');
       assert.equal(auth?.auth.apiKey, ${JSON.stringify(rotated)});
     } finally { await runtime.settleCredentialWrites(); }
   `], { cwd: root, timeout: 15_000 });
-  stopBackground(dir);
+  // 先发起第二次认证，再撤权和解开首个刷新响应，防止仅验证了串行读取。
+  try {
+    await Promise.race([until(() => existsSync(secondReading) ? true : undefined, "second process never attempted auth"), second]);
+  } finally {
+    stopBackground(dir);
+    writeFileSync(finishRotation, "");
+  }
   await starting;
   assert.equal(await childExit, 0);
   await second;
   assert.equal(readFileSync(marker, "utf8"), "refresh\n");
   const stored = JSON.parse(readFileSync(authPath, "utf8"))["openai-codex"];
+  assert.equal(stored.access, rotated);
   assert.equal(stored.refresh, "saved-once");
+  assert.ok(stored.expires > Date.now());
   assert.equal(backgroundState(dir).status?.phase, "stopped");
   assert.equal(backgroundState(dir).running, false);
 });
@@ -733,13 +865,12 @@ const scheduledModes = ["observe", "authorized", "credits", "auth-changed", "aut
 for (const mode of scheduledModes) test(`scheduled Worker: ${mode}`, async (t) => {
   const root = mkdtempSync(path.join(temporary, "scheduled-"));
   const authPath = path.join(root, "auth.json");
-  const sdkEntry = realpathSync.native(process.env.PI_SDK!);
+  const { VERSION: sdkVersion } = await import(sdkUrl) as SDK;
   const dir = stateDir(authPath);
   const account = accountKey("read-only-worker");
   const preload = path.join(root, "clock-network.mjs");
   const events = path.join(root, "events");
   const clockGate = path.join(root, "advance-clock");
-  const worker = fileURLToPath(new URL("../src/worker.ts", import.meta.url));
   const day = new Date(2026, 6, 10, 5).getTime();
   const deferred = mode === "authorized";
   const changeDuringRead = mode === "auth-read-in-place" || mode === "auth-read-replaced";
@@ -861,10 +992,10 @@ for (const mode of scheduledModes) test(`scheduled Worker: ${mode}`, async (t) =
     id: "rate_limit.primary_window", used: 32, precisionMs: 1000, observedAt: day - 120_000,
     resetAt: deferred ? day + 180_000 : day - 60_000,
   } } });
-  assert.equal(await startBackground({ authPath, sdkEntry, dir }, { account }, "initial", {
+  assert.equal(await startBackground({ authPath, sdkEntry, sdkVersion, dir }, { account }, "initial", {
     permission,
-    launchWorker(_profile, launch, onError) {
-      const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, worker, authPath, sdkEntry, launch.id], {
+    launchWorker(profile, launch, onError) {
+      const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, worker, authPath, sdkEntry, profile.sdkVersion, launch.id], {
         cwd: root, stdio: "ignore", detached: true, windowsHide: true,
       });
       child.once("error", onError);

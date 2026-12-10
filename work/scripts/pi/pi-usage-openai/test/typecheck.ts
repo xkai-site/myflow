@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const sdk = process.env.PI_SDK;
-if (!sdk) throw new Error("Set PI_SDK to the installed Pi 1.9.0 dist/index.js path.");
+if (!sdk) throw new Error("Set PI_SDK to the installed Pi dist/index.js path.");
 const host = createRequire(pathToFileURL(sdk));
 const tsc = process.env.PI_TSC ?? host.resolve("typescript/bin/tsc");
 const temporary = mkdtempSync(join(tmpdir(), "pi-usage-openai-types-"));

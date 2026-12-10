@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.1]
+
+### Changed
+
+- 后台预热不再要求 Pi 精确等于 1.9.0。Worker 必须加载与宿主版本一致的 SDK，宿主、授权验证及 Worker 必须确认实际使用同一 Pi 原生文件认证存储和账号；无法确认则不启动，不回退认证。只读的 `/usage-openai` 不受影响。
+- 普通 CI 继续锁定 Pi 1.9.0，另在 Linux 定期验证 npm 最新稳定版。Pi 1.8.0 已在 Linux 通过真实子进程的合成 OAuth 并发轮换与写入结算回归；未实测版本不视为已验证。
+
 ## [0.4.0]
 
 ### Breaking Changes
