@@ -29,6 +29,9 @@ mail.createTransport = options => ({
     const rejectOnce = process.env.NOTIFY_TEST_REJECT_ONCE;
     const reject = rejectOnce === message.to && !readFileSync(file, "utf8").split("\n").some(line => line && JSON.parse(line).to === rejectOnce);
     appendFileSync(file, `${JSON.stringify({ ...message, pid: process.pid })}\n`, { mode: 0o600 });
+    if (process.env.NOTIFY_TEST_NO_RECEIPT === message.to) {
+      throw Object.assign(new Error(`private diagnostic ${message.to}`), { code: "ETIMEDOUT" });
+    }
     return reject ? { accepted: [], rejected: [message.to] } : { accepted: [message.to], rejected: [] };
   },
 });

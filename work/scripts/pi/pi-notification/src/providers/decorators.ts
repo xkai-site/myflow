@@ -1,22 +1,10 @@
-/**
- * Reliability decorators: timeout, retry, circuit breaking and redaction are kept out of the
- * channel implementations, so a channel only has to send once and never contains a retry loop.
- *
- * Three deliberate choices:
- *  1. State per channel lives in a closure, so decorators can be stacked freely without a global
- *     table (breaker state is created and destroyed with the instance).
- *  2. Numeric options accept `number | (() => number)`, so the assembly point can change behaviour
- *     after re-reading the config at `session_start` without rebuilding channel instances.
- *  3. Every retry attempt gets its own deadline (`withTimeout`). Otherwise the first attempt could
- *     consume the outer `delivery.timeoutMs` and the retry would immediately fail on an already
- *     aborted signal, which is the same as having no retry at all.
- */
+/** Reliability policies for human notifications. A channel itself only sends once. */
+import { setTimeout as sleep } from "node:timers/promises";
+import { deliveryError, deliveryFailure, UnconfirmedDeliveryError } from "../delivery-error.ts";
+import type { DeliveryOptions, Logger, NotificationRequest, Notifier } from "../types.ts";
+import { HttpDeliveryError } from "./http.ts";
 
-import { redact } from "../log.ts";
-import type { Logger, Notifier } from "../types.ts";
-
-/** The side effect may already have happened; running it again could duplicate it. */
-export class UnconfirmedDeliveryError extends Error {}
+export { UnconfirmedDeliveryError };
 
 type Numberish = number | (() => number);
 
@@ -25,212 +13,183 @@ function resolveNumber(value: Numberish | undefined, fallback: number): number {
   return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : fallback;
 }
 
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/** Preserve the channel's validation, optional formatting and lifetime across wrappers. */
+function decorate(inner: Notifier, send: Notifier["send"]): Notifier {
+  return {
+    id: inner.id,
+    type: inner.type,
+    validate: raw => inner.validate(raw),
+    ...(inner.format ? { format: inner.format.bind(inner) } : {}),
+    send,
+    dispose: () => inner.dispose(),
+  };
 }
 
-/** Keeps the inner channel's optional `format()`: wrapping must not silently drop it. */
-function keepOptional(inner: Notifier): Pick<Notifier, "format"> {
-  return inner.format ? { format: (req) => inner.format?.(req) } : {};
-}
-
-/**
- * Per-attempt deadline. An inner channel that ignores `signal` still cannot hang the caller.
- * A timeout is translated into an explicit message instead of a bare `AbortError`, so the status
- * view has something meaningful to show.
- */
+/** Per-attempt deadline, even if the inner channel ignores cancellation. */
 export function withTimeout(
   inner: Notifier,
   options: { timeoutMs: Numberish; log?: Logger },
 ): Notifier {
-  return {
-    id: inner.id,
-    type: inner.type,
-    validate: (raw) => inner.validate(raw),
-    ...keepOptional(inner),
-    async send(req, signal) {
-      const timeoutMs = resolveNumber(options.timeoutMs, 0);
-      if (timeoutMs <= 0) {
-        await inner.send(req, signal);
-        return;
+  return decorate(inner, async (req, signal, delivery) => {
+    const timeoutMs = resolveNumber(options.timeoutMs, 0);
+    if (timeoutMs <= 0) return inner.send(req, signal, delivery);
+    if (signal.aborted) throw new Error("投递已取消");
+    const timer = new AbortController();
+    const timerId = setTimeout(() => timer.abort(new Error("timeout")), timeoutMs);
+    const combined = AbortSignal.any([signal, timer.signal]);
+    let onAbort!: () => void;
+    const interrupted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(combined.reason);
+      combined.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      await Promise.race([inner.send(req, combined, delivery), interrupted]);
+      combined.throwIfAborted();
+    } catch (error) {
+      const budgetExpired = signal.aborted && signal.reason?.name === "TimeoutError";
+      const attemptExpired = timer.signal.aborted && !signal.aborted;
+      if (!budgetExpired && !attemptExpired) throw error;
+      const message = budgetExpired ? `投递总预算耗尽: ${inner.id}` : `投递超时（${timeoutMs}ms）: ${inner.id}`;
+      // Killing a worker or a Windows toast cannot revoke an already accepted notification.
+      if (inner.type === "terminal" || inner.type === "webhook" || inner.type === "email") {
+        throw new UnconfirmedDeliveryError(`${message}，发送结果未知`);
       }
-      if (signal.aborted) throw new Error("投递已取消");
-      const timer = new AbortController();
-      const timerId = setTimeout(() => timer.abort(new Error("timeout")), timeoutMs);
-      const combined = AbortSignal.any([signal, timer.signal]);
-      const timedOut = () => timer.signal.aborted && !signal.aborted;
-      let onAbort!: () => void;
-      const interrupted = new Promise<never>((_resolve, reject) => {
-        onAbort = () => reject(combined.reason);
-        combined.addEventListener("abort", onAbort, { once: true });
-      });
-      try {
-        await Promise.race([inner.send(req, combined), interrupted]);
-        combined.throwIfAborted();
-      } catch (error) {
-        if (timedOut()) {
-          const message = `投递超时（${timeoutMs}ms）: ${inner.id}`;
-          // OSC writes are synchronous; an asynchronous terminal timeout is a Windows toast.
-          throw inner.type === "terminal" ? new UnconfirmedDeliveryError(message) : new Error(message);
-        }
-        throw error;
-      } finally {
-        clearTimeout(timerId);
-        combined.removeEventListener("abort", onAbort);
-      }
-    },
-    dispose: () => inner.dispose(),
-  };
-}
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve();
-      return;
+      throw new Error(message);
+    } finally {
+      clearTimeout(timerId);
+      combined.removeEventListener("abort", onAbort);
     }
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    function onAbort(): void {
-      clearTimeout(timer);
-      resolve();
-    }
-    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
-/**
- * Bounded retry with exponential backoff.
- *
- * An already aborted outer signal stops the loop immediately (the user is gone and waiting would
- * be pointless), and each failed attempt writes a structured record so "broken channel" can be
- * told apart from "transient network failure".
- */
+/** Bounded exponential backoff. Count a retry only when it actually starts. */
 export function withRetry(
   inner: Notifier,
   options: { maxRetries: Numberish; retryDelayMs?: Numberish; log?: Logger },
 ): Notifier {
-  return {
-    id: inner.id,
-    type: inner.type,
-    validate: (raw) => inner.validate(raw),
-    ...keepOptional(inner),
-    async send(req, signal) {
-      const maxRetries = Math.floor(resolveNumber(options.maxRetries, 0));
-      const baseDelay = resolveNumber(options.retryDelayMs, 250);
-      let lastError: unknown;
-      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-        if (signal.aborted) break;
-        try {
-          await inner.send(req, signal);
-          return;
-        } catch (error) {
-          lastError = error;
-          options.log?.record({
-            event: "delivery_retry",
-            providerId: inner.id,
-            kind: req.kind,
-            dedupeKey: req.dedupeKey,
-            attempt: attempt + 1,
-            maxRetries,
-            error: redact(describe(error)),
-          });
-          if (error instanceof UnconfirmedDeliveryError || attempt === maxRetries) break;
-          await sleep(baseDelay * 2 ** attempt, signal);
-        }
+  return decorate(inner, async (req, signal, delivery) => {
+    const maxRetries = Math.floor(resolveNumber(options.maxRetries, 0));
+    const baseDelay = resolveNumber(options.retryDelayMs, 250);
+    if (signal.aborted) {
+      delivery?.onAttempts?.(0);
+      throw new Error("投递已取消");
+    }
+    for (let attempt = 1; ; attempt += 1) {
+      delivery?.onAttempts?.(attempt);
+      try {
+        await inner.send(req, signal, delivery);
+        return;
+      } catch (error) {
+        if (signal.aborted || attempt > maxRetries || delivery?.canRetry?.() === false) throw error;
+        if (error instanceof UnconfirmedDeliveryError || (error instanceof HttpDeliveryError && !error.retryable)) throw error;
+        await sleep(baseDelay * 2 ** (attempt - 1), undefined, { signal });
+        signal.throwIfAborted();
+        if (delivery?.canRetry?.() === false) throw error;
+        options.log?.record({
+          event: "delivery_retry",
+          providerId: inner.id,
+          kind: req.kind,
+          dedupeKey: req.dedupeKey,
+          attempt: attempt + 1,
+          maxRetries,
+          error: deliveryFailure(error).message,
+        });
       }
-      throw lastError ?? new Error("投递已取消");
-    },
-    dispose: () => inner.dispose(),
-  };
+    }
+  });
 }
 
-/**
- * Circuit breaking after consecutive failures.
- *
- * `failures <= 0` disables it. While open it throws instead of skipping silently, because the
- * tripped state has to be visible in the status counters and the last error. One attempt is let
- * through after `cooldownMs` (half-open): success resets the breaker, failure trips it again.
- */
-export function withCircuitBreaker(
-  inner: Notifier,
-  options: { failures: Numberish; cooldownMs?: Numberish; now?: () => number; log?: Logger },
-): Notifier {
-  let consecutiveFailures = 0;
-  let openUntil = 0;
-  const now = options.now ?? (() => Date.now());
+interface CircuitState {
+  consecutiveFailures: number;
+  openUntil?: number;
+  probing?: boolean;
+}
 
-  return {
-    id: inner.id,
-    type: inner.type,
-    validate: (raw) => inner.validate(raw),
-    ...keepOptional(inner),
-    async send(req, signal) {
-      const threshold = Math.floor(resolveNumber(options.failures, 0));
-      const cooldownMs = resolveNumber(options.cooldownMs, 30000);
-      const nowMs = now();
-      if (threshold > 0 && openUntil > nowMs) {
-        const waitMs = openUntil - nowMs;
+interface CircuitOptions {
+  failures: Numberish;
+  cooldownMs?: Numberish;
+  now?: () => number;
+  log?: Logger;
+}
+
+/** The breaker counts failed deliveries, not individual retries. */
+function createCircuit() {
+  let state: CircuitState = { consecutiveFailures: 0 };
+  return async function send(
+    inner: Notifier, options: CircuitOptions, req: NotificationRequest, signal: AbortSignal, delivery?: DeliveryOptions,
+  ): Promise<void> {
+    const now = options.now ?? Date.now;
+    const threshold = Math.floor(resolveNumber(options.failures, 0));
+    if (!threshold) {
+      state = { consecutiveFailures: 0 };
+      return inner.send(req, signal, delivery);
+    }
+    if (signal.aborted) {
+      delivery?.onAttempts?.(0);
+      throw new Error("投递已取消");
+    }
+    const cooldownMs = resolveNumber(options.cooldownMs, 30000);
+    // Opening replaces the state. Earlier in-flight calls can still finish for their own
+    // callers, but cannot close, extend or reopen a newer circuit.
+    const current = state;
+    const { openUntil } = current;
+    const probe = openUntil !== undefined;
+    if (probe) {
+      const waitMs = Math.max(0, openUntil - now());
+      if (waitMs > 0 || current.probing) {
+        delivery?.onAttempts?.(0);
         options.log?.record({
           event: "circuit_open_skip",
           providerId: inner.id,
           kind: req.kind,
-          consecutiveFailures,
+          consecutiveFailures: current.consecutiveFailures,
           waitMs,
         });
-        throw new Error(`渠道已熔断（连续 ${consecutiveFailures} 次失败，${Math.ceil(waitMs / 1000)}s 后再试）`);
+        if (current.probing) throw new Error("渠道已熔断（正在探测恢复情况）");
+        throw new Error(`渠道已熔断（连续 ${current.consecutiveFailures} 次失败，${Math.ceil(waitMs / 1000)}s 后再试）`);
       }
-      try {
-        await inner.send(req, signal);
-        consecutiveFailures = 0;
-        openUntil = 0;
-      } catch (error) {
-        consecutiveFailures += 1;
-        if (threshold > 0 && consecutiveFailures >= threshold) {
-          openUntil = nowMs + cooldownMs;
-          options.log?.record({
-            event: "circuit_open",
-            providerId: inner.id,
-            consecutiveFailures,
-            cooldownMs,
-          });
-        }
-        throw error;
+      current.probing = true;
+    }
+    try {
+      await inner.send(req, signal, {
+        ...delivery,
+        canRetry: () => !probe && state === current && delivery?.canRetry?.() !== false,
+      });
+      if (state !== current) return;
+      if (probe) state = { consecutiveFailures: 0 };
+      else current.consecutiveFailures = 0;
+    } catch (error) {
+      if (state !== current) throw error;
+      current.consecutiveFailures += 1;
+      const { consecutiveFailures } = current;
+      if (probe || consecutiveFailures >= threshold) {
+        state = { consecutiveFailures, openUntil: now() + cooldownMs };
+        options.log?.record({ event: "circuit_open", providerId: inner.id, consecutiveFailures, cooldownMs });
       }
-    },
-    dispose: () => inner.dispose(),
+      throw error;
+    }
   };
 }
 
-/**
- * Outbound redaction.
- *
- * A channel may put URLs, response fragments or raw credentials into an error message; this is
- * the last gate, so any text crossing out of the provider layer passes `redact()` first.
- */
+export function withCircuitBreaker(inner: Notifier, options: CircuitOptions): Notifier {
+  const send = createCircuit();
+  return decorate(inner, (...args) => send(inner, options, ...args));
+}
+
+/** Redact diagnostics without discarding the retry classification. */
 export function withRedaction(inner: Notifier, options: { log?: Logger } = {}): Notifier {
-  return {
-    id: inner.id,
-    type: inner.type,
-    validate: (raw) => inner.validate(raw),
-    ...keepOptional(inner),
-    async send(req, signal) {
-      try {
-        await inner.send(req, signal);
-      } catch (error) {
-        const safe = redact(describe(error));
-        options.log?.record({ event: "delivery_error_redacted", providerId: inner.id, error: safe });
-        throw new Error(safe);
-      }
-    },
-    dispose: () => inner.dispose(),
-  };
+  return decorate(inner, async (req, signal, delivery) => {
+    try {
+      await inner.send(req, signal, delivery);
+    } catch (error) {
+      const safe = deliveryFailure(error);
+      options.log?.record({ event: "delivery_error_redacted", providerId: inner.id, error: safe.message });
+      throw deliveryError(safe);
+    }
+  });
 }
 
 export interface ReliabilityOptions {
-  /** Per-attempt deadline; must be smaller than the outer timeout or a retry never gets a chance. */
   attemptTimeoutMs: number;
   maxRetries: number;
   retryDelayMs: number;
@@ -238,51 +197,18 @@ export interface ReliabilityOptions {
   breakerCooldownMs: number;
 }
 
-/**
- * The stack used by the assembly point: `redaction(circuit(retry(timeout(inner))))`.
- *
- * Order matters: the breaker sits outside the retry so one fully failed delivery counts as one
- * failure instead of one per attempt, and redaction is outermost so every exception is processed
- * before it leaves the provider layer.
- */
+/** Share only breaker state across deliveries; each retry loop keeps its own deadlines. */
 export function withReliability(
   notifier: Notifier,
   resolve: () => ReliabilityOptions,
   log?: Logger,
 ): Notifier {
-  const state: ReliabilityOptions = {
-    attemptTimeoutMs: 0,
-    maxRetries: 0,
-    retryDelayMs: 250,
-    breakerFailures: 0,
-    breakerCooldownMs: 30000,
-  };
-  const stack = withRedaction(
-    withCircuitBreaker(
-      withRetry(withTimeout(notifier, { timeoutMs: () => state.attemptTimeoutMs, log }), {
-        maxRetries: () => state.maxRetries,
-        retryDelayMs: () => state.retryDelayMs,
-        log,
-      }),
-      {
-        failures: () => state.breakerFailures,
-        cooldownMs: () => state.breakerCooldownMs,
-        log,
-      },
-    ),
-    { log },
-  );
-
-  return {
-    id: notifier.id,
-    type: notifier.type,
-    validate: (raw) => notifier.validate(raw),
-    ...keepOptional(notifier),
-    async send(req, signal) {
-      // Re-read the current options per delivery: `session_start` may have re-read the config.
-      Object.assign(state, resolve());
-      await stack.send(req, signal);
-    },
-    dispose: () => stack.dispose(),
-  };
+  const send = createCircuit();
+  const channel = decorate(notifier, (...args) => {
+    const { attemptTimeoutMs, maxRetries, retryDelayMs, breakerFailures, breakerCooldownMs } = resolve();
+    const timed = withTimeout(notifier, { timeoutMs: attemptTimeoutMs });
+    const attempts = withRetry(timed, { maxRetries, retryDelayMs, log });
+    return send(attempts, { failures: breakerFailures, cooldownMs: breakerCooldownMs, log }, ...args);
+  });
+  return withRedaction(channel, { log });
 }

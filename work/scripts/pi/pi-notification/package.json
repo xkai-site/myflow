@@ -1,6 +1,6 @@
 {
   "name": "pi-notification",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Pi extension: settled-run notifications and read-only HTTP message API",
   "type": "module",
   "license": "MIT",
@@ -49,7 +49,7 @@
     "undici": "8.12.4"
   },
   "devDependencies": {
-    "@earendil-works/pi-tui": "1.9.0",
+    "@earendil-works/pi-tui": "1.10.0",
     "@types/nodemailer": "^7.0.12"
   }
 }

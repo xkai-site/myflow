@@ -286,6 +286,80 @@ await step("withCircuitBreaker：连续 N 次失败后熔断、冷却后半开�
   assert.equal(calls, 9, "关闭熔断时不应拦截");
 });
 
+await step("熔断：慢失败后完整冷却、半开单次尝试、探测失败重置冷却", async () => {
+  let now = 0;
+  let calls = 0;
+  const probe = Promise.withResolvers();
+  const signal = new AbortController().signal;
+  const inner = {
+    id: "slow", type: "webhook",
+    async send() {
+      calls++;
+      if (calls === 4) return probe.promise;
+      if (calls > 4) return;
+      now += 30_000;
+      throw new decorators.UnconfirmedDeliveryError("timeout");
+    },
+  };
+  const retry = decorators.withRetry(inner, { maxRetries: 1, retryDelayMs: 0 });
+  const breaker = decorators.withCircuitBreaker(retry, { failures: 3, cooldownMs: 30_000, now: () => now });
+  const send = () => breaker.send(request(), signal);
+  for (let i = 0; i < 3; i++) await assert.rejects(send(), /timeout/);
+  await assert.rejects(send(), /熔断/);
+  now += 29_999;
+  await assert.rejects(send(), /熔断/);
+  assert.equal(calls, 3);
+  now++;
+  const first = send();
+  await Promise.all(Array.from({ length: 5 }, () => assert.rejects(send(), /探测/)));
+  assert.equal(calls, 4);
+  now += 10_000;
+  probe.reject(new Error("failed probe"));
+  await assert.rejects(first, /failed probe/);
+  now += 29_999;
+  await assert.rejects(send(), /熔断/);
+  assert.equal(calls, 4, "半开探测失败不能内部重试");
+  now++;
+  await send();
+  await send();
+  assert.equal(calls, 6);
+});
+
+await step("熔断：迟到的成功不能提前恢复，迟到的失败不能延长冷却或重新熔断", async () => {
+  let now = 0;
+  let calls = 0;
+  const oldSuccess = Promise.withResolvers();
+  const oldFailure = Promise.withResolvers();
+  const afterRecovery = Promise.withResolvers();
+  const breaker = decorators.withCircuitBreaker({
+    id: "late", type: "test",
+    async send() {
+      calls++;
+      if (calls === 1) return oldSuccess.promise;
+      if (calls === 2) return oldFailure.promise;
+      if (calls === 3) return afterRecovery.promise;
+      if (calls === 4) throw new Error("trip");
+    },
+  }, { failures: 1, cooldownMs: 100, now: () => now });
+  const send = () => breaker.send(request(), new AbortController().signal);
+  const pendingSuccess = send();
+  const pendingFailure = send();
+  const pendingAfterRecovery = send();
+  await assert.rejects(send(), /trip/);
+  now = 50;
+  oldSuccess.resolve();
+  await pendingSuccess;
+  await assert.rejects(send(), /熔断/);
+  oldFailure.reject(new Error("old failure"));
+  await assert.rejects(pendingFailure, /old failure/);
+  now = 100;
+  await send();
+  afterRecovery.reject(new Error("after recovery"));
+  await assert.rejects(pendingAfterRecovery, /after recovery/);
+  await send();
+  assert.equal(calls, 6);
+});
+
 await step("withTimeout：内层无视 signal 也会被自己的 deadline 打断", async () => {
   const hanging = {
     id: "hang",
@@ -369,6 +443,34 @@ await step("withReliability：每次尝试有自己的 deadline，重试才真�
   assert.equal(log.records.filter((row) => row.event === "delivery_retry").length, 1);
   // The breaker sits outside the retry, so one fully failed delivery counts as one failure.
   assert.equal(log.records.filter((row) => row.event === "circuit_open").length, 0);
+});
+
+await step("人员外发超时结果不明、总预算在退避中用尽时均不重发", async () => {
+  for (const type of ["webhook", "email"]) {
+    const log = trackingLog();
+    let calls = 0;
+    const stack = decorators.withReliability({
+      id: type, type,
+      async send() {
+        calls++;
+        return new Promise(() => {});
+      },
+    }, () => ({ attemptTimeoutMs: 10, maxRetries: 2, retryDelayMs: 1, breakerFailures: 1, breakerCooldownMs: 30000 }), log);
+    await assert.rejects(stack.send(request(), new AbortController().signal), error => {
+      assert.ok(error instanceof decorators.UnconfirmedDeliveryError);
+      assert.match(error.message, /超时.*结果未知/);
+      return true;
+    });
+    assert.equal(calls, 1);
+    assert.ok(!log.records.some(row => row.event === "delivery_retry"));
+  }
+  const log = trackingLog();
+  const counts = [];
+  const failing = { id: "backoff", type: "webhook", async send() { throw new Error("network"); } };
+  const retry = decorators.withRetry(failing, { maxRetries: 2, retryDelayMs: 1000, log });
+  await assert.rejects(retry.send(request(), AbortSignal.timeout(10), { onAttempts: n => counts.push(n) }));
+  assert.deepEqual(counts, [1]);
+  assert.ok(!log.records.some(row => row.event === "delivery_retry"));
 });
 
 await step("渠道契约：validate/format/dispose 都透传（渠道替换不改调用点）", async () => {

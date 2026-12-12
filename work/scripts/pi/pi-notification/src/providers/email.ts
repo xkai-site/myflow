@@ -1,4 +1,5 @@
 import { emailContent } from "../content.ts";
+import { UnconfirmedDeliveryError } from "../delivery-error.ts";
 import { singleLine } from "../log.ts";
 import type { Logger, Notifier, NotificationRequest } from "../types.ts";
 import { createMailSender, type MailSender } from "../mail/sender.ts";
@@ -70,6 +71,7 @@ export function createEmailNotifier(
       acceptedByKey.set(req.dedupeKey, accepted); // refresh insertion order for bounded eviction
       while (acceptedByKey.size > MAX_DEDUPE_KEYS) acceptedByKey.delete(acceptedByKey.keys().next().value!);
       let failed = 0;
+      let unconfirmed = false;
       const failureCodes = new Set<string>();
       let credentialIssue: CredentialIssue | undefined;
       for (const recipient of parsed.to) {
@@ -81,6 +83,7 @@ export function createEmailNotifier(
           deps.receipts?.onAccepted(recipient);
         } catch (error) {
           failed += 1;
+          if (error instanceof UnconfirmedDeliveryError) unconfirmed = true;
           if (error instanceof SmtpCredentialError) {
             credentialIssue ??= error.issue;
             continue;
@@ -100,7 +103,8 @@ export function createEmailNotifier(
           ...(codes.length ? { smtpCodes: codes } : {}),
           ...(credentialIssue ? { credentialCode: credentialIssue.code, credentialStage: credentialIssue.stage } : {}),
         });
-        throw new Error(`邮箱发送失败（${failed} 个收件人发送未成功或结果未确认）${codes.length ? `，SMTP 错误代码：${codes.join(",")}` : ""}${credentialIssue ? `。 ${credentialIssue.message}` : ""}`);
+        const message = `邮箱发送失败（${failed} 个收件人发送未成功或结果未确认）${codes.length ? `，SMTP 错误代码：${codes.join(",")}` : ""}${credentialIssue ? `。 ${credentialIssue.message}` : ""}`;
+        throw unconfirmed ? new UnconfirmedDeliveryError(`${message}，结果未知，不再重试`) : new Error(message);
       }
       acceptedByKey.delete(req.dedupeKey);
     },

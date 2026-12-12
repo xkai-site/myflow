@@ -1,5 +1,6 @@
 import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { deliveryError, type DeliveryFailure, UnconfirmedDeliveryError } from "./delivery-error.ts";
 import { deliveryPolicy, type WebhookProxy } from "./delivery-policy.ts";
 import { validateHttpOptions, type HttpOptions } from "./providers/http.ts";
 import { MAX_MAIL_CONTENT_BYTES, validateEmailOptions } from "./providers/email.ts";
@@ -9,7 +10,7 @@ export type Attempt =
   | { type: "webhook"; id: string; options: HttpOptions; request: NotificationRequest }
   | { type: "email"; id: string; options: Record<string, unknown>; request: NotificationRequest; timeoutMs: number; accepted: string[] };
 export type WorkerAttempt = Attempt & { proxy?: WebhookProxy };
-export type AttemptResult = { event: "done"; error?: string };
+export type AttemptResult = { event: "done"; error?: DeliveryFailure };
 export type Reply = AttemptResult | { event: "accepted"; recipient: string } |
   { event: "log"; level: LogLevel; message: string; data?: Record<string, unknown> } |
   { event: "record"; data: Record<string, unknown> };
@@ -32,8 +33,8 @@ export async function sendOutsidePi(attempt: Attempt, signal: AbortSignal, log: 
       child.once("error", () => reject(new Error("无法启动通知投递进程")));
       child.once("close", code => {
         if (signal.aborted) reject(signal.reason);
-        else if (code !== 0 || !result) reject(new Error("通知投递进程中断，发送结果未知"));
-        else if (result.error !== undefined) reject(new Error(result.error));
+        else if (code !== 0 || !result) reject(new UnconfirmedDeliveryError("通知投递进程中断，发送结果未知"));
+        else if (result.error !== undefined) reject(deliveryError(result.error));
         else resolve();
       });
       child.on("message", (reply: Reply) => {

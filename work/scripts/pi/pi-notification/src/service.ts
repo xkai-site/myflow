@@ -195,6 +195,7 @@ export function createService(options: ServiceOptions): NotificationService {
           const limit = blocked();
           if (limit || signal.aborted) return { providerId, ok: false, skipped: true, attempts: 0, error: limit === "silenced" ? "本对话已强制静默" : limit === "disabled" ? "提醒总开关已关闭" : "发送已取消", durationMs: 0 };
           const channelStarted = now();
+          let attempts = 0;
           try {
             const notifier = notifierFor(providerId);
             const unavailable = notifier.skipped ?? (testRequests.has(req) ? notifier.validate(providersById().get(providerId)?.options ?? {}) : undefined);
@@ -202,11 +203,12 @@ export function createService(options: ServiceOptions): NotificationService {
             // Project at delivery time: queued full content cannot reach other providers,
             // or email if the user has since switched back to brief.
             const content = !details || (notifier.type === "email" && config.content.mode === "full") ? req : brief;
-            await notifier.send(content, signal);
-            return { providerId, ok: true, attempts: 1, durationMs: now() - channelStarted };
+            attempts = 1; // Undecorated notifiers send exactly once.
+            await notifier.send(content, signal, { onAttempts: count => { attempts = count; } });
+            return { providerId, ok: true, attempts, durationMs: now() - channelStarted };
           } catch (error) {
             return {
-              providerId, ok: false, attempts: 1,
+              providerId, ok: false, attempts,
               error: sanitizeError(error instanceof Error ? error.message : String(error)),
               durationMs: now() - channelStarted,
             };

@@ -1936,6 +1936,7 @@ await step("真实 Pi Webhook 代理：环境删除或替换后仍用原 CONNECT
 const hookRequests = [];
 const heldMachineRequest = Promise.withResolvers();
 let machineRequestHeld = false;
+let hookStatus = 202;
 const hookServer = http.createServer((req, res) => {
   let body = "";
   req.on("data", (chunk) => {
@@ -1948,8 +1949,8 @@ const hookServer = http.createServer((req, res) => {
       heldMachineRequest.resolve(res);
       return; // Hold only the old stream's first request; do not stall the new stream's teardown.
     }
-    res.writeHead(202, { "content-type": "text/plain" });
-    res.end("accepted");
+    res.writeHead(hookStatus, { "content-type": "text/plain" });
+    res.end(hookStatus === 202 ? "accepted" : "unauthorized");
   });
 });
 await new Promise((resolve) => hookServer.listen(0, "127.0.0.1", resolve));
@@ -2006,8 +2007,22 @@ await step("M1 webhook 端到端：真实 POST + HMAC 签名 + 日志不复现 q
   assert.equal(record.signed, true);
   assert.equal(record.url, `http://127.0.0.1:${hookPort}/hook`, "日志应丢弃 query（常被用来传 token）");
   assert.ok(!JSON.stringify(readJsonl(webhookHost.pluginFile)).includes(WEBHOOK_SECRET), "日志里出现了密钥明文");
+});
 
-  await webhookHost.useModel("probe-fake", "fake-model");
+await step("M1.1 宿主加载器和投递进程之间保留 401 分类，不重复 POST", async () => {
+  const before = hookRequests.length;
+  hookStatus = 401;
+  try {
+    const { deliveries } = await promptForReceipts(webhookHost, 1);
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].ok, false);
+    assert.match(deliveries[0].error, /401/);
+    assert.equal(deliveries[0].attempts, 1);
+    assert.equal(hookRequests.length - before, 1);
+  } finally {
+    hookStatus = 202;
+    await webhookHost.useModel("probe-fake", "fake-model");
+  }
 });
 
 await step("M2 非法 webhook 配置降级为 noop，绝不发到错地方", async () => {

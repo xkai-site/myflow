@@ -2,6 +2,7 @@ import { lookup as systemLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import nodemailer from "nodemailer";
 import type SMTPTransport from "nodemailer/lib/smtp-transport/index.js";
+import { UnconfirmedDeliveryError } from "../delivery-error.ts";
 import type { MailMessage, MailSender } from "./sender.ts";
 import type { CredentialIssue, QqCredentials } from "./credentials.ts";
 export { QQ_AUTH_ENV } from "./credentials.ts";
@@ -119,6 +120,7 @@ export function createQqSmtpSender(
       if (credential.value === undefined) throw new SmtpCredentialError(credential.issue);
       const auth = credential.value;
       let transport: SmtpTransportLike | undefined;
+      let awaitingReceipt = false;
       let onAbort: (() => void) | undefined;
       try {
         const host = await resolveSmtpAddress(signal, Math.min(timeout, MAX_DNS_LOOKUP_TIMEOUT_MS), lookup);
@@ -144,14 +146,22 @@ export function createQqSmtpSender(
         });
         if (signal.aborted) onAbort?.();
         if (signal.aborted) throw new Error(abortCode(signal));
-        const sending = transport.sendMail(message);
-        const info = await Promise.race([sending, aborted]);
+        awaitingReceipt = true;
+        const info = await Promise.race([transport.sendMail(message), aborted]);
         const accepted = Array.isArray(info.accepted) && info.accepted.length > 0;
         const rejected = Array.isArray(info.rejected) && info.rejected.length > 0;
-        if (!accepted || rejected) throw smtpFailure("SMTP_RECIPIENT_REJECTED");
+        if (accepted === rejected) throw smtpFailure("SMTP_RECEIPT_UNKNOWN");
+        awaitingReceipt = false;
+        if (rejected) throw smtpFailure("SMTP_RECIPIENT_REJECTED");
       } catch (error) {
         if (signal.aborted) throw new Error(abortCode(signal));
-        throw new Error(`QQ SMTP 发送失败 (${safeCode(error)})`);
+        const message = `QQ SMTP 发送失败 (${safeCode(error)})`;
+        // Once handed to Nodemailer, a lost reply is not evidence that SMTP rejected the mail.
+        const response = (error as { responseCode?: unknown })?.responseCode;
+        if (awaitingReceipt && !(typeof response === "number" && response >= 400 && response < 600)) {
+          throw new UnconfirmedDeliveryError(message);
+        }
+        throw new Error(message);
       } finally {
         if (onAbort) signal.removeEventListener("abort", onAbort);
         transport?.close?.();

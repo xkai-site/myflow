@@ -1,6 +1,6 @@
 import { POLICY_ERROR } from "./delivery-policy.ts";
 import type { AttemptResult, Reply, WorkerAttempt } from "./delivery-process.ts";
-import { sanitizeError } from "./log.ts";
+import { deliveryFailure } from "./delivery-error.ts";
 import type { Logger } from "./types.ts";
 
 const controller = new AbortController();
@@ -56,7 +56,7 @@ if (process.send) {
       await deliver(attempt);
       result = { event: "done" };
     } catch (error) {
-      result = { event: "done", error: sanitizeError(error instanceof Error ? error.message : error) };
+      result = { event: "done", error: deliveryFailure(error) };
     }
     // Wait for the receipt before exiting; no idle HTTP connection or resolver can keep the child alive.
     process.send!(result, error => process.exit(error ? 1 : 0));

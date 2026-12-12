@@ -175,6 +175,13 @@ export interface NotificationRequest {
   };
 }
 
+export interface DeliveryOptions {
+  /** Report actual channel calls for this delivery, including zero on circuit rejection. */
+  onAttempts?(count: number): void;
+  /** Circuit admission is rechecked after backoff; probes cannot retry. */
+  canRetry?(): boolean;
+}
+
 export interface Notifier {
   readonly id: string;
   readonly type: string;
@@ -185,7 +192,7 @@ export interface Notifier {
   /** Optional channel-specific payload; falls back to the generic title/body. */
   format?(req: NotificationRequest): unknown;
   /** One delivery attempt. Must honour `signal` and must not retry: retries live in a decorator. */
-  send(req: NotificationRequest, signal: AbortSignal): Promise<void>;
+  send(req: NotificationRequest, signal: AbortSignal, options?: DeliveryOptions): Promise<void>;
   /** Idempotent release; must not depend on Pi's `ctx`. */
   dispose(): Promise<void>;
 }
