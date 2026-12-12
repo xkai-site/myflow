@@ -45,7 +45,7 @@ try {
   const ai: typeof import("@earendil-works/pi-ai") = await import(pathToFileURL(path.resolve(path.dirname(sdkEntry), "../../pi-ai/dist/index.js")).href);
   const hostPackage = JSON.parse(readFileSync(path.join(path.dirname(sdkEntry), "..", "package.json"), "utf8"));
   console.log(`Host: Pi ${hostPackage.version}, ${process.version}, ${process.platform}`);
-  assert.equal(hostPackage.version, "1.9.0", "Host regression tests require the exact Pi 1.9.0 SDK");
+  assert.equal(hostPackage.version, "1.10.0", "Host regression tests require the exact Pi 1.10.0 SDK");
 
   if (existsSync(installed)) {
     assert.equal(readFileSync(installed, "utf8"), readFileSync(source, "utf8"));

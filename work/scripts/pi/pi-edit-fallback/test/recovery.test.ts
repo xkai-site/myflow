@@ -229,6 +229,60 @@ test("duplicate detection can span multiple text blocks; never reads image data 
   assert.equal(enhanceEditFailure(event("", { content: [] })), undefined);
 });
 
+test("long edit errors require an exact diagnostic, even at the end of the message", () => {
+  const prefix = "Found 1 occurrence of oldText. Found 12 occurrences of a pattern. oldText is not empty.\n".repeat(4096);
+  assert.equal(enhanceEditFailure(event(`${prefix}Found 2 occurrences of edits[xyz]`)), undefined);
+  const original = event(`${prefix}Found 12 occurrences of edits[27]`);
+  const result = enhanceEditFailure(original);
+  assert.equal(result?.content?.[0], original.content[0]);
+  assert.deepEqual(result?.content?.[1], { type: "text", text: EDIT_RECOVERY });
+});
+
+test("text block boundaries separate words instead of creating diagnostic tokens", () => {
+  const content: ToolResultEvent["content"] = [
+    { type: "text", text: "Found 1" },
+    { type: "text", text: "2 occurrences of oldText" },
+  ];
+  assert.equal(enhanceEditFailure(event("", { content })), undefined);
+});
+
+test("a separate recovery marker before or after a diagnostic prevents another hint", () => {
+  const marker = { type: "text" as const, text: "Previous Edit recovery: shortened" };
+  const diagnostic = { type: "text" as const, text: duplicate };
+  for (const content of [[marker, diagnostic], [diagnostic, marker]]) {
+    assert.equal(enhanceEditFailure(event("", { content })), undefined);
+  }
+});
+
+test("repeated rendering of a split diagnostic hides only the exact hint and retains model metadata", () => {
+  const original = event("", {
+    content: [
+      { type: "text", text: "Found 23 occurrences" },
+      { type: "image", data: "ignored", mimeType: "image/png" },
+      { type: "text", text: "of edits[17]" },
+    ],
+    details: { file: "sample.txt" },
+    structuredContent: { count: 23 },
+  });
+  const enhanced = enhanceEditFailure(original);
+  assert.ok(enhanced?.content);
+  const other = { type: "text" as const, text: `${EDIT_RECOVERY} (modified)` };
+  const result = Object.freeze({ ...enhanced, content: [...enhanced.content, other], details: enhanced.details });
+  Object.freeze(result.content);
+  const seen: Pick<ToolResultEvent, "content" | "details" | "structuredContent">[] = [];
+  const resolved = resolveEditRenderers("edit", () => renderers(seen))!;
+  for (const expanded of [false, true, false]) {
+    resolved.renderResult?.(result, { expanded, isPartial: false }, "theme" as never, { isError: true } as never);
+  }
+  assert.equal(seen.length, 3);
+  for (const displayed of seen) {
+    assert.deepEqual(displayed.content, [...original.content, other]);
+    assert.equal(displayed.details, original.details);
+    assert.equal(displayed.structuredContent, original.structuredContent);
+  }
+  assert.deepEqual(result.content, [...original.content, { type: "text", text: EDIT_RECOVERY }, other]);
+});
+
 test("is idempotent across handler chaining and repeated dispatch, with no cross-call state", () => {
   const original = event();
   const result = enhanceEditFailure(original)!;
