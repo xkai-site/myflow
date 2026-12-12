@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.2]
+
+### Changed
+
+- 同一会话并发运行 `/usage-openai` 时，每次仍向 Pi 读取登录凭据。账号和访问令牌都相同的查询共享尚未结束的用量请求，各自显示结果。请求结束后不缓存结果，后台预热仍独立采样。
+- 兼容性回归基线更新至 Pi 1.10.0，未增加精确版本要求。后台预热仍只使用内建的 GPT-6 Luna，不会切换到新增的 GPT-6.3 Astra。
+
+### Fixed
+
+- 多次查询共用一个进度提示，直到最后一次查询结束才清除，避免部分查询先结束时提示提前消失。
+
 ## [0.4.1]
 
 ### Changed

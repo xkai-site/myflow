@@ -1,6 +1,6 @@
 {
   "name": "pi-usage-openai",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Pi extension for OpenAI/Codex usage and independent quota warmup",
   "type": "module",
   "license": "MIT",

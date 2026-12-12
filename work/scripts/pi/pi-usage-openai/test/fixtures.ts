@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import type { queryCodexUsage } from "../extensions/usage-service.ts";
+import type { usageAuth } from "../extensions/usage-service.ts";
 
-type Registry = Parameters<typeof queryCodexUsage>[0];
+type Registry = Parameters<typeof usageAuth>[0];
 type AuthLookup = Registry["getProviderAuth"];
 
 export function codexToken(accountId: string): string {

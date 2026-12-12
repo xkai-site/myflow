@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { fetchCodexUsage, parseCodexUsage, type UsageFetch } from "./codex-usage.ts";
+import { fetchCodexUsage, parseCodexUsage, type CodexUsageResponse, type UsageFetch } from "./codex-usage.ts";
 
 export const PROVIDER = "openai-codex";
 const LOGIN_HINT = "请在 Pi 中运行 /login，选择 openai-codex 登录。";
@@ -64,13 +64,33 @@ export async function usageAuth(registry: UsageAuthRegistry) {
   return { accessToken, accountId, account: accountKey(accountId) };
 }
 
-export async function queryCodexUsage(registry: UsageAuthRegistry, fetchImpl?: UsageFetch, signal?: AbortSignal) {
+type PendingQueries = Map<string, Promise<CodexUsageResponse>>;
+
+/** 仅供同一会话的手工查询使用。预热观测必须独立采样。 */
+export function createUsageQuery(signal: AbortSignal, fetchImpl?: UsageFetch) {
+  const inFlight: PendingQueries = new Map();
+  return (registry: UsageAuthRegistry) => queryCodexUsage(registry, fetchImpl, signal, inFlight);
+}
+
+export async function queryCodexUsage(registry: UsageAuthRegistry, fetchImpl?: UsageFetch, signal?: AbortSignal, inFlight?: PendingQueries) {
   signal?.throwIfAborted();
-  const { accessToken, accountId } = await usageAuth(registry);
-  // Pi may intentionally settle a started OAuth rotation after the session closes.
-  // That must not authorize another network request from this session.
+  const { accessToken, accountId, account } = await usageAuth(registry);
+  // Pi 会完成已开始的 OAuth 轮换，但会话关闭后不得再查询或加入在途请求。
   signal?.throwIfAborted();
-  return fetchCodexUsage(accessToken, accountId, fetchImpl, signal);
+  if (!inFlight) return fetchCodexUsage(accessToken, accountId, fetchImpl, signal);
+
+  const tokenDigest = createHash("sha256").update(accessToken).digest("hex");
+  const key = `${account}:${tokenDigest}`;
+  const pending = inFlight.get(key);
+  if (pending) return pending;
+
+  const request = fetchCodexUsage(accessToken, accountId, fetchImpl, signal);
+  inFlight.set(key, request);
+  try {
+    return await request;
+  } finally {
+    inFlight.delete(key);
+  }
 }
 
 export async function observeUsage(auth: Awaited<ReturnType<typeof usageAuth>>, fetchImpl?: UsageFetch) {

@@ -1,36 +1,53 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { formatCodexUsage, parseCodexUsage } from "./codex-usage.ts";
-import { queryCodexUsage } from "./usage-service.ts";
+import { createUsageQuery } from "./usage-service.ts";
+
+function startProgress(ui: ExtensionUIContext, signal: AbortSignal) {
+  const widgetKey = "usage-openai-progress";
+  const frames = ["|", "/", "-", "\\"];
+  let frame = 0;
+  const update = () => {
+    ui.setWidget(widgetKey, [`正在查询 OpenAI 用量 ${frames[frame]}`]);
+    frame = (frame + 1) % frames.length;
+  };
+  update();
+  const timer = setInterval(update, 180);
+  return () => {
+    clearInterval(timer);
+    if (!signal.aborted) ui.setWidget(widgetKey, undefined);
+  };
+}
+
+interface ActiveUsage {
+  query: ReturnType<typeof createUsageQuery>;
+  pending: number;
+  stopProgress?: () => void;
+}
 
 export default function (pi: ExtensionAPI) {
-  const animations = new Set<ReturnType<typeof setInterval>>();
+  const active = new Map<string | ExtensionCommandContext, ActiveUsage>();
   const session = new AbortController();
   const isClosed = () => session.signal.aborted;
   pi.on("session_shutdown", () => {
     session.abort();
-    for (const animation of animations) clearInterval(animation);
-    animations.clear();
+    for (const usage of active.values()) usage.stopProgress?.();
+    active.clear();
   });
 
   pi.registerCommand("usage-openai", {
     description: "查询当前 Codex / ChatGPT 账号的用量和重置时间",
     handler: async (_args, ctx) => {
       if (isClosed()) return;
-      const widgetKey = "usage-openai-progress";
-      const frames = ["|", "/", "-", "\\"];
-      let frame = 0;
-      let animation: ReturnType<typeof setInterval> | undefined;
+      const key = ctx.sessionManager?.getSessionId() ?? ctx;
+      let usage = active.get(key);
+      if (!usage) {
+        usage = { query: createUsageQuery(session.signal), pending: 0 };
+        active.set(key, usage);
+      }
+      usage.pending++;
       try {
-        if (ctx.hasUI) {
-          const updateProgress = () => {
-            ctx.ui.setWidget(widgetKey, [`正在查询 OpenAI 用量 ${frames[frame]}`]);
-            frame = (frame + 1) % frames.length;
-          };
-          updateProgress();
-          animation = setInterval(updateProgress, 180);
-          animations.add(animation);
-        }
-        const response = await queryCodexUsage(ctx.modelRegistry, undefined, session.signal);
+        if (ctx.hasUI) usage.stopProgress ??= startProgress(ctx.ui, session.signal);
+        const response = await usage.query(ctx.modelRegistry);
         if (!isClosed()) ctx.ui.notify(formatCodexUsage(parseCodexUsage(response)), "info");
       } catch (error) {
         if (!isClosed()) {
@@ -38,11 +55,11 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify(message, "error");
         }
       } finally {
-        if (animation) {
-          clearInterval(animation);
-          animations.delete(animation);
+        usage.pending--;
+        if (usage.pending === 0 && !isClosed()) {
+          active.delete(key);
+          usage.stopProgress?.();
         }
-        if (!isClosed() && ctx.hasUI) ctx.ui.setWidget(widgetKey, undefined);
       }
     },
   });
