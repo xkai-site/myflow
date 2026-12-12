@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { svgXml } from './advanced-fixtures.ts';
+import { imageFixtures } from './image-fixtures.ts';
 
 /** Real files and real Pi OSC 8 decoding. No auth/fetch or external viewers. */
 export async function runHistorySecurityHostChecks({ t, jiti, sdk, dir, themeModule }) {
@@ -174,22 +175,109 @@ export async function runHistorySecurityHostChecks({ t, jiti, sdk, dir, themeMod
    }
   });
 
-  await t.test('history security: bounded descriptor reads reject growth and close the file even on failure', async () => {
-   const p = write('growing.svg', svg), realOpen = fs.openSync, realRead = fs.readSync, realClose = fs.closeSync;
-   let tracked, reads = 0, closes = 0, maximumRead = 0;
-   const opens = t.mock.method(fs, 'openSync', function(filePath, ...args) { const fd = realOpen.call(this, filePath, ...args); if (filePath === p) tracked = fd; return fd; });
-   const reading = t.mock.method(fs, 'readSync', function(fd, buffer, offset, length, position) {
-    if (fd === tracked) { if (reads++ === 0) fs.appendFileSync(p, Buffer.alloc(1024 * 1024, 32)); maximumRead = Math.max(maximumRead, length); }
-    return realRead.call(this, fd, buffer, offset, length, position);
+  for (const [name, bytes, mimeType, limit] of [['growing.svg', svg, 'image/svg+xml', svg.length + 1], ['growing.png', png, 'image/png', 12]]) {
+   await t.test(`history security: bounded text reads reject growth and close ${name} even on failure`, async () => {
+    const p = write(name, bytes), realOpen = fs.openSync, realRead = fs.readSync, realClose = fs.closeSync;
+    let tracked, reads = 0, closes = 0, maximumRead = 0;
+    const opens = t.mock.method(fs, 'openSync', function(filePath, ...args) { const fd = realOpen.call(this, filePath, ...args); if (filePath === p) tracked = fd; return fd; });
+    const reading = t.mock.method(fs, 'readSync', function(fd, buffer, offset, length, position) {
+     if (fd === tracked) { if (reads++ === 0) fs.appendFileSync(p, Buffer.alloc(1024 * 1024, 32)); maximumRead = Math.max(maximumRead, length); }
+     return realRead.call(this, fd, buffer, offset, length, position);
+    });
+    const closing = t.mock.method(fs, 'closeSync', function(fd) { if (fd === tracked) closes++; return realClose.call(this, fd); });
+    syncBuiltinESMExports();
+    try {
+     const { createResultView: checkedView } = await jiti.import('../src/result-view.ts');
+     check(entry(p, mimeType), false, { images: null }, checkedView);
+    } finally { opens.mock.restore(); reading.mock.restore(); closing.mock.restore(); syncBuiltinESMExports(); }
+    assert.ok(reads > 0); assert.equal(closes, 1); assert.equal(maximumRead, limit);
+    assert.equal(fs.statSync(p).size, bytes.length + 1024 * 1024, 'view must not truncate the changed file');
    });
-   const closing = t.mock.method(fs, 'closeSync', function(fd) { if (fd === tracked) closes++; return realClose.call(this, fd); });
+  }
+
+  await t.test('text history reads at most 240 bytes for 20 PNG links; previews and RPC still read full files', async () => {
+   const paths = Array.from({ length: 20 }, (_, i) => write(`task-${i}.png`, png));
+   const realRead = fs.readSync;
+   let total = 0;
+   const reading = t.mock.method(fs, 'readSync', function(...args) {
+    const count = realRead.apply(this, args);
+    total += count;
+    return count;
+   });
    syncBuiltinESMExports();
    try {
+    setCapabilities({ images: null, hyperlinks: true, trueColor: true });
     const { createResultView: checkedView } = await jiti.import('../src/result-view.ts');
-    check(entry(p, 'image/svg+xml'), false, {}, checkedView);
-   } finally { opens.mock.restore(); reading.mock.restore(); closing.mock.restore(); syncBuiltinESMExports(); }
-   assert.ok(reads > 0); assert.equal(closes, 1); assert.equal(maximumRead, svg.length + 1);
-   assert.equal(fs.statSync(p).size, svg.length + 1024 * 1024, 'view must not truncate the changed file');
+    const { checkImageResult } = await jiti.import('../src/background/client.ts');
+    total = 0;
+    const views = paths.map(p => checkedView(entry(p, 'image/png'), themeModule.theme));
+    for (const [i, view] of views.entries()) {
+     const raw = view.render(1000).join('');
+     assert.ok(raw.includes(pathToFileURL(paths[i]).href));
+     assert.doesNotMatch(raw, /\x1b_G|\x1b\]1337;File=/);
+     view.invalidate();
+     view.render(80);
+    }
+    assert.ok(total > 0 && total <= 240, `20 PNG links read ${total} bytes`);
+    total = 0;
+    setCapabilities({ images: 'kitty', hyperlinks: true, trueColor: true });
+    const raw = views[0].render(1000).join('');
+    assert.match(raw, /\x1b_G/);
+    assert.ok(raw.includes(png.toString('base64')));
+    views[0].invalidate();
+    views[0].render(80);
+    assert.equal(total, png.length, 'one full read on upgrade, none on redraw');
+    total = 0;
+    const output = { path: paths[0], mimeType: 'image/png', bytes: png.length };
+    checkImageResult({ cwd: root, id: 'task' }, output);
+    assert.equal(total, png.length);
+    assert.throws(() => checkImageResult({ cwd: root, id: 'task' }, { ...output, bytes: 1 }), /结果文件已丢失或变更/);
+   } finally { reading.mock.restore(); syncBuiltinESMExports(); }
+  });
+
+  await t.test('history updates hyperlink styling at the same width without mutating the cached frame', () => {
+   const p = write('links.png', png);
+   setCapabilities({ images: null, hyperlinks: true, trueColor: true });
+   const view = createResultView(entry(p, 'image/png'), themeModule.theme);
+   const linked = view.render(80);
+   const snapshot = [...linked];
+   assert.match(linked.join(''), /\x1b\]8;/);
+   setCapabilities({ images: null, hyperlinks: false, trueColor: true });
+   const plain = view.render(80);
+   assert.doesNotMatch(plain.join(''), /\x1b\]8;/);
+   assert.notEqual(plain, linked);
+   assert.deepEqual(linked, snapshot);
+  });
+
+  await t.test('history revalidates on protocol changes and drops stale links and previews on failure', () => {
+   const p = write('capabilities.png', png);
+   setCapabilities({ images: null, hyperlinks: true, trueColor: true });
+   const view = createResultView(entry(p, 'image/png'), themeModule.theme);
+   const render = images => {
+    setCapabilities({ images, hyperlinks: true, trueColor: true });
+    return view.render(1000).join('');
+   };
+   assert.ok(render(null).includes(pathToFileURL(p).href));
+   fs.writeFileSync(p, Buffer.alloc(png.length));
+   const rejected = render('kitty');
+   assert.match(rejected, /当前历史文件无法安全预览/);
+   assert.doesNotMatch(rejected, /file:\/\/|\x1b\]8;|\x1b_G/);
+   fs.writeFileSync(p, png);
+   assert.match(render(null), /当前终端不支持图片预览/);
+   assert.match(render('kitty'), /\x1b_G/);
+   assert.match(render('iterm2'), /\x1b\]1337;File=/);
+   fs.unlinkSync(p);
+   assert.doesNotMatch(render(null), /file:\/\/|\x1b\]8;|\x1b_G|\x1b\]1337;File=/);
+  });
+
+  await t.test('text history checks all raster signatures including truncated and mismatched headers', () => {
+   const textOnly = { images: null };
+   for (const { extension, data, mimeType } of Object.values(imageFixtures)) {
+    check(entry(write(`text.${extension}`, Buffer.from(data, 'base64')), mimeType), true, textOnly);
+   }
+   check(entry(write('text.bmp', 'BM'), 'image/bmp'), true, textOnly);
+   check(entry(write('short.webp', 'RIFFxxxxWEB'), 'image/webp'), false, textOnly);
+   check(entry(write('wrong.png', 'RIFFxxxxWEBP'), 'image/png'), false, textOnly);
   });
 
   await t.test('history security: legacy static PNG previews and links remain available, while corrupt static files no longer get links', () => {
