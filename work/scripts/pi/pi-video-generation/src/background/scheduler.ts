@@ -155,29 +155,53 @@ export async function createScheduler({ agentDir, instance, store, onIdle, onSto
 		}
 	}
 
+	// Only pump inside mutate: a finishing job must not claim a waiter while its cancellation is being saved.
 	function pump(): void {
 		while (active < MAX_ACTIVE_TASKS && waiting.length) {
 			const job = waiting.shift()!;
 			active++;
-			void run(job).catch(onStoreError).finally(() => {
+			void run(job).catch(onStoreError).finally(() => mutate(async () => {
 				active--;
 				jobs.delete(job.id);
 				pump();
-			});
+			}));
 		}
-		if (active === 0 && waiting.length === 0) onIdle();
+		if (!jobs.size) onIdle();
 	}
 
 	function enqueue(record: TaskRecord, request?: SubmitVideo, configuration?: string): void {
 		const job: Job = { id: record.id, acceptedAt: Date.now(), stop: new AbortController(), request, configuration };
 		jobs.set(job.id, job);
 		waiting.push(job);
-		queueMicrotask(pump);
+		pump();
 	}
 
-	function result(record: TaskRecord): TaskRecord {
-		if (isActive(record.phase) && jobs.get(record.id)?.stop.signal.aborted) return { ...record, phase: "cancel_requested" };
-		return projected(record, instance);
+	async function cancel(record: TaskRecord): Promise<TaskRecord> {
+		const job = jobs.get(record.id);
+		if (!job || !isActive(record.phase) || record.cancelRequested) return projected(record, instance);
+		const requested = { ...record, cancelRequested: true, updatedAt: Date.now() };
+		// An active job waiting for the submission lane and a resumed remote task can both be "queued".
+		const index = waiting.indexOf(job);
+		if (index >= 0 && job.request && !record.remoteId) {
+			const cancelled = await write({ ...requested, phase: "cancelled", detail: "Cancelled before submitting" });
+			waiting.splice(index, 1);
+			jobs.delete(job.id);
+			return cancelled;
+		}
+		await write(requested);
+		job.stop.abort(new Error("Cancelled by controller"));
+		return projected(requested, instance);
+	}
+
+	function checkAdmission(): void {
+		if (draining) throw new RequestError("Video executor is draining; no new tasks accepted", 503);
+		if (failedStore) throw new RequestError("Video task store is not writable; no new tasks accepted", 503);
+		if (jobs.size >= MAX_ACTIVE_TASKS + MAX_QUEUED_TASKS) throw new RequestError("Video queue is full", 429);
+	}
+
+	async function checkRetention(): Promise<void> {
+		await store.prune(records, instance, Date.now());
+		if (records.size >= MAX_RETAINED_TASKS) throw new RequestError("Video task retention limit reached", 429);
 	}
 
 	async function dispatch(input: VideoAction): Promise<TaskRecord> {
@@ -185,31 +209,16 @@ export async function createScheduler({ agentDir, instance, store, onIdle, onSto
 		if (!(await stat(cwd)).isDirectory()) throw new RequestError("Project path must be a directory");
 		const byId = records.get(input.id);
 		const owned = byId?.cwd === cwd ? byId : undefined;
-		if (input.action === "cancel") {
-			const selected = owned ?? Array.from(records.values()).find(record => record.cwd === cwd && record.remoteId === input.id);
-			if (!selected) throw new RequestError("No such video task in this project", 404);
-			const job = jobs.get(selected.id);
-			if (!job || !isActive(selected.phase)) return result(selected);
-			const requested = selected.cancelRequested ? selected : await write({ ...selected, cancelRequested: true, updatedAt: Date.now() });
-			job.stop.abort(new Error("Cancelled by controller"));
-			return result(requested);
-		}
-		function checkAdmission(): void {
-			if (draining) throw new RequestError("Video executor is draining; no new tasks accepted", 503);
-			if (failedStore) throw new RequestError("Video task store is not writable; no new tasks accepted", 503);
-			if (jobs.size >= MAX_ACTIVE_TASKS + MAX_QUEUED_TASKS) throw new RequestError("Video queue is full", 429);
-		}
 		if (input.action === "submit") {
 			const request = { ...input, cwd };
 			const intent = digest(request);
 			if (byId) {
 				if (byId.intent !== intent || !owned) throw new RequestError("This request ID already belongs to a different intent", 409);
-				return result(byId);
+				return projected(byId, instance);
 			}
 			if (!validNewId(input.id)) throw new RequestError("The request ID expired; check the task list before starting another request", 409);
 			checkAdmission();
-			await store.prune(records, instance, Date.now());
-			if (records.size >= MAX_RETAINED_TASKS) throw new RequestError("Video task retention limit reached", 429);
+			await checkRetention();
 			const { model, version } = await configuration(input);
 			validatePrompt(input.prompt, model);
 			validateImageCount(input.images.length, model);
@@ -222,12 +231,15 @@ export async function createScheduler({ agentDir, instance, store, onIdle, onSto
 			return record;
 		}
 		const selected = owned ?? Array.from(records.values()).find(record => record.cwd === cwd && record.remoteId === input.id);
-		if (selected && (jobs.has(selected.id) || ["succeeded", "cancelled", "failed"].includes(selected.phase))) return result(selected);
+		if (input.action === "cancel") {
+			if (!selected) throw new RequestError("No such video task in this project", 404);
+			return cancel(selected);
+		}
+		if (selected && (jobs.has(selected.id) || ["succeeded", "cancelled", "failed"].includes(selected.phase))) return projected(selected, instance);
 		checkAdmission();
 		let record = selected;
 		if (!record) {
-			await store.prune(records, instance, Date.now());
-			if (records.size >= MAX_RETAINED_TASKS) throw new RequestError("Video task retention limit reached", 429);
+			await checkRetention();
 			const legacy = await findStoredTask(cwd, input.id);
 			if (!legacy) throw new RequestError("No such video task in this project", 404);
 			const { taskId: remoteId, providerId, modelId, task, parameters, createdAt } = legacy;

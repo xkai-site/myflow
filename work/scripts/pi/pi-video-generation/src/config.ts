@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { readOptionalDocument } from "./json-file.ts";
 import type {
 	AdapterId,
 	BooleanParameterDefinition,
@@ -15,7 +16,6 @@ import type {
 	VideoTaskType,
 } from "./types.ts";
 
-const MAX_CONFIG_BYTES = 1024 * 1024;
 export const KEEP_API_KEY = "__PI_VIDEO_KEEP_EXISTING_API_KEY__";
 const TASKS = new Set<VideoTaskType>(["t2v", "i2v", "r2v"]);
 const ADAPTERS = new Set<AdapterId>(["dashscope"]);
@@ -26,14 +26,8 @@ export function getVideoConfigPath(agentDir: string): string {
 }
 
 export async function readVideoConfig(filePath: string): Promise<VideoGenerationConfig | undefined> {
-	let text: string;
-	try {
-		text = await readFile(filePath, "utf8");
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		throw error;
-	}
-	if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) throw new Error("Video model config exceeds 1 MB");
+	const text = await readOptionalDocument(filePath, "Video model config");
+	if (text === undefined) return undefined;
 	let raw: unknown;
 	try {
 		raw = JSON.parse(text) as unknown;

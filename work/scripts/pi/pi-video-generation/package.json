@@ -1,6 +1,6 @@
 {
   "name": "pi-video-generation",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Pi /video extension with configurable video-generation providers and models",
   "type": "module",
   "license": "MIT",

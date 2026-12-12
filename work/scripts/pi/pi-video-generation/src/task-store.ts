@@ -1,8 +1,7 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { readOptionalDocument } from "./json-file.ts";
 import type { StoredVideoTask, VideoTaskType } from "./types.ts";
 
-const MAX_TASK_STORE_BYTES = 1024 * 1024;
 const STATUSES = new Set(["PENDING", "RUNNING", "UNKNOWN"]);
 const TASK_TYPES = new Set<VideoTaskType>(["t2v", "i2v", "r2v"]);
 
@@ -25,15 +24,8 @@ export async function findStoredTask(cwd: string, taskId: string): Promise<Store
 
 // The pre-controller store is read-only. New ownership lives in the Profile task store.
 async function readTaskStore(cwd: string): Promise<TaskStore> {
-	const filePath = getTaskStorePath(cwd);
-	let text: string;
-	try {
-		text = await readFile(filePath, "utf8");
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, tasks: [] };
-		throw error;
-	}
-	if (Buffer.byteLength(text) > MAX_TASK_STORE_BYTES) throw new Error("Video task store exceeds 1 MB");
+	const text = await readOptionalDocument(getTaskStorePath(cwd), "Video task store");
+	if (text === undefined) return { version: 1, tasks: [] };
 	let raw: unknown;
 	try {
 		raw = JSON.parse(text) as unknown;

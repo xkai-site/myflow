@@ -4,6 +4,7 @@ import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { readSizedText } from "../json-file.ts";
 import { isActive, isLocalId, MAX_MESSAGE_BYTES, RETENTION_MS, validNewId, type Endpoint, type TaskRecord } from "./protocol.ts";
 
 const require = createRequire(import.meta.url);
@@ -52,15 +53,7 @@ async function readPrivateJson<T>(name: string): Promise<T | undefined> {
 			// An atomic replace may unlink the inode while this descriptor still reads it.
 			if (!stat.isFile() || stat.nlink > 1 || stat.size > MAX_MESSAGE_BYTES ||
 				(process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))) throw new Error("Invalid video task state file");
-			const data = Buffer.alloc(stat.size + 1);
-			let total = 0;
-			while (total < data.length) {
-				const { bytesRead } = await file.read(data, total, data.length - total);
-				if (!bytesRead) break;
-				total += bytesRead;
-			}
-			if (total !== stat.size) throw new Error("Video task state changed during read");
-			return JSON.parse(data.toString("utf8", 0, total)) as T;
+			return JSON.parse(await readSizedText(file, stat.size, "Video task state")) as T;
 		} finally {
 			await file.close();
 		}
@@ -129,18 +122,33 @@ export class TaskStore {
 		}
 	}
 
+	private async hasDirectory(): Promise<boolean> {
+		return await privateDirectory(path.dirname(this.dir)) && await privateDirectory(this.dir);
+	}
+
+	private async readRecord(id: string): Promise<TaskRecord | undefined> {
+		const record = await readPrivateJson<TaskRecord>(path.join(this.dir, `${id}.json`));
+		if (record === undefined) return undefined;
+		if (!record || record.id !== id || typeof record.cwd !== "string" || !path.isAbsolute(record.cwd) ||
+			!Number.isSafeInteger(record.createdAt) || typeof record.phase !== "string") {
+			throw new Error("Invalid saved video task");
+		}
+		return record;
+	}
+
+	async findLocal(id: string): Promise<TaskRecord | undefined> {
+		if (!isLocalId(id) || !await this.hasDirectory()) return undefined;
+		return this.readRecord(id);
+	}
+
 	async list(): Promise<TaskRecord[]> {
-		if (!await privateDirectory(path.dirname(this.dir)) || !await privateDirectory(this.dir)) return [];
+		if (!await this.hasDirectory()) return [];
 		const records: TaskRecord[] = [];
 		for (const name of await readdir(this.dir)) {
 			const id = name.slice(0, -5);
 			if (!name.endsWith(".json") || !isLocalId(id)) continue;
-			const record = await readPrivateJson<TaskRecord>(path.join(this.dir, name));
-			if (!record) continue;
-			if (record.id !== id || !path.isAbsolute(record.cwd) || !Number.isSafeInteger(record.createdAt) || typeof record.phase !== "string") {
-				throw new Error("Invalid saved video task");
-			}
-			records.push(record);
+			const record = await this.readRecord(id);
+			if (record) records.push(record);
 		}
 		return records;
 	}

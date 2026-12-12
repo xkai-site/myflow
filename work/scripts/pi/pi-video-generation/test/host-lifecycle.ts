@@ -96,10 +96,13 @@ await test("Pi processes exit while two real video tasks share one simulator-bac
 	await until(async () => (await tasks()).filter(item => item.phase === "succeeded").length === 2);
 	assert.deepEqual(await done, [0, null]);
 	assert.equal(await readEndpoint(backgroundDir(agentDir)), undefined);
+	const record = (await tasks()).find(task => task.id === firstId);
+	// A local status command must not read an unrelated broken receipt, even when publishing history.
+	await writeFile(path.join(backgroundDir(agentDir), "tasks", `${newTaskId()}.json`), "{", { mode: 0o600 });
 	const reconnected = await runPi("rpc", `/video status ${firstId}`, `/video status ${firstId}`);
 	assert.equal(reconnected.entries.length, 1);
-	assert.match(reconnected.notices[0], /Saved video:.*file:\/\//s);
-	const record = (await tasks()).find(task => task.id === firstId);
+	assert.equal(reconnected.notices.length, 2);
+	for (const notice of reconnected.notices) assert.match(notice, /Saved video:.*file:\/\//s);
 	assert.deepEqual(await readFile(record!.entry!.path), Buffer.from("000000186674797069736f6d0000020069736f6d", "hex"));
 });
 

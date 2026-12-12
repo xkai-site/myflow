@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { mergeEditedConfig, readVideoConfig } from "../src/config.ts";
 import { requireHttpsUrl } from "../src/http.ts";
+import { readSizedText } from "../src/json-file.ts";
+import { getTaskStorePath, listStoredTasks } from "../src/task-store.ts";
 import type { VideoGenerationConfig } from "../src/types.ts";
 
 test("invalid config JSON never includes source text from files or the editor", async () => {
@@ -20,6 +22,38 @@ test("invalid config JSON never includes source text from files or the editor", 
 		}
 	} finally {
 		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("model and legacy task documents are optional but bounded before parsing", async t => {
+	const cwd = await mkdtemp(path.join(tmpdir(), "video-documents-"));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	const filePath = getTaskStorePath(cwd);
+	assert.equal(await readVideoConfig(filePath), undefined);
+	assert.deepEqual(await listStoredTasks(cwd), []);
+	await mkdir(path.dirname(filePath), { recursive: true });
+	const atLimit = JSON.stringify({ version: 1, tasks: [] }).padEnd(1024 * 1024);
+	await writeFile(filePath, atLimit);
+	assert.deepEqual(await listStoredTasks(cwd), []);
+	await writeFile(filePath, `${atLimit} `);
+	await assert.rejects(readVideoConfig(filePath), /Video model config exceeds 1 MB/u);
+	await assert.rejects(listStoredTasks(cwd), /Video task store exceeds 1 MB/u);
+});
+
+test("a changed document size never yields a truncated JSON snapshot", async t => {
+	const cwd = await mkdtemp(path.join(tmpdir(), "video-snapshot-"));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	const filePath = path.join(cwd, "fixture.json");
+	for (const changed of ["{}x", "{"]) {
+		await writeFile(filePath, "{}");
+		const file = await open(filePath, "r+");
+		try {
+			const { size } = await file.stat();
+			await writeFile(filePath, changed);
+			await assert.rejects(readSizedText(file, size, "Fixture"), /changed during read/u);
+		} finally {
+			await file.close();
+		}
 	}
 });
 

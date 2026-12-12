@@ -17,7 +17,7 @@ pi update git:github.com/xkai-site/pi-video-generation
 
 安装或更新后重启 Pi 或执行 `/reload`。开发机可改用以下本地方式，不要同时加载两份。
 
-以 **Pi 1.9.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行 PowerShell：
+以 **Pi 1.10.0** 为兼容基线，需要 **Node.js ≥ 22.19.0**。在本插件目录执行 PowerShell：
 
 ```powershell
 npm ci --legacy-peer-deps --ignore-scripts
@@ -101,6 +101,8 @@ pi list
 
 默认活动文件为 `~/.pi/agent/pi-video-generation/model.json`，自定义 Pi agent 目录时跟随该目录。包根目录的 `model.json` **只是无密钥初始模板**，不会覆盖已有活动文件；改模板不等于改运行配置。
 
+活动配置和旧项目任务文件 `.pi/generated-videos/.tasks.json` 均须为不超过 1 MiB 的普通文件。若读取期间文件大小发生变化，请等写入完成后重试。
+
 `/video config` 可编辑 Provider/模型 JSON、替换 Key/Base URL、查看路径。JSON 编辑器用 `__PI_VIDEO_KEEP_EXISTING_API_KEY__` 代替现有 Key；保留占位值和 Provider ID 才会保留原密钥。校验失败不覆盖原文件。
 
 无需重写完整 JSON：首次使用保留模板，设置 Key/Base URL 即可。无 TUI 时可将模板复制到活动路径，再在本机安全编辑这两个字段；插件不支持环境变量或 Shell 命令形式的 Key 引用。
@@ -121,7 +123,8 @@ API Key **明文保存**在活动文件中。插件尝试设置 POSIX 目录 `07
 ## 异步任务、取消与恢复
 
 - 每个 Pi Profile 只有一个本机视频执行实例，不等于只能生成一条。最多 4 条在途、16 条等待，一次准备/提交和一次下载；等待服务商不占本机提交槽。参考图合计最多 180 MiB，由执行端在付费提交前预检。队列等待超过 15 分钟的生成请求不会提交。没有任务时无需启动服务，处理与收尾全结束后约 20 秒退出。
-- 任务受理后，Pi 退出、切换会话或 `/reload` 不取消任务。取消要显式运行 `/video cancel`。仅远端尚为 `PENDING` 时尝试供应商取消；`cancel_unconfirmed` 表示本机已停止等待，不代表远端停止或不计费。
+- 任务受理后，Pi 退出、切换会话或 `/reload` 不取消任务。取消要显式运行 `/video cancel`。仍在等待队列中的新生成任务，取消落盘后立即释放队列位置。仅远端尚为 `PENDING` 时尝试供应商取消；`cancel_unconfirmed` 表示本机已停止等待，不代表远端停止或不计费。
+- `/video status` 优先按当前项目的本地 ID 直接读取，未命中再查远端 ID 和旧任务。若本地 ID 与另一条任务的远端 ID 同名，以前会显示较新的任务，现在与 `cancel`、`resume` 一样优先本地 ID。请用另一条任务自己的本地 ID 查看它。
 - 任务元数据存于 Profile 的 `pi-video-background/tasks/`，不含提示词、图片、Key 或签名 URL。执行端通过仅监听 `127.0.0.1` 的认证通道受控；请保证 Profile 目录仅账户本人可读写（Windows 由系统账户权限控制）。旧项目 `.pi/generated-videos/.tasks.json` 仍可读取，不改写；旧任务可手动恢复。新记录可保留约 7 天，过期后在启动或受理新任务时整理，不删除输出文件。
 - 执行端被终止或机器重启，不自动续跑。`submission_unknown` 表示远端可能已接单，**不要重新生成**，先核查服务商。已知远端 ID 时，用 `/video resume <task-id>` 手动查询/下载；需要原 Provider、模型与工作空间访问权限。结果 URL 可能过期，服务商已清理的结果不能恢复。升级或回退前运行 `/video drain`，等已受理任务完成且实例退出再更新，期间不提交新任务。
 - 若命令没有收到受理回执，用提示中的请求 ID 查询 `/video status`，不要新建请求试探。配置错误用 `/video config` 修正；下载超限或写入失败检查 `maxOutputBytes`、磁盘空间和目录权限。输出目录不能是符号链接。
@@ -188,7 +191,7 @@ npm test
 
 `npm test` 已包含 `test:unit` 和 `test:host`。两者可单独运行以定位问题；`test:adapters` 只跑 `test:unit` 的适配器子集，不重复计数。统计以 Node 测试运行器的实测汇总为准；`test:host` 末尾直接运行的 `test/output-preview.ts` 是独立渲染检查，单列结果，不计作测试用例。
 
-宿主回归用独立 Pi 1.9.0 进程及模拟服务商验证同 Profile 并发、退出后重连、取消、排空、未知提交、手动恢复、TUI 任务状态、输出故障和历史链接。共用 CI 将插件复制到独立目录，在最低 Node.js 22.19.0 下运行 `npm test`。仅本机执行实例使用随 npm 安装的 `fs-native-extensions` 内核锁，不要求单独管理服务。
+宿主回归用独立 Pi 进程及模拟服务商验证同 Profile 并发、退出后重连、取消、排空、未知提交、手动恢复、TUI 任务状态、输出故障和历史链接。共用 CI 将插件复制到独立目录，在最低 Node.js 22.19.0 下运行 `npm test`。仅本机执行实例使用随 npm 安装的 `fs-native-extensions` 内核锁，不要求单独管理服务。
 
 `test/sdk.ts` 按命令行第二个参数 → `PI_SDK` → 本插件可解析的包 → Pi 托管安装 → PATH 定位 SDK。参数可为 `dist/index.js` 的绝对路径或 `file://` URL；其它安装方式可用 PowerShell 的 `$env:PI_SDK` 指定实际入口。全部测试与辅助文件位于本插件的 `test/`，复制本插件目录后即可独立测试。
 

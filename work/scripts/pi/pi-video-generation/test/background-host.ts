@@ -307,13 +307,107 @@ await test("submission lane is single-slot and queue saturation rejects without 
 		await entered.promise;
 		await assert.rejects(scheduler.dispatch(actions("must not queue")), /queue is full/u);
 		assert.equal(posts, 1);
-		await Promise.all(intents.map(intent => scheduler.dispatch({ action: "cancel", cwd: intent.cwd, id: intent.id })));
+		const results = await Promise.all(intents.map(intent => scheduler.dispatch({ action: "cancel", cwd: intent.cwd, id: intent.id })));
+		assert.ok(results.slice(0, MAX_ACTIVE_TASKS).every(record => record.phase === "cancel_requested"));
+		assert.ok(results.slice(MAX_ACTIVE_TASKS).every(record => record.phase === "cancelled"));
 	} finally {
 		release.resolve();
 		await waitFor(async () => scheduler.isIdle());
 	}
 	assert.equal(posts, 1);
 	assert.ok((await store.list()).every(record => record.phase === "cancelled"));
+});
+
+async function fullQueue(t: TestContext) {
+	const { agent, cwd, dir, actions } = await fixture(t);
+	const store = new TaskStore(dir);
+	const release = Promise.withResolvers<void>();
+	const posts: string[] = [];
+	let polls = 0;
+	const scheduler = await createScheduler({ agentDir: agent, instance: "full", store, onIdle() {}, onStoreError() {}, fetch: async (_, options) => {
+		if (options?.method === "POST") {
+			posts.push(JSON.parse(String(options.body)).input.prompt);
+			return Response.json({ output: { task_id: `remote-${posts.length}`, task_status: "RUNNING" } });
+		}
+		polls++;
+		await release.promise;
+		return Response.json({ output: { task_status: "FAILED" } });
+	} });
+	const intents = Array.from({ length: MAX_ACTIVE_TASKS + MAX_QUEUED_TASKS }, (_, index) => actions(`job-${index}`));
+	await Promise.all(intents.map(intent => scheduler.dispatch(intent)));
+	await waitFor(async () => polls === MAX_ACTIVE_TASKS);
+	const cancel = (id: string) => scheduler.dispatch({ action: "cancel", cwd, id });
+	async function finish() {
+		release.resolve();
+		await waitFor(async () => scheduler.isIdle());
+	}
+	return { cwd, store, scheduler, actions, cancel, finish, posts, waiting: intents.slice(MAX_ACTIVE_TASKS) };
+}
+
+await test("each cancelled new waiter frees exactly one slot; a queued resume still has a remote task", async t => {
+	const { cwd, store, scheduler, actions, cancel, finish, posts, waiting } = await fullQueue(t);
+	const target = waiting[7];
+	const replacement = actions("replacement");
+	let resumed: TaskRecord;
+	try {
+		await assert.rejects(scheduler.dispatch(replacement), { status: 429 });
+		const [cancelled, next] = await Promise.all([cancel(target.id), scheduler.dispatch(replacement)]);
+		assert.equal(cancelled.phase, "cancelled");
+		assert.deepEqual(await store.findLocal(target.id), cancelled);
+		assert.equal(next.phase, "queued");
+		assert.deepEqual(await cancel(target.id), cancelled);
+		assert.deepEqual(await scheduler.dispatch(target), cancelled);
+		await assert.rejects(scheduler.dispatch(actions("still full")), { status: 429 });
+		await Promise.all(waiting.map(intent => cancel(intent.id)));
+		assert.equal(posts.length, MAX_ACTIVE_TASKS);
+
+		const legacy = getTaskStorePath(cwd);
+		const { providerId, modelId, task } = target;
+		await mkdir(path.dirname(legacy), { recursive: true });
+		await writeFile(legacy, JSON.stringify({ version: 1, tasks: [{ taskId: "old", providerId, modelId, task,
+			createdAt: 1, status: "RUNNING", parameters: {} }] }));
+		resumed = await scheduler.dispatch({ action: "resume", cwd, id: "old" });
+		assert.equal((await cancel("old")).phase, "cancel_requested");
+	} finally {
+		await finish();
+	}
+	assert.deepEqual(posts.slice(MAX_ACTIVE_TASKS), [replacement.prompt]);
+	assert.equal((await store.findLocal(resumed.id))?.phase, "cancel_unconfirmed");
+	assert.equal((await store.list()).filter(record => record.phase === "cancelled").length, MAX_QUEUED_TASKS);
+});
+
+await test("finishing jobs cannot take a waiter ahead of a cancellation queued during their final write", async t => {
+	const { store, cancel, finish, posts, waiting } = await fullQueue(t);
+	const write = store.write.bind(store);
+	let cancellation: Promise<TaskRecord> | undefined;
+	t.mock.method(store, "write", async (record: TaskRecord) => {
+		if (record.phase === "failed") cancellation ??= cancel(waiting[0].id);
+		await write(record);
+	});
+	await finish();
+	assert.equal((await cancellation)?.phase, "cancelled");
+	assert.equal((await store.findLocal(waiting[0].id))?.phase, "cancelled");
+	assert.deepEqual(posts.slice(MAX_ACTIVE_TASKS), waiting.slice(1).map(intent => intent.prompt));
+});
+
+await test("a failed cancellation write neither confirms cancellation nor permits another submission", async t => {
+	const { store, scheduler, actions, cancel, finish, posts, waiting } = await fullQueue(t);
+	const target = waiting[0];
+	const write = store.write.bind(store);
+	t.mock.method(store, "write", async (record: TaskRecord) => {
+		if (record.id === target.id && record.phase === "cancelled") throw new Error("synthetic disk-full");
+		await write(record);
+	});
+	try {
+		await assert.rejects(cancel(target.id), /disk-full/u);
+		assert.equal((await store.findLocal(target.id))?.phase, "queued");
+		assert.equal((await scheduler.dispatch(target)).phase, "queued");
+		await assert.rejects(scheduler.dispatch(actions("blocked")), { status: 503 });
+	} finally {
+		await finish();
+	}
+	assert.equal((await store.findLocal(target.id))?.phase, "failed");
+	assert.equal(posts.length, MAX_ACTIVE_TASKS);
 });
 
 await test("short writes are drained or fail; oversize video bodies are cancelled and not published", async t => {
