@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Supersede only older runs for the same PR. Each main push tests its own diff.
+concurrency:
+  group: plugin-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   changes:
     runs-on: ubuntu-latest

@@ -1,0 +1,70 @@
+diff --git a/work/scripts/pi/pi-image-generation/src/result-file.ts b/work/scripts/pi/pi-image-generation/src/result-file.ts
+index edf1d1b..1c69cde 100644
+--- a/work/scripts/pi/pi-image-generation/src/result-file.ts
++++ b/work/scripts/pi/pi-image-generation/src/result-file.ts
+@@ -26 +26 @@ function samePath(a: string, b: string): boolean { return path.relative(a, b) ==
+-export function readCheckedImage(filePath: string, mimeType: string, expectedBytes?: number): { bytes: Buffer; gif?: GifMetadata } {
++export function readCheckedImage(filePath: string, mimeType: string, expectedBytes?: number, signatureOnly = false): { bytes: Buffer; gif?: GifMetadata } {
+@@ -51,2 +51,4 @@ export function readCheckedImage(filePath: string, mimeType: string, expectedByt
+-		// One extra byte detects growth, without an unbounded readFile after stat.
+-		const buffer = Buffer.alloc(Number(before.size) + 1);
++		// Experiment: raster links need a signature, not pixel data. SVG/GIF require full validation.
++		const header = signatureOnly && mimeType !== "image/svg+xml" && mimeType !== "image/gif";
++		const length = header ? Math.min(Number(before.size), 12) : Number(before.size);
++		const buffer = Buffer.alloc(header ? length : length + 1);
+@@ -59 +61 @@ export function readCheckedImage(filePath: string, mimeType: string, expectedByt
+-		if (count !== Number(before.size)) throw new Error("stored image changed while reading");
++		if (count !== length) throw new Error("stored image changed while reading");
+diff --git a/work/scripts/pi/pi-image-generation/src/result-view.ts b/work/scripts/pi/pi-image-generation/src/result-view.ts
+index ca77c87..9c45a45 100644
+--- a/work/scripts/pi/pi-image-generation/src/result-view.ts
++++ b/work/scripts/pi/pi-image-generation/src/result-view.ts
+@@ -46 +46,2 @@ export function createResultView(data: GeneratedImageEntryData | undefined, them
+-		const { bytes, gif } = readCheckedImage(filePath, entry.mimeType);
++		const textOnly = !getCapabilities().images;
++		const { bytes, gif } = readCheckedImage(filePath, entry.mimeType, undefined, textOnly);
+@@ -62 +63 @@ export function createResultView(data: GeneratedImageEntryData | undefined, them
+-				if (!getCapabilities().images) return new Text(theme.fg("dim", "当前终端不支持图片预览"), 0, 0).render(width);
++				if (textOnly || !getCapabilities().images) return new Text(theme.fg("dim", "当前终端不支持图片预览"), 0, 0).render(width);
+diff --git a/work/scripts/pi/pi-video-generation/src/background/client.ts b/work/scripts/pi/pi-video-generation/src/background/client.ts
+index b43c2cd..352631e 100644
+--- a/work/scripts/pi/pi-video-generation/src/background/client.ts
++++ b/work/scripts/pi/pi-video-generation/src/background/client.ts
+@@ -107,0 +108,9 @@ export async function drainVideoExecutor(profile: string): Promise<boolean> {
++// Benchmark only: the caller must still resolve remote and legacy IDs on a miss.
++export async function localStatus(profile: string, project: string, id: string): Promise<TaskRecord | undefined> {
++	const cwd = await realpath(project);
++	const dir = backgroundDir(profile);
++	const endpoint = await discover(dir);
++	const record = await new TaskStore(dir).findLocal(id);
++	if (record?.cwd === cwd) return projected(record, endpoint?.instance);
++}
++
+diff --git a/work/scripts/pi/pi-video-generation/src/background/state.ts b/work/scripts/pi/pi-video-generation/src/background/state.ts
+index 39288cc..49e2180 100644
+--- a/work/scripts/pi/pi-video-generation/src/background/state.ts
++++ b/work/scripts/pi/pi-video-generation/src/background/state.ts
+@@ -131,0 +132,14 @@ export class TaskStore {
++	async findLocal(id: string): Promise<TaskRecord | undefined> {
++		if (!isLocalId(id) || !await privateDirectory(path.dirname(this.dir)) || !await privateDirectory(this.dir)) return undefined;
++		return this.readRecord(id);
++	}
++
++	private async readRecord(id: string): Promise<TaskRecord | undefined> {
++		const record = await readPrivateJson<TaskRecord>(path.join(this.dir, `${id}.json`));
++		if (!record) return undefined;
++		if (record.id !== id || !path.isAbsolute(record.cwd) || !Number.isSafeInteger(record.createdAt) || typeof record.phase !== "string") {
++			throw new Error("Invalid saved video task");
++		}
++		return record;
++	}
++
+@@ -138,6 +152,2 @@ export class TaskStore {
+-			const record = await readPrivateJson<TaskRecord>(path.join(this.dir, name));
+-			if (!record) continue;
+-			if (record.id !== id || !path.isAbsolute(record.cwd) || !Number.isSafeInteger(record.createdAt) || typeof record.phase !== "string") {
+-				throw new Error("Invalid saved video task");
+-			}
+-			records.push(record);
++			const record = await this.readRecord(id);
++			if (record) records.push(record);
