@@ -13,6 +13,7 @@ on:
           - pi-edit-fallback
           - pi-image-generation
           - pi-notification
+          - pi-skill-tools
           - pi-video-generation
 
 permissions:

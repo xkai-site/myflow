@@ -1,0 +1,82 @@
+[
+  {
+    "name": "animation-vocabulary",
+    "description": "Reverse-lookup glossary that turns a vague description of a web animation or motion effect into its exact term (\"the bouncy thing when a popover opens\" → Pop in; \"the iOS rubber-band scroll\" → Rubber-banding). Use when the user asks \"what's it called when…\", or describes a motion effect without knowing its name and wants the right word to prompt an AI or designer with. For naming an effect, not designing or building one."
+  },
+  {
+    "name": "break-ui",
+    "description": "Try to break a piece of UI by feeding it worst-case data — long names, unbreakable emails, one-letter names, missing fields, huge counts, zero items, long labels, non-Latin text, emoji, extreme numbers — then render it behind a \"Demo data / Worst case\" toggle and report everything that broke, with the fix for each. Use when the user asks to stress-test, break, or find edge cases in a component or screen, or to \"try the worst case\". For visual design critique use emil-design-eng; for motion use review-animations."
+  },
+  {
+    "name": "btw",
+    "description": "Helps you use the /btw side-conversation workflow effectively. Use when you want to think in parallel, ask side questions without interrupting ongoing work, or inject a side thread back into the main agent."
+  },
+  {
+    "name": "council-mode",
+    "description": "Run a bounded supervisor-mediated advisor council. Use when the user asks for council mode, asks to convene advisors, debate a decision, cross-examine recommendations, or run /council."
+  },
+  {
+    "name": "design",
+    "description": "Comprehensive design skill: brand identity, design tokens, UI styling, logo generation (55 styles, Gemini, Atlas Cloud, MuAPI, or UberLLM AI), corporate identity program (50 deliverables, CIP mockups), HTML presentations (Chart.js), banner design (22 styles, social/ads/web/print), icon design (15 styles, SVG, Gemini 3.1 Pro), social photos (HTML→screenshot, multi-platform). Actions: design logo, create CIP, generate mockups, build slides, design banner, generate icon, create social photos, social media images, brand identity, design system. Platforms: Facebook, Twitter, LinkedIn, YouTube, Instagram, Pinterest, TikTok, Threads, Google Ads."
+  },
+  {
+    "name": "find-skills",
+    "description": "Helps users discover and install agent skills when they ask questions like \"how do I do X\", \"find a skill for X\", \"is there a skill that can...\", or express interest in extending capabilities. This skill should be used when the user is looking for functionality that might exist as an installable skill."
+  },
+  {
+    "name": "frontend-design",
+    "description": "Create distinctive, production-grade frontend interfaces with high design quality. Use this skill when the user asks to build web components, pages, applications, or interfaces. Guides creative, polished implementation that avoids generic AI aesthetics."
+  },
+  {
+    "name": "jobs-to-be-done",
+    "description": "Uncover customer jobs, pains, and gains in a structured JTBD format. Use when clarifying unmet needs, repositioning a product, or improving discovery and messaging."
+  },
+  {
+    "name": "markdown-converter",
+    "description": "Markdown conversion: PDF, Office, HTML, data, OCR, audio, ZIP, YouTube."
+  },
+  {
+    "name": "myflow-plugin-release",
+    "description": "Use this to verify or prepare an independent release of plugins under work/scripts/pi/, integrate new plugins into the distribution, perform a release, or validate Git Package installation and upgrades. Do not use it when only writing commit messages, committing or pushing code, or organizing the Changelog."
+  },
+  {
+    "name": "pi-subagents",
+    "description": "Delegate work to Pi subagents after the operator asks for it: one child,\nparallel or scripted workflows, async runs, resume/steer/stop, review fanout,\nand multi-lane or worktree orchestration.\n"
+  },
+  {
+    "name": "playwright-cli",
+    "description": "Automate browser interactions, test web pages and work with Playwright tests."
+  },
+  {
+    "name": "prototype",
+    "description": "Build multiple genuinely different versions of a UI piece you describe, rendered behind a visual picker so you can flip through them live and promote the one that feels right."
+  },
+  {
+    "name": "release-changelog",
+    "description": "Use this before releasing plugins under work/scripts/pi/, or when the user explicitly requests that the project Changelog be organized."
+  },
+  {
+    "name": "skill-creator",
+    "description": "Create new skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit, or optimize an existing skill, run evals to test a skill, benchmark skill performance with variance analysis, or optimize a skill's description for better triggering accuracy."
+  },
+  {
+    "name": "tabbit",
+    "description": "Use for browser navigation, inspection, interaction, and visual verification through Tabbit's installed CLI."
+  },
+  {
+    "name": "vercel-react-best-practices",
+    "description": "React and Next.js performance optimization guidelines from Vercel Engineering. This skill should be used when writing, reviewing, or refactoring React/Next.js code to ensure optimal performance patterns. Triggers on tasks involving React components, Next.js pages, data fetching, bundle optimization, or performance improvements."
+  },
+  {
+    "name": "web-design-guidelines",
+    "description": "Review UI code for Web Interface Guidelines compliance. Use when asked to \"review my UI\", \"check accessibility\", \"audit design\", \"review UX\", or \"check my site against best practices\"."
+  },
+  {
+    "name": "workflow-authoring",
+    "description": "Guidance for writing, editing, reviewing, and debugging JavaScript workflow code for pi-dynamic-workflows. Use when authoring or changing workflow scripts; not for merely running an existing workflow."
+  },
+  {
+    "name": "workflow-patterns",
+    "description": "Argument shapes for the 5 built-in workflow patterns — deep-research, adversarial-review, code-review, multi-perspective, codebase-audit — runnable via the `workflow` tool's `name` input, without slash-command syntax. Use for requests like \"research X\", \"fact-check/adversarially review this\", \"review this diff/PR\", \"analyze from multiple perspectives\", or \"audit the codebase for Y\". Not for authoring a new workflow script — see workflow-authoring."
+  }
+]

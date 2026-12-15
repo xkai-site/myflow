@@ -1,0 +1,21 @@
+{
+  "name": "pi-skill-tools",
+  "version": "0.1.0",
+  "description": "Filter global skills in Pi's prompt and search registered skills locally",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test --test-concurrency=3 test/*.test.ts",
+    "test:unit": "node --test --test-concurrency=2 test/english.test.ts test/search.test.ts",
+    "eval": "node eval/run.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "keywords": ["pi-package", "pi", "extension", "skills"],
+  "pi": {
+    "extensions": ["./extensions/visibility.ts", "./extensions/retrieval.ts"]
+  }
+}

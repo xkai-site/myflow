@@ -1,0 +1,76 @@
+group	query	expected	baseline
+exact	animation-vocabulary	animation-vocabulary	first
+exact	break-ui	break-ui	first
+exact	design	design	first
+exact	find-skills	find-skills	first
+exact	jobs-to-be-done	jobs-to-be-done	first
+exact	markdown-converter	markdown-converter	first
+exact	playwright-cli	playwright-cli	first
+exact	prototype	prototype	first
+exact	vercel-react-best-practices	vercel-react-best-practices	first
+exact	skill-creator	skill-creator	first
+exact	tabbit	tabbit	first
+exact	web-design-guidelines	web-design-guidelines	first
+exact	council-mode	council-mode	first
+exact	btw	btw	first
+exact	frontend-design	frontend-design	first
+exact	pi-subagents	pi-subagents	first
+exact	workflow-authoring	workflow-authoring	first
+exact	workflow-patterns	workflow-patterns	first
+exact	myflow-plugin-release	myflow-plugin-release	first
+exact	release-changelog	release-changelog	first
+en	animation effect terminology for web motion	animation-vocabulary	first
+en	UI stress testing extreme data	break-ui	first
+en	brand identity logo and icon design	design	first
+en	discover install agent skills	find-skills	first
+en	customer jobs pains and gains	jobs-to-be-done	first
+en	convert PDF to Markdown	markdown-converter	first
+en	automate browser tests with Playwright	playwright-cli	first
+en	multiple UI versions visual picker	prototype	first
+en	React rendering performance	vercel-react-best-practices	first
+en	create new skills and run evals	skill-creator	first
+en	Tabbit browser navigation visual verification	tabbit	first
+en	web interface accessibility review	web-design-guidelines	first
+en	advisor council debate recommendations	council-mode	first
+en	side conversation without interrupting work	btw	first
+en	production grade frontend interface	frontend-design	first
+en	delegate work to parallel subagents	pi-subagents	first
+en	debug JavaScript workflow scripts	workflow-authoring	first
+en	built in workflow patterns argument shapes	workflow-patterns	first
+en	verify plugin release Git Package installation	myflow-plugin-release	first
+en	organize project changelog	release-changelog	first
+paraphrase	What's the technical term for a popup that overshoots and settles back?	animation-vocabulary	first
+paraphrase	What breaks in a profile card when a customer has a very long surname?	break-ui	first
+paraphrase	We need a cohesive color palette and a mark for a startup	design	miss
+paraphrase	Is there a downloadable capability to help with Terraform?	find-skills	first
+paraphrase	Figure out why buyers hire our product instead of a spreadsheet	jobs-to-be-done	first
+paraphrase	Turn an Excel workbook into a plain text document	markdown-converter	miss
+paraphrase	Script an end to end checkout flow in Chromium	playwright-cli	miss
+paraphrase	Give me three different layouts I can switch between before choosing one	prototype	first
+paraphrase	Next.js data fetching creates a waterfall and ships too much JS	vercel-react-best-practices	first
+paraphrase	Why does my custom skill trigger too often and how can I measure it?	skill-creator	first
+paraphrase	Use the installed Tabbit CLI to inspect a live site	tabbit	first
+paraphrase	Check my UI for keyboard navigation and contrast issues	web-design-guidelines	first
+paraphrase	Have several advisors challenge one another before I decide	council-mode	top5
+paraphrase	Can I ask a quick question without derailing the main agent?	btw	first
+paraphrase	Build a polished landing page that doesn't look generic	frontend-design	first
+paraphrase	Split this into isolated worktrees and let one child work on each	pi-subagents	first
+paraphrase	Help me write a custom pi-dynamic-workflows script	workflow-authoring	first
+paraphrase	How should I pass arguments to the deep-research workflow?	workflow-patterns	first
+paraphrase	Can this MyFlow extension be published as a standalone package?	myflow-plugin-release	first
+paraphrase	Group the unreleased changes into release notes	release-changelog	first
+zh	前端页面设计	frontend-design	miss
+zh	用超长文本测试界面布局	break-ui	miss
+zh	把文档转换为标记文本	markdown-converter	miss
+zh	编写并测试技能	skill-creator	miss
+zh	动画术语查询	animation-vocabulary	miss
+none	Java Spring Boot	-	empty
+none	diagnose PostgreSQL deadlock	-	empty
+none	explain DNS TTL	-	empty
+none	refactor Kotlin data class	-	noise
+none	fix a typo in README	-	noise
+none	rotate nginx access logs	-	noise
+none	write a SQL query for monthly active users	-	noise
+none	debug a Redis connection timeout	-	noise
+none	calculate 37 times 58	-	empty
+none	parse CSV with Python	-	empty
