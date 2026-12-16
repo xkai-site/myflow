@@ -11,6 +11,7 @@
 - [pi-video-generation](work/scripts/pi/pi-video-generation/README.md)
 - [pi-notification](work/scripts/pi/pi-notification/README.md)
 - [pi-edit-fallback](work/scripts/pi/pi-edit-fallback/README.md)
+- [pi-prompt-optimizer](work/scripts/pi/pi-prompt-optimizer/README.md)
 - [pi-skill-tools](work/scripts/pi/pi-skill-tools/README.md)
 
 本机继续使用各插件 README 中的加载方式。远程机器从同名公开 Git 仓库安装已发布版本；安装、更新、版本固定及维护者的 CI/CD 操作见[插件 Git 分发指南](wiki/tech/pi-plugin-release.md)。

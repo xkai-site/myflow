@@ -1,0 +1,63 @@
+import type { ExtensionUIContext, KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import type { Keybinding, KeyId } from "@earendil-works/pi-tui";
+import { OptimizationError } from "./errors.ts";
+
+export const defaultShortcuts = { refineKey: "alt+o", undoKey: "alt+z" } as const;
+export type ShortcutField = keyof typeof defaultShortcuts;
+export type ShortcutSettings = Partial<Record<ShortcutField, KeyId>>;
+
+export function shortcuts({ refineKey = defaultShortcuts.refineKey, undoKey = defaultShortcuts.undoKey }: ShortcutSettings) {
+  if (refineKey === undoKey) throw new OptimizationError("Refine and Undo need different shortcuts.");
+  return { refineKey, undoKey };
+}
+
+export function parseShortcut(value: unknown): KeyId {
+  const key = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!/^(?:(?:alt|ctrl)\+[a-z]|f(?:[1-9]|1[0-2]))$/.test(key)) {
+    throw new OptimizationError("Use Alt or Ctrl with a letter, or F1–F12.");
+  }
+  // 传统终端中这些控制字符与退格、Tab、换行或提交无法区分。
+  if (/^ctrl\+[hijm]$/.test(key)) throw new OptimizationError("This shortcut conflicts with a terminal key.");
+  return key as KeyId;
+}
+
+export function keyLabel(key: KeyId) {
+  return key.split("+").map(part => part.charAt(0).toUpperCase() + part.slice(1)).join("+");
+}
+
+export class Shortcuts {
+  private readonly keys: KeybindingsManager;
+  refineKey?: KeyId;
+  undoKey?: KeyId;
+
+  constructor(keys: KeybindingsManager) {
+    this.keys = keys;
+  }
+
+  get recallKey() {
+    return this.keys.getKeys("app.message.dequeue")[0];
+  }
+
+  conflict(field: ShortcutField, key: KeyId) {
+    // Pi 还把传统的 ESC p 识别为 Alt+↑（撤回），不能只比较键名。
+    const legacy = key.startsWith("alt+") ? `\x1b${key.slice(4)}` : undefined;
+    for (const [action, binding] of Object.entries(this.keys.getResolvedBindings())) {
+      const keys = Array.isArray(binding) ? binding : [binding];
+      if (!keys.includes(key) && !(legacy && this.keys.matches(legacy, action as Keybinding))) continue;
+      // WSL 默认 Alt+Z 撤销编辑。没有可撤销的优化时仍交给原生编辑器。
+      if (field === "undoKey" && action === "tui.editor.undo") continue;
+      // 会话列表、模型选择器等不经过主编辑器，可以复用它们的局部快捷键。
+      if (/^(app\.(tree|models)\.|app\.session\.(rename|toggle|delete)|tui\.select\.)/.test(action)) continue;
+      return `${keyLabel(key)} is bound to ${action}. Choose another key in /optimizer-settings.`;
+    }
+  }
+
+  apply(settings: ShortcutSettings, ui: ExtensionUIContext) {
+    const keys = shortcuts(settings);
+    for (const field of ["refineKey", "undoKey"] as const) {
+      const conflict = this.conflict(field, keys[field]);
+      this[field] = conflict ? undefined : keys[field];
+      if (conflict) ui.notify(conflict, "warning");
+    }
+  }
+}

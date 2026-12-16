@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test, type TestContext } from "node:test";
+import { loadConfig, loadSettings, readInstruction, repairSettings, saveInstruction, settingsForEdit, updateSetting } from "../src/config.ts";
+import { shortcuts } from "../src/shortcuts.ts";
+
+async function profile(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), "pi-prompt-config-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+describe("profile settings", { concurrency: true }, () => {
+  test("initialize the profile once and never overwrite a personal instruction", async t => {
+    const dir = await profile(t);
+    const config = await loadConfig(dir);
+    const file = join(dir, "Optimization.md");
+    assert.match(config.instruction, /Preserve facts, examples, and constraints/);
+    assert.equal((await readFile(file, "utf8")).trim(), config.instruction);
+    await writeFile(file, "个人指令\r\n");
+    assert.equal((await loadConfig(dir)).instruction, "个人指令");
+    assert.equal(await readFile(file, "utf8"), "个人指令\r\n");
+  });
+
+  test("persist settings and instructions separately and reject invalid edits before replacing files", async t => {
+    const dir = await profile(t);
+    const settings = { model: "local/org/model", thinking: "medium" } as const;
+    await updateSetting(dir, {}, "model", settings.model);
+    await updateSetting(dir, {}, "thinking", settings.thinking);
+    await saveInstruction(dir, await readInstruction(dir), "第一行\n第二行");
+    await assert.rejects(updateSetting(dir, settings, "model", "invalid"), /provider/);
+    await assert.rejects(saveInstruction(dir, await readInstruction(dir), " \n"), /cannot be empty/);
+    assert.deepEqual(await loadConfig(dir), { ...settings, instruction: "第一行\n第二行" });
+    await updateSetting(dir, settings, "model", undefined);
+    assert.deepEqual(await loadConfig(dir), { thinking: "medium", instruction: "第一行\n第二行" });
+  });
+
+  test("load shortcut defaults without creating an instruction and validate both keys together", async t => {
+    const dir = await profile(t);
+    const file = join(dir, "prompt-optimizer.json");
+    assert.deepEqual(shortcuts(await loadSettings(dir)), { refineKey: "alt+o", undoKey: "alt+z" });
+    await assert.rejects(readFile(join(dir, "Optimization.md")), { code: "ENOENT" });
+    await writeFile(file, '{"refineKey":" Alt+U ","undoKey":"F12"}');
+    assert.deepEqual(await loadSettings(dir), { refineKey: "alt+u", undoKey: "f12" });
+    await assert.rejects(updateSetting(dir, await loadSettings(dir), "refineKey", "f12"), /different shortcuts/);
+    assert.deepEqual(await loadSettings(dir), { refineKey: "alt+u", undoKey: "f12" });
+    for (const key of [null, 1, "", "a", "enter", "tab+enter", "ctrl+m", "ctrl+i", "f13", "Alt+O"]) {
+      await writeFile(file, JSON.stringify({ undoKey: key }));
+      await assert.rejects(loadSettings(dir), /Alt or Ctrl|terminal key|different shortcuts/);
+    }
+  });
+
+  test("concurrent settings edits merge different fields but reject conflicting changes", async t => {
+    const dir = await profile(t);
+    const first = await loadSettings(dir);
+    const second = await loadSettings(dir);
+    await Promise.all([
+      updateSetting(dir, first, "model", "local/optimizer"),
+      updateSetting(dir, second, "undoKey", "alt+u"),
+    ]);
+    assert.deepEqual(await loadSettings(dir), { model: "local/optimizer", undoKey: "alt+u" });
+    await assert.rejects(updateSetting(dir, second, "model", "local/other"), /changed elsewhere/);
+    const current = await loadSettings(dir);
+    const attempts = await Promise.allSettled([
+      updateSetting(dir, current, "thinking", "off"),
+      updateSetting(dir, current, "thinking", "high"),
+    ]);
+    assert.equal(attempts.filter(result => result.status === "fulfilled").length, 1);
+    assert.ok(attempts.some(result => result.status === "rejected" && /changed elsewhere/.test(result.reason.message)));
+    assert.equal((await loadSettings(dir)).model, "local/optimizer");
+  });
+
+  test("repair malformed settings only from the latest snapshot, without falling back at runtime", async t => {
+    const dir = await profile(t);
+    const file = join(dir, "prompt-optimizer.json");
+    await writeFile(file, "{");
+    const broken = await settingsForEdit(dir);
+    assert.equal(broken.raw, "{");
+    assert.match(broken.error!, /Invalid JSON/);
+    await assert.rejects(loadConfig(dir), /Invalid JSON/);
+    await assert.rejects(updateSetting(dir, {}, "thinking", "off"), /Invalid JSON/);
+    await assert.rejects(repairSettings(dir, "{", '{"model":"bad"}'), /provider/);
+    assert.equal(await readFile(file, "utf8"), "{");
+    await writeFile(file, '{"thinking":"high"}');
+    await assert.rejects(repairSettings(dir, "{", "{}"), /changed elsewhere/);
+    assert.deepEqual(await loadSettings(dir), { thinking: "high" });
+  });
+
+  test("empty guidelines stay editable, and concurrent changes are not overwritten", async t => {
+    const dir = await profile(t);
+    await writeFile(join(dir, "Optimization.md"), "");
+    const original = await readInstruction(dir);
+    assert.equal(original, "");
+    await assert.rejects(loadConfig(dir), /cannot be empty/);
+    await updateSetting(dir, {}, "thinking", "low");
+    await saveInstruction(dir, original, "new text");
+    await assert.rejects(saveInstruction(dir, original, "stale"), /changed elsewhere/);
+    assert.deepEqual(await loadConfig(dir), { thinking: "low", instruction: "new text" });
+  });
+
+  test("read overrides afresh, independently of the current directory", async t => {
+    const dir = await profile(t);
+    const file = join(dir, "Optimization.md");
+    await writeFile(join(dir, "prompt-optimizer.json"), '{"model":"local/org/name","thinking":"medium"}');
+    for (const instruction of ["第一次", "第二次\n\n保留换行"]) {
+      await writeFile(file, `${instruction}\n`);
+      assert.deepEqual(await loadConfig(dir), { model: "local/org/name", thinking: "medium", instruction });
+    }
+  });
+
+  test("never silently fall back from empty or unreadable user instructions", async t => {
+    const dir = await profile(t);
+    const file = join(dir, "Optimization.md");
+    await mkdir(file);
+    await assert.rejects(loadConfig(dir), /Optimization\.md/);
+    await rm(file, { recursive: true });
+    await writeFile(file, "  \n ");
+    await assert.rejects(loadConfig(dir), /Optimization\.md/);
+  });
+
+  for (const input of ["{", "null", "[]", '{"model":"missing-provider"}', '{"thinking":"none"}', '{"instruction":"inline"}']) {
+    test(`reject bad JSON or invalid option: ${input}`, async t => {
+      const dir = await profile(t);
+      await writeFile(join(dir, "prompt-optimizer.json"), input);
+      await assert.rejects(loadConfig(dir), /prompt-optimizer.json|model|thinking|Optimization.md/);
+    });
+  }
+});
