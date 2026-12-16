@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -124,7 +124,8 @@ describe("profile settings", { concurrency: true }, () => {
     test(`reject bad JSON or invalid option: ${input}`, async t => {
       const dir = await profile(t);
       await writeFile(join(dir, "prompt-optimizer.json"), input);
-      await assert.rejects(loadConfig(dir), /prompt-optimizer.json|model|thinking|Optimization.md/);
+      await assert.rejects(loadConfig(dir), /prompt-optimizer.json|model|thinking/);
+      assert.deepEqual(await readdir(dir), ["prompt-optimizer.json"]);
     });
   }
 });

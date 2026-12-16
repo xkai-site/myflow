@@ -142,6 +142,8 @@ export async function updateSetting<K extends keyof Settings>(dir: string, base:
 }
 
 export async function loadConfig(agentDir: string) {
-  const [settings, instruction] = await Promise.all([loadSettings(agentDir), readInstruction(agentDir)]);
+  // 先校验设置，避免配置错误时仍在后台创建默认指令。
+  const settings = await loadSettings(agentDir);
+  const instruction = await readInstruction(agentDir);
   return { ...settings, instruction: validateInstruction(instruction) };
 }
