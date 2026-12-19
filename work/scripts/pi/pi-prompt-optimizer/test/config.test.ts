@@ -9,14 +9,51 @@ import { shortcuts } from "../src/shortcuts.ts";
 async function profile(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "pi-prompt-config-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "prompt-optimizer"));
   return dir;
 }
 
 describe("profile settings", { concurrency: true }, () => {
+  test("concurrent upgrades move both v0.1.0 files without changing their contents", async t => {
+    const dir = await profile(t);
+    const target = join(dir, "prompt-optimizer");
+    await rm(target, { recursive: true });
+    const raw = '{ "refineKey": "F8", "thinking": "high" }\r\n';
+    await writeFile(join(dir, "prompt-optimizer.json"), raw);
+    await writeFile(join(dir, "Optimization.md"), "保留术语\r\n");
+    for (const config of await Promise.all([loadConfig(dir), loadConfig(dir)])) {
+      assert.deepEqual(config, { refineKey: "f8", thinking: "high", instruction: "保留术语" });
+    }
+    assert.deepEqual(await readdir(dir), ["prompt-optimizer"]);
+    assert.equal(await readFile(join(target, "settings.json"), "utf8"), raw);
+    assert.equal(await readFile(join(target, "Optimization.md"), "utf8"), "保留术语\r\n");
+  });
+
+  test("migrate each file independently and never replace an existing file", async t => {
+    const dir = await profile(t);
+    await writeFile(join(dir, "prompt-optimizer.json"), "{");
+    await writeFile(join(dir, "Optimization.md"), "old");
+    await writeFile(join(dir, "prompt-optimizer", "Optimization.md"), "new");
+    assert.equal((await settingsForEdit(dir)).raw, "{");
+    await repairSettings(dir, "{", "{}");
+    await writeFile(join(dir, "prompt-optimizer.json"), '{"thinking":"high"}');
+    assert.deepEqual(await loadConfig(dir), { instruction: "new" });
+    assert.equal(await readFile(join(dir, "Optimization.md"), "utf8"), "old");
+    assert.equal(await readFile(join(dir, "prompt-optimizer.json"), "utf8"), '{"thinking":"high"}');
+  });
+
+  test("an unreadable legacy path does not silently initialize default guidelines", async t => {
+    const dir = await profile(t);
+    await mkdir(join(dir, "Optimization.md"));
+    await assert.rejects(readInstruction(dir), /Optimization\.md/);
+    assert.deepEqual(await readdir(join(dir, "prompt-optimizer")), []);
+  });
+
   test("initialize the profile once and never overwrite a personal instruction", async t => {
     const dir = await profile(t);
+    await rm(join(dir, "prompt-optimizer"), { recursive: true });
     const config = await loadConfig(dir);
-    const file = join(dir, "Optimization.md");
+    const file = join(dir, "prompt-optimizer", "Optimization.md");
     assert.match(config.instruction, /Preserve facts, examples, and constraints/);
     assert.equal((await readFile(file, "utf8")).trim(), config.instruction);
     await writeFile(file, "个人指令\r\n");
@@ -39,9 +76,9 @@ describe("profile settings", { concurrency: true }, () => {
 
   test("load shortcut defaults without creating an instruction and validate both keys together", async t => {
     const dir = await profile(t);
-    const file = join(dir, "prompt-optimizer.json");
+    const file = join(dir, "prompt-optimizer", "settings.json");
     assert.deepEqual(shortcuts(await loadSettings(dir)), { refineKey: "alt+o", undoKey: "alt+z" });
-    await assert.rejects(readFile(join(dir, "Optimization.md")), { code: "ENOENT" });
+    await assert.rejects(readFile(join(dir, "prompt-optimizer", "Optimization.md")), { code: "ENOENT" });
     await writeFile(file, '{"refineKey":" Alt+U ","undoKey":"F12"}');
     assert.deepEqual(await loadSettings(dir), { refineKey: "alt+u", undoKey: "f12" });
     await assert.rejects(updateSetting(dir, await loadSettings(dir), "refineKey", "f12"), /different shortcuts/);
@@ -74,7 +111,7 @@ describe("profile settings", { concurrency: true }, () => {
 
   test("repair malformed settings only from the latest snapshot, without falling back at runtime", async t => {
     const dir = await profile(t);
-    const file = join(dir, "prompt-optimizer.json");
+    const file = join(dir, "prompt-optimizer", "settings.json");
     await writeFile(file, "{");
     const broken = await settingsForEdit(dir);
     assert.equal(broken.raw, "{");
@@ -90,7 +127,7 @@ describe("profile settings", { concurrency: true }, () => {
 
   test("empty guidelines stay editable, and concurrent changes are not overwritten", async t => {
     const dir = await profile(t);
-    await writeFile(join(dir, "Optimization.md"), "");
+    await writeFile(join(dir, "prompt-optimizer", "Optimization.md"), "");
     const original = await readInstruction(dir);
     assert.equal(original, "");
     await assert.rejects(loadConfig(dir), /cannot be empty/);
@@ -102,8 +139,8 @@ describe("profile settings", { concurrency: true }, () => {
 
   test("read overrides afresh, independently of the current directory", async t => {
     const dir = await profile(t);
-    const file = join(dir, "Optimization.md");
-    await writeFile(join(dir, "prompt-optimizer.json"), '{"model":"local/org/name","thinking":"medium"}');
+    const file = join(dir, "prompt-optimizer", "Optimization.md");
+    await writeFile(join(dir, "prompt-optimizer", "settings.json"), '{"model":"local/org/name","thinking":"medium"}');
     for (const instruction of ["第一次", "第二次\n\n保留换行"]) {
       await writeFile(file, `${instruction}\n`);
       assert.deepEqual(await loadConfig(dir), { model: "local/org/name", thinking: "medium", instruction });
@@ -112,7 +149,7 @@ describe("profile settings", { concurrency: true }, () => {
 
   test("never silently fall back from empty or unreadable user instructions", async t => {
     const dir = await profile(t);
-    const file = join(dir, "Optimization.md");
+    const file = join(dir, "prompt-optimizer", "Optimization.md");
     await mkdir(file);
     await assert.rejects(loadConfig(dir), /Optimization\.md/);
     await rm(file, { recursive: true });
@@ -123,9 +160,9 @@ describe("profile settings", { concurrency: true }, () => {
   for (const input of ["{", "null", "[]", '{"model":"missing-provider"}', '{"thinking":"none"}', '{"instruction":"inline"}']) {
     test(`reject bad JSON or invalid option: ${input}`, async t => {
       const dir = await profile(t);
-      await writeFile(join(dir, "prompt-optimizer.json"), input);
-      await assert.rejects(loadConfig(dir), /prompt-optimizer.json|model|thinking/);
-      assert.deepEqual(await readdir(dir), ["prompt-optimizer.json"]);
+      await writeFile(join(dir, "prompt-optimizer", "settings.json"), input);
+      await assert.rejects(loadConfig(dir), /settings\.json|model|thinking/);
+      assert.deepEqual(await readdir(join(dir, "prompt-optimizer")), ["settings.json"]);
     });
   }
 });

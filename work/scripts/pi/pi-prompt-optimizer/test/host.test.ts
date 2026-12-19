@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -19,7 +19,9 @@ const entry = resolveSdk();
 const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(pathToFileURL(entry).href);
 const ai: typeof import("@earendil-works/pi-ai") = await import(pathToFileURL(siblingEntry(entry, "@earendil-works/pi-ai")).href);
 const tui: typeof import("@earendil-works/pi-tui") = await import(pathToFileURL(siblingEntry(entry, "@earendil-works/pi-tui")).href);
-const config = join(agentDir, "prompt-optimizer.json");
+const optimizerDir = join(agentDir, "prompt-optimizer");
+mkdirSync(optimizerDir);
+const config = join(optimizerDir, "settings.json");
 const settings = sdk.SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false, keepRecentTokens: 1 } });
 const compactEntered = Promise.withResolvers<void>();
 const compactRelease = Promise.withResolvers<void>();
@@ -118,7 +120,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     await session.prompt("unrelated question");
     const before = structuredClone(session.sessionManager.getEntries());
     writeFileSync(config, JSON.stringify({ model: "fixture/custom/optimizer", thinking: "high" }));
-    const override = join(agentDir, "Optimization.md");
+    const override = join(optimizerDir, "Optimization.md");
     const guidelines = "保留项目名。遇到歧义时请求澄清。";
     writeFileSync(override, `${guidelines}\n`);
     const draft = "怎么部署 MyFlow？请直接回答。";
@@ -192,7 +194,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     press("新");
     const call = await pending.started;
     assert.equal(call.model, "main");
-    const instruction = readFileSync(join(agentDir, "Optimization.md"), "utf8").trim();
+    const instruction = readFileSync(join(optimizerDir, "Optimization.md"), "utf8").trim();
     assert.ok(ai.getCurrentSystemPrompt(call.context.messages)!.includes(instruction));
     assert.equal(session.pendingMessageCount, 0);
     assert.ok(session.isIdle);
@@ -585,7 +587,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
   const down = "\x1b[B";
 
   await t.test("settings repair empty guidelines and invalid JSON without replacing files on cancel", async () => {
-    const guidelines = join(agentDir, "Optimization.md");
+    const guidelines = join(optimizerDir, "Optimization.md");
     writeFileSync(guidelines, "");
     const open = session.prompt("/optimizer-settings");
     await dialog(sdk.ExtensionSelectorComponent, submit);

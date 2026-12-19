@@ -14,7 +14,7 @@ function selectModel(ctx: ExtensionContext, current: ExtensionContext["model"]) 
   const registry = ctx.modelRegistry;
   const runtime: unknown = Reflect.get(registry, "runtime");
   if (!(registry instanceof ModelRegistry) || !(runtime instanceof ModelRuntime)) {
-    throw new OptimizationError("Model picker unavailable in this Pi version. Set model in prompt-optimizer.json.");
+    throw new OptimizationError("Model picker unavailable in this Pi version. Set model in prompt-optimizer/settings.json.");
   }
   return ctx.ui.custom<string | undefined>((tui, _theme, _keys, done) =>
     new ModelSelectorComponent(tui, current, runtime, ctx.scopedModels,
@@ -37,7 +37,7 @@ export async function optimizerSettings(ctx: ExtensionContext, draft: Pick<Draft
     try {
       const snapshot = await settingsForEdit(dir);
       if (!snapshot.settings) {
-        const repair = "Repair prompt-optimizer.json";
+        const repair = "Repair prompt-optimizer/settings.json";
         const options = snapshot.raw === undefined ? [guidelines] : [repair, guidelines];
         const choice = await ui.select(snapshot.error, options);
         if (choice === undefined) return;

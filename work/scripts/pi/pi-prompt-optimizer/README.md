@@ -43,14 +43,16 @@ Pi 1.10.0 不能安全替换已入队的指定消息。插件只保存当前优�
 
 用 `/optimizer-settings` 打开设置，修改后立即保存，下一次优化生效。选择模型和思考强度不会切换当前 Pi Session 的模型或思考强度。原生模型选择器依赖宿主 `ModelRegistry` 中的 `ModelRuntime`；如果无法确认该运行时，插件会提示手动设置 `model`，其他设置仍可使用。
 
-- `~/.pi/agent/Optimization.md`：个人改写原则，例如保留术语、精简措辞。可在 `Guidelines` 中编辑，不能为空。首次使用时仅在文件缺失时初始化。插件在系统指令中固定要求只改写、不回答或执行原任务、不追问，保留原意和语言，仅返回正文。无需在个人文件中重复这些规则。
-- `~/.pi/agent/prompt-optimizer.json`：可选字段 `model`（`provider/modelId`）、`thinking`、`refineKey`（默认 `alt+o`）、`undoKey`（默认 `alt+z`）。默认跟随主会话模型，思考强度默认 `off`，按实际模型能力调整。手动改文件后用 `/reload` 重新加载快捷键。
+- `~/.pi/agent/prompt-optimizer/Optimization.md`：个人改写原则，例如保留术语、精简措辞。可在 `Guidelines` 中编辑，不能为空。首次使用时仅在文件缺失时初始化。插件在系统指令中固定要求只改写、不回答或执行原任务、不追问，保留原意和语言，仅返回正文。无需在个人文件中重复这些规则。
+- `~/.pi/agent/prompt-optimizer/settings.json`：可选字段 `model`（`provider/modelId`）、`thinking`、`refineKey`（默认 `alt+o`）、`undoKey`（默认 `alt+z`）。默认跟随主会话模型，思考强度默认 `off`，按实际模型能力调整。手动改文件后用 `/reload` 重新加载快捷键。
 
 多个会话通过设置界面同时修改时，插件在写入前加锁并合并不同字段。同一字段或指令文件有冲突时，保留磁盘上的版本并提示重新编辑。外部编辑器不参与插件的文件锁。
 
-配置格式错误时，运行优化会报错，不自动回退。使用 `/optimizer-settings` → `Repair prompt-optimizer.json` 修复原文，或通过 `Guidelines` 补回空的指令。取消或校验失败不会替换文件。文件无法读取时请先检查权限。
+配置格式错误时，运行优化会报错，不自动回退。使用 `/optimizer-settings` → `Repair prompt-optimizer/settings.json` 修复原文，或通过 `Guidelines` 补回空的指令。取消或校验失败不会替换文件。文件无法读取时请先检查权限。
 
-路径由 Pi 的 `getAgentDir()` 决定；使用 `PI_CODING_AGENT_DIR` 时读写对应的独立 Profile。旧版用户若自行修改过插件目录中的 `Optimization.md`，请在升级前备份并迁移，不要覆盖已有个人文件。运行时不再读取插件目录内的配置。
+路径由 Pi 的 `getAgentDir()` 决定；使用 `PI_CODING_AGENT_DIR` 时读写对应的独立 Profile。
+
+**临时升级兼容（v0.1.1 至 v0.2.0，含 v0.2.0）**：首次读取各文件时自动将 Profile 根目录的 `prompt-optimizer.json` 迁移到 `prompt-optimizer/settings.json`，将 `Optimization.md` 迁入同一子目录。目标文件已存在时以它为准，不改动旧文件。迁移失败时请检查权限和两处文件，必要时手动迁移后执行 `/reload`。更早版本存放在插件安装目录中的指令仍需手动迁移。
 
 每次优化将固定规则和个人改写原则作为系统指令，将 `Refine this prompt:` 和展开大段粘贴后的原文作为独立的用户消息，不带 Session ID、历史、工具或项目指令。凭据和服务商由当前 Profile 管理。优化会向模型服务商传输原文，可能产生费用。
 

@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { link, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import lockfile from "proper-lockfile";
 import { OptimizationError } from "./errors.ts";
 import { parseShortcut, type ShortcutSettings, shortcuts } from "./shortcuts.ts";
 
 const levels: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-const settingsFile = "prompt-optimizer.json";
-const instructionFile = "Optimization.md";
+const settingsFile = "prompt-optimizer/settings.json";
+const instructionFile = "prompt-optimizer/Optimization.md";
 const defaultInstruction = `Make the prompt clear and concise. Preserve facts, examples, and constraints. Only change what improves the prompt.
 `;
 
@@ -26,6 +26,38 @@ async function readOptional(dir: string, name: string) {
   }
 }
 
+// TODO: v0.2.0 发布后移除这段 v0.1.0 兼容逻辑及迁移测试，调用处改回 readOptional。
+// 两个文件独立迁移。先创建不可覆盖的硬链接，再移除旧路径。
+async function readWithMigration(dir: string, name: string, legacyName: string) {
+  const current = await readOptional(dir, name);
+  if (current !== undefined) return current;
+
+  const source = join(dir, legacyName);
+  const target = join(dir, name);
+  try {
+    const legacy = await lstat(source).catch(error => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    // 另一个会话可能刚刚完成迁移。
+    if (!legacy) return readOptional(dir, name);
+    // 相对符号链接移入子目录后可能指向其他文件。
+    if (!legacy.isFile()) throw new OptimizationError(`Move ${legacyName} to ${name} manually.`);
+    await mkdir(dirname(target), { recursive: true });
+    await link(source, target);
+    await rm(source);
+  } catch (error) {
+    if (error instanceof OptimizationError) throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST" || code === "ENOENT") {
+      const migrated = await readOptional(dir, name);
+      if (migrated !== undefined) return migrated;
+    }
+    throw new OptimizationError(`Cannot migrate ${legacyName} to ${name}. Check both paths and permissions.`);
+  }
+  return readOptional(dir, name);
+}
+
 function changed(name: string) {
   return new OptimizationError(`${name} changed elsewhere. Reopen it and try again.`);
 }
@@ -37,7 +69,7 @@ async function updateFile(dir: string, name: string, update: (current: string | 
   let compromised = false;
   let release: (() => Promise<void>) | undefined;
   try {
-    await mkdir(dir, { recursive: true });
+    await mkdir(dirname(target), { recursive: true });
     release = await lockfile.lock(target, {
       realpath: false,
       retries: { retries: 20, minTimeout: 10, maxTimeout: 100 },
@@ -67,7 +99,7 @@ function validateInstruction(text: string) {
 
 // 编辑器需要原始内容（包括空文件），只有执行优化时才要求指令非空。
 export async function readInstruction(dir: string) {
-  const text = await readOptional(dir, instructionFile);
+  const text = await readWithMigration(dir, instructionFile, "Optimization.md");
   return text ?? updateFile(dir, instructionFile, current => current ?? defaultInstruction);
 }
 
@@ -108,13 +140,13 @@ function validateSettings(config: Settings) {
 }
 
 export async function loadSettings(dir: string) {
-  return parseSettings(await readOptional(dir, settingsFile));
+  return parseSettings(await readWithMigration(dir, settingsFile, "prompt-optimizer.json"));
 }
 
 export async function settingsForEdit(dir: string) {
   let raw: string | undefined;
   try {
-    raw = await readOptional(dir, settingsFile);
+    raw = await readWithMigration(dir, settingsFile, "prompt-optimizer.json");
     return { settings: parseSettings(raw) };
   } catch (error) {
     if (!(error instanceof OptimizationError)) throw error;
