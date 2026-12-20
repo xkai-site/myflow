@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, type BigIntStats } from "node:fs";
+import { accessSync, constants, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { PROVIDER, usageAuth } from "../extensions/usage-service.ts";
+import { accountIdFromToken, accountKey, PROVIDER, usageAuth } from "../extensions/usage-service.ts";
+import { fileRevision, readStableFile } from "./file-snapshot.ts";
 import type { Config } from "./state.ts";
 
 const MIN_NODE_VERSION = [24, 5, 0] as const;
@@ -61,27 +62,34 @@ export function fileAuthPath(path: string, allowMissing = false): string {
   return realpathSync.native(path);
 }
 
-function authFileRevision(stat: BigIntStats): string | undefined {
-  if (!stat.isFile() || stat.nlink !== 1n) return undefined;
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+// 确认页打开前只记录实际认证文件的版本，不读凭据、不触发续期。
+export function authRevision(path: string): string | undefined {
+  try {
+    const revision = fileRevision(lstatSync(path, { bigint: true }));
+    if (realpathSync.native(path) === path && fileRevision(lstatSync(path, { bigint: true })) === revision) return revision;
+  } catch { return undefined; }
 }
 
-// 仅在准备发送时比较文件快照，不解析、写入或记录凭据；OAuth 仍完全由 Pi 管理。
+// 发送前比对文件与字节，不保存明文；OAuth 仍完全由 Pi 管理。
 export function authFileSnapshot(path: string): string | undefined {
-  const options = { bigint: true } as const;
+  const revision = authRevision(path);
+  if (revision === undefined) return undefined;
   try {
-    const revision = authFileRevision(lstatSync(path, options));
-    if (revision === undefined || realpathSync.native(path) !== path) return undefined;
-    const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    try {
-      if (authFileRevision(fstatSync(fd, options)) !== revision) return undefined;
-      const digest = createHash("sha256").update(readFileSync(fd)).digest("hex");
-      // 旧字节可能已读出，但文件在读完前被原位改写，或路径已指向另一个文件。
-      if (authFileRevision(fstatSync(fd, options)) !== revision || realpathSync.native(path) !== path ||
-          authFileRevision(lstatSync(path, options)) !== revision) return undefined;
-      return `${revision}:${digest}`;
-    } finally { closeSync(fd); }
+    const bytes = readStableFile(path, revision, () => authRevision(path));
+    return `${revision}:${createHash("sha256").update(bytes).digest("hex")}`;
   } catch { return undefined; }
+}
+
+function storedAccount(path: string, revision: string | undefined): string {
+  if (revision !== undefined && authRevision(path) === revision) {
+    try {
+      const bytes = readStableFile(path, revision, () => authRevision(path));
+      const entry = JSON.parse(bytes.toString("utf8").replace(/^\uFEFF/, ""))?.[PROVIDER];
+      const id = entry?.type === "oauth" && typeof entry.access === "string" ? accountIdFromToken(entry.access) : undefined;
+      if (id !== undefined) return accountKey(id);
+    } catch { /* 不传播文件内容或解析错误。 */ }
+  }
+  throw new WarmupProfileError("无法确认订阅登录，或 Pi 认证文件已变更。请重新打开授权确认；如未登录，请先用 /login 登录 openai-codex。");
 }
 
 export function supportsNodeVersion(version: string): boolean {
@@ -190,7 +198,7 @@ function overridesRequest(runtime: RuntimeConfig): boolean {
     Object.values(provider.modelOverrides ?? {}).some((model) => Object.keys(model).some((key) => key !== "cost")));
 }
 
-export async function approvedIdentity(profile: Profile, sdk: RegistrySDK, registry: ModelRegistry) {
+export async function approvedIdentity(profile: Profile, sdk: RegistrySDK, registry: ModelRegistry, expectedAuthRevision: string | undefined) {
   const live = registryRuntime(sdk, registry);
   const { authPath, modelsPath } = profile;
   if (registry.getRegisteredProviderConfig(PROVIDER) || registry.getRegisteredNativeProvider(PROVIDER) ||
@@ -199,20 +207,31 @@ export async function approvedIdentity(profile: Profile, sdk: RegistrySDK, regis
     throw new Error("后台不支持自定义 openai-codex 模型或认证配置。");
   }
   await nativeAuthPath(sdk, live, authPath);
+  if (expectedAuthRevision === undefined || authRevision(authPath) !== expectedAuthRevision) {
+    throw new WarmupProfileError("Pi 认证文件已变更或不可用，请重新确认授权；如未登录，请先用 /login 登录 openai-codex。");
+  }
   const models = modelsSnapshot(modelsPath);
   const runtime = await sdk.ModelRuntime.create({ authPath, modelsPath: modelsPath ?? null, refreshOnCreate: false, allowModelNetwork: false });
+  let account: string;
   try {
     await nativeAuthPath(sdk, runtime, authPath);
     if (runtime.getError() || (runtime as unknown as RuntimeFiles).modelsPath !== modelsPath || overridesRequest(runtime as unknown as RuntimeConfig)) {
       throw new Error("后台不支持自定义 openai-codex 模型或认证配置。");
     }
+    // 先绑定确认时已存在的账号；Pi 可以刷新令牌，但不能把授权转给续期期间登入的账号。
+    account = storedAccount(authPath, expectedAuthRevision);
     const host = await usageAuth(registry);
+    if (host.account !== account || storedAccount(authPath, authRevision(authPath)) !== account) {
+      throw new WarmupProfileError("Pi 订阅账号已变更，请重新确认授权。");
+    }
     const worker = await runtimeAuth(runtime);
-    if (host.account !== worker.account || !sameModels(models)) throw new Error("独立进程无法继承当前账号或模型配置。");
-    return { account: host.account, models };
+    if (worker.account !== account) throw new WarmupProfileError("Pi 订阅账号已变更，请重新确认授权。");
   } finally {
     await runtime.settleCredentialWrites();
   }
+  if (storedAccount(authPath, authRevision(authPath)) !== account) throw new WarmupProfileError("Pi 订阅账号已变更，请重新确认授权。");
+  if (!sameModels(models)) throw new Error("独立进程无法继承当前账号或模型配置。");
+  return { account, models };
 }
 
 export async function loadWorkerRuntime(authPath: string, sdkEntry: string, sdkVersion: string) {

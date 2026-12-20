@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { parseCodexUsage } from "../extensions/codex-usage.ts";
 import { AccountChanged, checkWindow } from "../src/policy.ts";
 import { postOnce } from "../src/requester.ts";
 import { firstCheck, localZone, plan, type Opportunity } from "../src/schedule.ts";
-import { AUTO_RELOAD_CONFIRMED, configPoller, load, PROTOCOL, readConfig, save, type Config, type History } from "../src/state.ts";
+import { AUTO_RELOAD_CONFIRMED, configPoller, load, PROTOCOL, readConfig, save, trackHistory, type Config, type History } from "../src/state.ts";
 import { classify, FIVE_HOURS, subscriptionAllows, type Observation } from "../src/windows.ts";
 
 const ACCOUNT = "a".repeat(64);
@@ -313,6 +313,23 @@ test("idle config polling reuses an unchanged snapshot and follows atomic replac
     rmSync(join(dir, "config.json"));
     assert.equal(poll().enabled, false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a fresh history can be written, but a running journal will not recreate a removed history", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-warmup-history-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const file = join(root, "history.json");
+  const journal = trackHistory(root);
+  assert.deepEqual(journal.value, { executions: [] });
+  assert.equal(load(root, "history"), undefined);
+  const value: History = { executions: [], latest: { at: START, outcome: "skipped", reason: "fixture" } };
+  journal.save(value);
+  assert.deepEqual(load(root, "history"), value);
+  rmSync(file);
+  assert.throws(() => journal.save({ executions: [] }), /history\.json/);
+  assert.equal(existsSync(file), false);
+  mkdirSync(file);
+  assert.throws(() => trackHistory(root), /history\.json/);
 });
 
 test("persisting intent is mandatory and a restarted process only verifies its pending receipt", async (t) => {

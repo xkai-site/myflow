@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.3]
+
+### Fixed
+
+- 授权确认期间若 Pi 登录凭据被替换或切换账号，不会把后台预热授权转给新账号；无法确认当前登录时要求重新确认。
+- 后台预热发现 `history.json` 被异常修改、替换、删除或损坏时，会停止发送。请先在管理界面撤权，核验并恢复历史记录，再移除 `history-blocked.json` 并重新授权。
+- 多个会话同时编辑预热计划时，旧确认不会覆盖另一会话已保存的设置。
+
 ## [0.4.2]
 
 ### Changed

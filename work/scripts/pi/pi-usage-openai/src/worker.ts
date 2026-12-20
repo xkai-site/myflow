@@ -6,7 +6,7 @@ import { fileAuthPath, loadWorkerRuntime, runtimeAuth, sameModels, stateDir } fr
 import { AccountChanged, alreadyChecked, checkWindow } from "./policy.ts";
 import { requestWarmup } from "./requester.ts";
 import { CONTINUOUS_AVAILABLE, localZone, plan, READ_INTERVAL } from "./schedule.ts";
-import { AUTO_RELOAD_CONFIRMED, configPoller, ensureState, load, readConfig, save, tryLock, type Config, type Status } from "./state.ts";
+import { AUTO_RELOAD_CONFIRMED, configPoller, ensureState, HistoryStateError, load, readConfig, save, trackHistory, tryLock, type Config, type Status } from "./state.ts";
 
 const POLL = 1000;
 
@@ -36,16 +36,18 @@ async function main(authPath: string, sdkEntry: string, sdkVersion: string, id: 
     let config = readConfig(dir);
     if (!launch || launch.id !== id || launch.version !== VERSION || launch.revision !== config.revision || !config.enabled) return;
     currentId = true;
+    const journal = trackHistory(dir);
     runtime = await loadWorkerRuntime(authPath, sdkEntry, sdkVersion);
     const workerRuntime = runtime;
     const initialAccount = config.account;
-    let history = load(dir, "history") ?? { executions: [] };
     const sampleAuth = async () => {
+      journal.assertCurrent();
       if (fileAuthPath(authPath) !== authPath) throw new AccountChanged();
       const auth = await runtimeAuth(workerRuntime).catch((error: unknown) => {
         if (error instanceof UsageAuthUnavailable) throw new AccountChanged();
         throw error;
       });
+      journal.assertCurrent();
       if (auth.account !== initialAccount) throw new AccountChanged();
       return auth;
     };
@@ -61,6 +63,7 @@ async function main(authPath: string, sdkEntry: string, sdkVersion: string, id: 
       (value.schedule.mode !== "continuous" || CONTINUOUS_AVAILABLE);
     const pollConfig = configPoller(dir);
     while (!stopping) {
+      journal.assertCurrent();
       const latest = pollConfig();
       if (!latest.enabled) break;
       if (!compatible(latest)) {
@@ -79,6 +82,7 @@ async function main(authPath: string, sdkEntry: string, sdkVersion: string, id: 
         continue;
       }
       greatestTime = Math.max(now, greatestTime);
+      const history = journal.value;
       const { anchor } = history;
       // 每日预热只判断已授权账号的主五小时窗口。
       const boundary = anchor && anchor.account === config.account &&
@@ -98,6 +102,7 @@ async function main(authPath: string, sdkEntry: string, sdkVersion: string, id: 
       }
       publish({ phase: "checking" });
       const revisionCurrent = () => {
+        journal.assertCurrent();
         const live = readConfig(dir);
         return !stopping && live.enabled && live.revision === config.revision && live.permission === config.permission &&
           live.account === initialAccount;
@@ -114,12 +119,14 @@ async function main(authPath: string, sdkEntry: string, sdkVersion: string, id: 
         },
         wait: async (ms) => {
           const deadline = performance.now() + ms;
-          while (performance.now() < deadline && (stage.phase === "verifying" || revisionCurrent())) {
+          while (performance.now() < deadline) {
+            if (stage.phase === "verifying") journal.assertCurrent();
+            else if (!revisionCurrent()) break;
             await sleep(Math.max(1, Math.min(POLL, deadline - performance.now())));
           }
         },
         authorized: () => stage.phase === "checking" ? revisionCurrent() : canSend(),
-        save: (value) => { save(dir, "history", value); history = value; },
+        save: journal.save,
         request: async (commit) => {
           publish({ phase: "sending" });
           try {
@@ -129,6 +136,8 @@ async function main(authPath: string, sdkEntry: string, sdkVersion: string, id: 
                 if (!release) throw new Error("授权正在更新");
                 try {
                   if (!commit(credentialsCurrent)) throw new Error("发送前检查未通过");
+                  // Pi 认证复核也会读盘；启动传输前最后确认发送意图仍在。
+                  journal.assertCurrent();
                   return send();
                 } finally { release(); }
               },
@@ -142,7 +151,7 @@ async function main(authPath: string, sdkEntry: string, sdkVersion: string, id: 
   } catch (error) {
     if (currentId) publish(error instanceof AccountChanged
       ? { phase: "paused", reason: "当前 Pi 账号已变更，请重新确认授权" }
-      : { phase: "failed", reason: "后台初始化或读写失败，请检查 Pi 登录和本地预热文件" });
+      : { phase: "failed", reason: error instanceof HistoryStateError ? error.message : "后台初始化或读写失败，请检查 Pi 登录和本地预热文件" });
   } finally {
     if (heartbeat) clearInterval(heartbeat);
     try {

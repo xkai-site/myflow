@@ -1,6 +1,7 @@
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { fileRevision, readStableFile } from "./file-snapshot.ts";
 import { localZone, validTime, type Schedule } from "./schedule.ts";
 import type { WindowEvidence } from "./windows.ts";
 
@@ -103,10 +104,15 @@ export function tryLock(dir: string, name: "worker" | "control"): (() => void) |
   return undefined;
 }
 
-interface Files { config: Config; history: History; launch: Launch; status: Status }
+interface Files { config: Config; history: History; launch: Launch; status: Status; "history-blocked": { at: number } }
 
 // 每个文件只有一个写入所有者（control 或 worker）。固定临时名使崩溃遗留文件也是有界的。
 export function save<K extends keyof Files>(dir: string, name: K, value: Files[K]): void {
+  writeState(dir, name, value);
+}
+
+function writeState<K extends keyof Files>(dir: string, name: K, value: Files[K],
+  replace: (temp: string, file: string) => void = renameSync): void {
   const file = join(dir, `${name}.json`);
   const temp = `${file}.tmp`;
   rmSync(temp, { force: true });
@@ -118,7 +124,7 @@ export function save<K extends keyof Files>(dir: string, name: K, value: Files[K
   } finally {
     closeSync(fd);
   }
-  renameSync(temp, file);
+  replace(temp, file);
   if (name !== "status" && process.platform !== "win32") {
     const parent = openSync(dir, "r");
     try {
@@ -165,22 +171,109 @@ const validators: { [K in keyof Files]: (value: Record<string, unknown>) => bool
     optional(v.anchor, (a) => object(a) && hash(a.account) && evidence(a.evidence)) &&
     optional(v.observation, (o) => object(o) && hash(o.account) && Array.isArray(o.samples) && o.samples.length <= 3 && o.samples.every(sample)) &&
     optional(v.latest, result),
+  "history-blocked": (v) => time(v.at),
   launch: (v) => text(v.id) && text(v.version) && text(v.revision) && time(v.at),
   status: (v) => text(v.id) && text(v.version) && time(v.pid) && time(v.updatedAt) && optional(v.next, time) && optional(v.reason, text) &&
     typeof v.phase === "string" && ["checking", "waiting", "sending", "verifying", "stopping", "paused", "stopped", "failed"].includes(v.phase),
 };
 
-export function load<K extends keyof Files>(dir: string, name: K): Files[K] | undefined {
-  let raw: string;
-  try { raw = readFileSync(join(dir, `${name}.json`), "utf8"); } catch (error) {
-    if (missing(error)) return undefined;
-    throw error;
+export class HistoryStateError extends Error {
+  constructor() {
+    super("预热记录（history.json）已损坏或被替换，已阻止预热。请保留现场，核验并恢复记录后再移除 history-blocked.json。");
   }
+}
+
+function historyRevision(file: string): string | undefined {
+  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat && fileRevision(stat);
+}
+
+function parseState<K extends keyof Files>(raw: string, name: K): Files[K] {
   try {
     const data: unknown = JSON.parse(raw);
     if (object(data) && validators[name](data)) return data as unknown as Files[K];
   } catch { /* 不传播损坏文件的内容。 */ }
   throw new Error(`预热状态文件无效或版本不兼容：${name}.json。`);
+}
+
+function readHistory(file: string) {
+  try {
+    const revision = historyRevision(file);
+    const value = revision === undefined ? undefined :
+      parseState(readStableFile(file, revision, () => historyRevision(file)).toString("utf8"), "history");
+    return { revision, value };
+  } catch { throw new HistoryStateError(); }
+}
+
+function assertHistoryAvailable(dir: string): void {
+  // 只检查标记是否存在；空文件或异常文件也不能绕过隔离。
+  try {
+    if (!lstatSync(join(dir, "history-blocked.json"), { throwIfNoEntry: false })) return;
+  } catch { /* 无法核验隔离标记。 */ }
+  throw new HistoryStateError();
+}
+
+export function load<K extends keyof Files>(dir: string, name: K): Files[K] | undefined {
+  const file = join(dir, `${name}.json`);
+  if (name === "history") {
+    assertHistoryAvailable(dir);
+    return readHistory(file).value as Files[K] | undefined;
+  }
+  let raw: string;
+  try { raw = readFileSync(file, "utf8"); } catch (error) {
+    if (missing(error)) return undefined;
+    throw error;
+  }
+  return parseState(raw, name);
+}
+
+// Worker 独占写入；运行期间只接受自己的替换，包括从无记录到首次写入。
+export function trackHistory(dir: string) {
+  const file = join(dir, "history.json");
+  assertHistoryAvailable(dir);
+  // SDK 可能把传输前检查异常转换成请求结果；内存和磁盘都必须禁止继续写入或重启。
+  let failed = false;
+  const block = (): never => {
+    if (!failed) {
+      failed = true;
+      save(dir, "history-blocked", { at: Date.now() });
+    }
+    throw new HistoryStateError();
+  };
+  let { revision, value = { executions: [] } } = (() => {
+    try { return readHistory(file); } catch { return block(); }
+  })();
+  const assertCurrent = () => {
+    if (!failed) {
+      try { if (historyRevision(file) === revision) return; } catch { /* 非普通文件或无法读取。 */ }
+    }
+    block();
+  };
+  return {
+    get value(): History { return value; },
+    assertCurrent,
+    save(next: History) {
+      assertCurrent();
+      try {
+        writeState(dir, "history", next, (temp, target) => {
+          const prepared = lstatSync(temp, { bigint: true });
+          fileRevision(prepared);
+          // 临时文件同步落盘可能耗时；在替换前再次检查，避免用缓存覆盖坏文件。
+          assertCurrent();
+          renameSync(temp, target);
+          const installed = lstatSync(target, { bigint: true });
+          // rename 本身可能更新 ctime，除此之外必须是刚写好的同一个文件。
+          if (installed.dev !== prepared.dev || installed.ino !== prepared.ino ||
+              installed.size !== prepared.size || installed.mtimeNs !== prepared.mtimeNs) throw new HistoryStateError();
+          revision = fileRevision(installed);
+        });
+        assertCurrent();
+        value = next;
+      } catch {
+        block();
+      }
+    },
+  };
 }
 
 export function readConfig(dir: string): Config {

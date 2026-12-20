@@ -4,9 +4,11 @@ import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { ensureState, load, readConfig, save, tryLock, type Config, type Launch } from "./state.ts";
+import { ensureState, HistoryStateError, load, readConfig, save, tryLock, type Config, type History, type Launch } from "./state.ts";
 import { firstCheck, localZone, validTime } from "./schedule.ts";
 import type { Profile } from "./pi-runtime.ts";
+
+export class WarmupConfigChanged extends Error {}
 
 export const VERSION: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const START_WINDOW = 45_000;
@@ -33,9 +35,14 @@ export function backgroundState(dir: string) {
   const status = readHeartbeat(dir);
   const current = status?.id === launch?.id ? status : undefined;
   const config = readConfig(dir);
-  const history = load(dir, "history");
+  let history: History | undefined;
+  let historyError: string | undefined;
+  try { history = load(dir, "history"); } catch (error) {
+    if (!(error instanceof HistoryStateError)) throw error;
+    historyError = error.message;
+  }
   return {
-    config, status: current, launch, running,
+    config, status: current, launch, running, historyError,
     starting: launch !== undefined && !current && Math.abs(Date.now() - launch.at) < START_WINDOW,
     stale: current !== undefined && Math.abs(Date.now() - current.updatedAt) > 45_000,
     latest: history?.latest,
@@ -43,11 +50,12 @@ export function backgroundState(dir: string) {
   };
 }
 
-export function changeStartTime(dir: string, start: string): void {
+export function changeStartTime(dir: string, start: string, expectedRevision: string): void {
   if (!validTime(start)) throw new Error("请输入有效的 24 小时时间（HH:MM）。");
   const release = stateLock(dir);
   try {
     const config = readConfig(dir);
+    if (config.revision !== expectedRevision) throw new WarmupConfigChanged("预热设置已由另一会话修改，请重新选择计划时间。");
     const schedule = { ...config.schedule, mode: "daily" as const, start, zone: localZone() };
     save(dir, "config", { ...config, revision: randomUUID(), schedule, notBefore: firstCheck(schedule, Date.now()) });
   } finally { release(); }
@@ -82,8 +90,9 @@ export async function startBackground(profile: Profile, identity: { account: str
   let launch: Launch;
   try {
     const current = backgroundState(dir);
+    if (current.historyError) throw new HistoryStateError();
     if (current.running) throw new Error("后台仍持有运行锁；请等待进程停止，不会启动第二份。");
-    if (current.config.revision !== expectedRevision) throw new Error("授权已由另一个会话修改，请重新确认。");
+    if (current.config.revision !== expectedRevision) throw new WarmupConfigChanged("授权已由另一个会话修改，请重新确认。");
     if (current.config.enabled && current.starting && current.launch?.revision === expectedRevision) return "starting";
     const old = current.config;
     const schedule = { ...old.schedule, mode: "daily" as const, zone: localZone() };
@@ -104,7 +113,8 @@ export async function startBackground(profile: Profile, identity: { account: str
     const status = readHeartbeat(dir);
     if (status?.id === launch.id) {
       if (status.phase === "paused" || status.phase === "failed" || status.phase === "stopped") return "failed";
-      if (backgroundState(dir).running) return "ready";
+      const state = backgroundState(dir);
+      if (!state.historyError && state.running) return "ready";
       return "failed";
     }
     if (!readConfig(dir).enabled) return "failed";

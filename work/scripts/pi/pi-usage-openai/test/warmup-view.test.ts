@@ -9,7 +9,7 @@ const now = Date.now();
 const initial: WarmupState = {
   config: { protocol: 1, enabled: false, permission: "observe", revision: "fixture",
     schedule: { mode: "daily", start: "05:00", end: "00:00", zone: localZone() }, notBefore: 0 },
-  status: undefined, launch: undefined, running: false, starting: false, stale: false, latest: undefined, observedAt: undefined,
+  status: undefined, launch: undefined, running: false, starting: false, stale: false, historyError: undefined, latest: undefined, observedAt: undefined,
 };
 const active: WarmupState = {
   ...initial, config: { ...initial.config, enabled: true, permission: AUTO_RELOAD_CONFIRMED }, running: true,

@@ -1,9 +1,9 @@
 import { getPackageDir, ModelRegistry, ModelRuntime, VERSION, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, SelectList, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { backgroundState, changeStartTime, startBackground, stopBackground, VERSION as pluginVersion } from "./controller.ts";
-import { approvedIdentity, hostProfile, WarmupProfileError } from "./pi-runtime.ts";
+import { backgroundState, changeStartTime, startBackground, stopBackground, VERSION as pluginVersion, WarmupConfigChanged } from "./controller.ts";
+import { approvedIdentity, authRevision, hostProfile, WarmupProfileError } from "./pi-runtime.ts";
 import { localZone } from "./schedule.ts";
-import { AUTO_RELOAD_CONFIRMED, load } from "./state.ts";
+import { AUTO_RELOAD_CONFIRMED, HistoryStateError, load } from "./state.ts";
 import { consentMenu, historyMenu, homeMenu, recordMenu, type Menu } from "./warmup-view.ts";
 
 const sdk = { getPackageDir, ModelRegistry, ModelRuntime, VERSION };
@@ -180,24 +180,27 @@ export async function manageWarmup(ctx: ExtensionCommandContext, closed: () => b
       if (selected === "stop") {
         stopBackground(dir);
       } else if (selected === "time") {
-        const { schedule } = state.config;
+        const { revision, schedule } = state.config;
         const time = await editTime(ctx, schedule.start, closed);
         if (!closed() && time !== undefined && (time !== schedule.start || schedule.zone !== localZone())) {
-          changeStartTime(dir, time);
+          changeStartTime(dir, time, revision);
         }
       } else if (selected === "history") {
         await showHistory(ctx, dir, closed);
       } else if (selected === "enable") {
+        const expectedAuthRevision = authRevision(profile.authPath);
         const approval = await choose(ctx, consentMenu(), { permission: true });
         if (closed() || approval !== "approve") continue;
+        load(dir, "history"); // 确认期间损坏也不能进入授权流程。
         const progress = "usage-openai-warmup-progress";
         if (ctx.mode === "tui") ctx.ui.setWidget(progress, ["正在确认订阅账号并开启，请稍候…"]);
         try {
           let identity;
           try {
-            identity = await approvedIdentity(profile, sdk, ctx.modelRegistry);
-          } catch {
-            if (!closed()) ctx.ui.notify("无法确认当前订阅账号。请用 /login 登录 openai-codex 后重试；如已登录，可检查模型设置。", "error");
+            identity = await approvedIdentity(profile, sdk, ctx.modelRegistry, expectedAuthRevision);
+          } catch (error) {
+            if (!closed()) ctx.ui.notify(error instanceof WarmupProfileError ? error.message :
+              "无法确认当前订阅账号。请用 /login 登录 openai-codex 后重试；如已登录，可检查模型设置。", "error");
             continue;
           }
           if (closed()) return;
@@ -208,7 +211,7 @@ export async function manageWarmup(ctx: ExtensionCommandContext, closed: () => b
       }
     }
   } catch (error) {
-    if (!closed()) ctx.ui.notify(error instanceof WarmupProfileError ? error.message :
+    if (!closed()) ctx.ui.notify(error instanceof WarmupProfileError || error instanceof WarmupConfigChanged || error instanceof HistoryStateError ? error.message :
       "无法读取或修改预热设置。请稍后重试；如仍失败，请检查本地预热文件。", "error");
   }
 }

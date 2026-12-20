@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -11,7 +11,7 @@ import type { CreateModelRuntimeOptions, ExtensionUIContext } from "@earendil-wo
 import type { SDK } from "../src/pi-runtime.ts";
 import { codexToken } from "./fixtures.ts";
 import { accountKey } from "../extensions/usage-service.ts";
-import { approvedIdentity, hostProfile, loadWorkerRuntime, stateDir } from "../src/pi-runtime.ts";
+import { approvedIdentity, authRevision, hostProfile, loadWorkerRuntime, stateDir } from "../src/pi-runtime.ts";
 import { requestWarmup, WARMUP_MODEL } from "../src/requester.ts";
 import { AccountChanged } from "../src/policy.ts";
 import { backgroundState, changeStartTime, startBackground, stopBackground } from "../src/controller.ts";
@@ -368,7 +368,7 @@ test("Pi loads the Git package and owns Codex credential resolution and rotation
   await assert.rejects(hostProfile(sdkApi, new ModelRegistry(custom)), /不支持自定义/);
   await modelRuntime.setRuntimeApiKey("openai-codex", oldToken);
   await checkUsage("error", /订阅登录/);
-  await assert.rejects(approvedIdentity(profile, sdkApi, registry), /订阅登录/);
+  await assert.rejects(approvedIdentity(profile, sdkApi, registry, authRevision(authPath)), /订阅登录/);
   await modelRuntime.removeRuntimeApiKey("openai-codex");
 
   const modelsPath = path.join(agentDir, "models.json");
@@ -378,41 +378,44 @@ test("Pi loads the Git package and owns Codex credential resolution and rotation
   try {
     const costRegistry = new ModelRegistry(withCost);
     const costProfile = await hostProfile(sdkApi, costRegistry);
-    const identity = await approvedIdentity(costProfile, sdkApi, costRegistry);
+    const identity = await approvedIdentity(costProfile, sdkApi, costRegistry, authRevision(authPath));
     assert.equal(identity.account, accountKey("rotated-account"));
     assert.equal(identity.models?.path, modelsPath);
     configure({ modelOverrides: { [WARMUP_MODEL]: { headers: { "X-Fixture": "blocked" } } } });
-    await assert.rejects(approvedIdentity(costProfile, sdkApi, costRegistry), /不支持自定义/);
+    await assert.rejects(approvedIdentity(costProfile, sdkApi, costRegistry, authRevision(authPath)), /不支持自定义/);
   } finally { await withCost.settleCredentialWrites(); }
 
   const dir = stateDir(authPath);
-  changeStartTime(dir, timeOverOneHourAway());
+  changeStartTime(dir, timeOverOneHourAway(), readConfig(dir).revision);
   stopWorker = async () => {
     stopBackground(dir);
     await until(() => backgroundState(dir).running ? undefined : true, "TUI worker did not stop");
   };
   const requestCount = requests.length;
+  const rotatedCredential = { ...codex, access: newToken, refresh: "rotated-refresh" };
   const initialConfig = readConfig(dir);
-  async function navigate(...steps: [headline: RegExp, action: string | undefined, check?: (title: string, options: string[]) => void][]) {
+  async function navigate(...steps: [headline: RegExp, action: string | undefined, check?: (title: string, options: string[]) => void | Promise<void>][]) {
     select = async (title, options) => {
       const step = steps.shift();
       assert.ok(step, `Unexpected screen: ${title}`);
       const [headline, action, check] = step;
       assert.match(title, headline);
       if (action !== undefined) assert.ok(options.includes(action), `Missing ${action} in ${options.join(", ")}`);
-      check?.(title, options);
+      await check?.(title, options);
       return action;
     };
     await session.prompt("/usage-openai-warmup");
     assert.equal(steps.length, 0, JSON.stringify(notices.slice(-3)));
   }
   const home = /^OpenAI 额度预热/;
+  seedCodex(expiring);
   await navigate([home, "退出", (_title, options) => {
     assert.deepEqual(options, ["开启自动预热", "修改计划时间", "查看检查记录", "退出"]);
   }]);
   assert.deepEqual(readConfig(dir), initialConfig);
   assert.equal(backgroundState(dir).running, false);
   assert.equal(requests.length, requestCount, "opening warmup management must not query usage or generate");
+  seedCodex(rotatedCredential);
 
   const [hour] = initialConfig.schedule.start.split(":");
   await navigate(
@@ -431,7 +434,7 @@ test("Pi loads the Git package and owns Codex credential resolution and rotation
   assert.equal(readConfig(dir).schedule.start, `${hour}:17`);
 
   // 模拟升级前已经启用的只读后台：打开新版不能把旧授权变成预热授权。
-  const oldIdentity = await approvedIdentity(profile, sdkApi, registry);
+  const oldIdentity = await approvedIdentity(profile, sdkApi, registry, authRevision(authPath));
   assert.equal(await startBackground(profile, oldIdentity, readConfig(dir).revision), "ready");
   await navigate(
     [home, "关闭旧版后台检查", (title, options) => {
@@ -458,6 +461,7 @@ test("Pi loads the Git package and owns Codex credential resolution and rotation
   };
   const beforeConsent = readConfig(dir);
   const beforeLaunch = load(dir, "launch");
+  seedCodex(expiring);
   await navigate(
     [home, "开启自动预热"],
     [approval, "暂不开启", checkConsent],
@@ -468,11 +472,50 @@ test("Pi loads the Git package and owns Codex credential resolution and rotation
   assert.equal(backgroundState(dir).running, false);
   assert.equal(requests.length, requestCount, "cancelling consent must not make any network request");
 
+  seedCodex(rotatedCredential);
+  await navigate(
+    [home, "开启自动预热"],
+    [approval, confirm, () => {
+      const replacement = `${authPath}.new`;
+      writeFileSync(replacement, JSON.stringify({ ...credentials, "openai-codex": expiring }));
+      renameSync(replacement, authPath);
+    }],
+    [home, "退出"],
+  );
+  assert.match(notices.at(-1)!.message, /认证文件已变更/);
+  assert.deepEqual(readConfig(dir), beforeConsent);
+  assert.deepEqual(load(dir, "launch"), beforeLaunch);
+  assert.equal(requests.length, requestCount, "switching logins during consent must not trigger OAuth for the new account");
+
+  const getAuth = ModelRuntime.prototype.getAuth;
+  for (const switchBeforeHostRead of [true, false]) {
+    seedCodex(rotatedCredential);
+    const switchDuringAuth = t.mock.method(ModelRuntime.prototype, "getAuth", async function (
+      this: typeof modelRuntime, ...args: Parameters<typeof modelRuntime.getAuth>
+    ) {
+      assert.equal(args[0], "openai-codex");
+      if (switchBeforeHostRead && this === modelRuntime) seedCodex(codex);
+      const auth = await getAuth.apply(this, args);
+      // 两次原生解析都读到原账号，但独立运行时返回结果前，文件已经换号。
+      if (!switchBeforeHostRead && this !== modelRuntime) seedCodex(codex);
+      return auth;
+    });
+    try {
+      await navigate([home, "开启自动预热"], [approval, confirm], [home, "退出"]);
+      assert.equal(switchDuringAuth.mock.callCount(), switchBeforeHostRead ? 1 : 2);
+      assert.match(notices.at(-1)!.message, /订阅账号已变更/);
+      assert.deepEqual(readConfig(dir), beforeConsent);
+      assert.deepEqual(load(dir, "launch"), beforeLaunch);
+      assert.equal(requests.length, requestCount);
+    } finally { switchDuringAuth.mock.restore(); }
+  }
+  seedCodex(rotatedCredential);
+
   await navigate(
     [home, "开启自动预热"],
     [approval, confirm, (title, options) => {
       checkConsent(title, options);
-      changeStartTime(dir, beforeConsent.schedule.start); // Simulate another session updating the config during consent.
+      changeStartTime(dir, beforeConsent.schedule.start, beforeConsent.revision); // Simulate another session updating the config during consent.
     }],
   );
   assert.notEqual(readConfig(dir).revision, beforeConsent.revision);
@@ -489,12 +532,76 @@ test("Pi loads the Git package and owns Codex credential resolution and rotation
     }],
   );
   assert.equal(backgroundState(dir).running, true);
+
+  const { session: otherSession } = await createAgentSession({
+    cwd, agentDir, modelRuntime, model, sessionManager: SessionManager.inMemory(), noTools: "all",
+  });
+  try {
+    const selections = ["修改计划时间", `${hour} 时`, "26 分", "退出"];
+    const otherErrors: unknown[] = [];
+    const otherUI: typeof ui = {
+      ...ui,
+      async select(_title, options) {
+        const selected = selections.shift();
+        assert.ok(selected && options.includes(selected));
+        return selected;
+      },
+    };
+    await otherSession.bindExtensions({
+      mode: "rpc", uiContext: otherUI as ExtensionUIContext, onError: (error) => otherErrors.push(error),
+    });
+    let updated: ReturnType<typeof readConfig> | undefined;
+    await navigate(
+      [home, "修改计划时间"],
+      [/^选择小时/, `${hour} 时`],
+      [/选择分钟/, "38 分", async () => {
+        await otherSession.prompt("/usage-openai-warmup");
+        assert.deepEqual(otherErrors, []);
+        assert.deepEqual(selections, []);
+        updated = readConfig(dir);
+        assert.equal(updated.schedule.start, `${hour}:26`);
+        assert.equal(updated.permission, AUTO_RELOAD_CONFIRMED);
+      }],
+    );
+    assert.match(notices.at(-1)!.message, /另一会话修改/);
+    assert.deepEqual(readConfig(dir), updated, "the stale editor must not overwrite the other session's authorized plan");
+  } finally { otherSession.dispose(); }
+
   writeFileSync(path.join(dir, "status.json"), "");
   await navigate([home, "关闭自动预热"], [home, "退出"]);
   assert.equal(readConfig(dir).enabled, false);
   await until(() => backgroundState(dir).running ? undefined : true, "worker did not stop after a broken heartbeat");
   assert.equal(requests.length, requestCount);
   assert.equal(readConfig(dir).permission, "observe");
+
+  // 通过真实命令确认同账号可以由 Pi 续期，然后在历史损坏的界面中撤权。
+  seedCodex({ ...expiring, access: newToken.replace(/signature$/, "earlier-signature") });
+  await navigate([home, "开启自动预热"], [approval, confirm], [home, "退出"]);
+  assert.deepEqual(requests.slice(requestCount), [oauthUrl]);
+  assert.equal(readConfig(dir).account, accountKey("rotated-account"));
+  assert.equal(readConfig(dir).permission, AUTO_RELOAD_CONFIRMED);
+  assert.equal(backgroundState(dir).running, true);
+  const historyPath = path.join(dir, "history.json");
+  const corrupt = '{"executions":null}';
+  writeFileSync(historyPath, corrupt);
+  const checkDamaged = (title: string, options: string[]) => {
+    assert.match(title, /history\.json.*已损坏/);
+    assert.deepEqual(options, ["关闭自动预热", "退出"]);
+  };
+  await navigate([home, "关闭自动预热", checkDamaged], [home, "退出", (title, options) => {
+    assert.match(title, /history\.json.*已损坏/);
+    assert.deepEqual(options, ["刷新状态", "退出"]);
+  }]);
+  await until(() => backgroundState(dir).running ? undefined : true, "worker did not stop after broken history");
+  const revoked = readConfig(dir);
+  assert.equal(revoked.enabled, false);
+  assert.equal(revoked.permission, "observe");
+  const launch = load(dir, "launch");
+  await assert.rejects(startBackground(profile, oldIdentity, revoked.revision, { permission: AUTO_RELOAD_CONFIRMED }), /history\.json/);
+  assert.deepEqual(readConfig(dir), revoked);
+  assert.deepEqual(load(dir, "launch"), launch);
+  assert.equal(readFileSync(historyPath, "utf8"), corrupt);
+  assert.deepEqual(requests.slice(requestCount), [oauthUrl]);
   assert.deepEqual(session.messages, []);
   assert.deepEqual(extensionErrors, []);
 });
@@ -575,7 +682,7 @@ test("authorization rechecks the live and independent runtimes' actual stores be
   const other = await create({ ...options, authPath: otherPath });
   const registry = new sdk.ModelRegistry(native);
   const profile = await hostProfile(sdk, registry);
-  await assert.rejects(approvedIdentity(profile, sdk, new sdk.ModelRegistry(other)), /认证存储已变更/);
+  await assert.rejects(approvedIdentity(profile, sdk, new sdk.ModelRegistry(other), authRevision(authPath)), /认证存储已变更/);
 
   // 使用 Pi 本身的内存和只读实现作为负例，不只是缺少字段的替身。
   const storageModule = pathToFileURL(path.join(path.dirname(sdkEntry), "core", "auth-storage.js")).href;
@@ -591,7 +698,7 @@ test("authorization rechecks the live and independent runtimes' actual stores be
   const auth = t.mock.method(registry, "getProviderAuth", () => assert.fail("must verify both stores before reading OAuth"));
   const changed = t.mock.method(sdk.ModelRuntime, "create", (opts?: CreateModelRuntimeOptions) =>
     opts?.authPath === authPath ? Promise.resolve(other) : create(opts));
-  await assert.rejects(approvedIdentity(profile, sdk, registry), /认证存储已变更/);
+  await assert.rejects(approvedIdentity(profile, sdk, registry, authRevision(authPath)), /认证存储已变更/);
   assert.equal(auth.mock.callCount(), 0);
   changed.mock.restore();
 });
@@ -644,7 +751,7 @@ for (const mode of ["version-mismatch", "custom-store", "redirected-store", "dif
       stopBackground(dir);
       await childExit;
     });
-    changeStartTime(dir, timeOverOneHourAway());
+    changeStartTime(dir, timeOverOneHourAway(), readConfig(dir).revision);
     const sdkVersion = mode === "version-mismatch" ? "0.0.0-mismatched" : version;
     const account = accountKey(mode === "different-account" ? "authorized-account" : "worker-fixture-account");
     const result = await startBackground({ dir, authPath, sdkEntry, sdkVersion }, { account }, readConfig(dir).revision, {
@@ -684,7 +791,7 @@ test("installed Worker survives its controller, owns a kernel lock across upgrad
     type: "oauth", access: codexToken(account), refresh: "fixture-refresh", expires: Date.now() + 3_600_000,
   } }));
   seed("worker-account");
-  changeStartTime(dir, timeOverOneHourAway());
+  changeStartTime(dir, timeOverOneHourAway(), readConfig(dir).revision);
   t.after(async () => {
     stopBackground(dir);
     await until(() => backgroundState(dir).running ? undefined : true, "cleanup: Worker still owns its lock");
@@ -816,7 +923,7 @@ test("real child processes use Pi's OAuth lock and finish a rotation even when s
     writeFileSync(finishRotation, "");
     await childExit;
   });
-  changeStartTime(dir, timeOverOneHourAway());
+  changeStartTime(dir, timeOverOneHourAway(), readConfig(dir).revision);
   const starting = startBackground({ dir, authPath, sdkEntry, sdkVersion }, { account: accountKey(account) }, readConfig(dir).revision, {
     launchWorker(profile, launch, onError) {
       const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, worker, authPath, sdkEntry, profile.sdkVersion, launch.id], {
@@ -861,7 +968,8 @@ test("real child processes use Pi's OAuth lock and finish a rotation even when s
   assert.equal(backgroundState(dir).running, false);
 });
 
-const scheduledModes = ["observe", "authorized", "credits", "auth-changed", "auth-read-in-place", "auth-read-replaced"] as const;
+const scheduledModes = ["observe", "authorized", "credits", "auth-changed", "auth-read-in-place", "auth-read-replaced",
+  "history-idle", "history-deleted", "history-replaced", "history-preparing", "history-writing", "history-final"] as const;
 for (const mode of scheduledModes) test(`scheduled Worker: ${mode}`, async (t) => {
   const root = mkdtempSync(path.join(temporary, "scheduled-"));
   const authPath = path.join(root, "auth.json");
@@ -872,9 +980,13 @@ for (const mode of scheduledModes) test(`scheduled Worker: ${mode}`, async (t) =
   const events = path.join(root, "events");
   const clockGate = path.join(root, "advance-clock");
   const day = new Date(2026, 6, 10, 5).getTime();
-  const deferred = mode === "authorized";
-  const changeDuringRead = mode === "auth-read-in-place" || mode === "auth-read-replaced";
-  const changesAuth = mode === "auth-changed" || changeDuringRead;
+  const changesHistory = mode.startsWith("history-");
+  const deferred = mode === "authorized" || changesHistory;
+  const changeDuringRead = mode === "auth-read-in-place" || mode === "auth-read-replaced" || mode === "history-final";
+  const changesAuth = mode === "auth-changed" || (!changesHistory && changeDuringRead);
+  const historyFile = path.join(dir, "history.json");
+  const damaged = mode === "history-preparing" || mode === "history-replaced" ? '{ "executions": [] }' : '{"executions":null}';
+  const historyChangedWhileIdle = mode === "history-idle" || mode === "history-deleted" || mode === "history-replaced";
   const safeAt = day + 240_000;
   const credentialFile = (name: string) => JSON.stringify({ "openai-codex": {
     type: "oauth", access: codexToken(name), refresh: "not-used", expires: day + 3_600_000,
@@ -898,8 +1010,29 @@ for (const mode of scheduledModes) test(`scheduled Worker: ${mode}`, async (t) =
     };
     Date.now = () => ${deferred ? safeAt - 10_000 : day} + clock();
     Object.defineProperty(performance, 'now', { value: clock });
-    if (${changesAuth}) {
-      const intentFile = ${JSON.stringify(path.join(dir, "history.json.tmp"))};
+    const damageHistory = () => {
+      const historyFile = ${JSON.stringify(historyFile)};
+      const damaged = ${JSON.stringify(damaged)};
+      if (${mode === "history-preparing"}) {
+        writeFileSync(historyFile + '.new', damaged);
+        renameSync(historyFile + '.new', historyFile);
+      } else {
+        writeFileSync(historyFile, damaged);
+      }
+      appendFileSync(${JSON.stringify(events)}, 'DAMAGE\\n');
+    };
+    if (${mode === "history-preparing"}) {
+      // Pi SDK 的真实请求准备路径会异步重新解析模型凭据。
+      const { ModelRuntime } = await import(${JSON.stringify(sdkUrl)});
+      const getAuth = ModelRuntime.prototype.getAuth;
+      ModelRuntime.prototype.getAuth = async function (...args) {
+        const auth = await getAuth.apply(this, args);
+        if (typeof args[0] !== 'string') damageHistory();
+        return auth;
+      };
+    }
+    if (${changesAuth || mode === "history-writing" || mode === "history-final"}) {
+      const intentFile = ${JSON.stringify(`${historyFile}.tmp`)};
       const authPath = ${JSON.stringify(authPath)};
       const replacement = ${JSON.stringify(credentialFile("new-login-worker"))};
       let historyFd;
@@ -931,6 +1064,7 @@ for (const mode of scheduledModes) test(`scheduled Worker: ${mode}`, async (t) =
         const { executions } = JSON.parse(readFileSync(intentFile, 'utf8'));
         if (executions.some(entry => entry.submittedAt !== undefined && !entry.result)) {
           if (${changeDuringRead}) finalReadPending = true;
+          else if (${mode === "history-writing"}) damageHistory();
           else switchLogin();
         }
       };
@@ -939,7 +1073,8 @@ for (const mode of scheduledModes) test(`scheduled Worker: ${mode}`, async (t) =
         // 只在落盘后的最终读取中换号：旧字节已读到，但还没有返回给快照比较。
         if (finalReadPending && (file === authPath || file === authFd)) {
           finalReadPending = false;
-          switchLogin();
+          if (${mode === "history-final"}) damageHistory();
+          else switchLogin();
         }
         return bytes;
       };
@@ -1009,7 +1144,43 @@ for (const mode of scheduledModes) test(`scheduled Worker: ${mode}`, async (t) =
     }, "worker did not wait until the old boundary's buffer ended");
     assert.equal(existsSync(events), false, "waiting must not trigger a scheduled check or POST");
     assert.deepEqual(load(dir, "history")?.executions, []);
-    writeFileSync(clockGate, "");
+    if (mode === "history-idle") writeFileSync(historyFile, damaged);
+    if (mode === "history-deleted") unlinkSync(historyFile);
+    if (mode === "history-replaced") {
+      writeFileSync(`${historyFile}.new`, damaged);
+      renameSync(`${historyFile}.new`, historyFile);
+    }
+    if (!historyChangedWhileIdle) writeFileSync(clockGate, "");
+  }
+  if (changesHistory) {
+    const failed = await until(() => {
+      const state = backgroundState(dir);
+      return state.status?.phase === "failed" && !state.running ? state : undefined;
+    }, "worker did not stop after its history changed");
+    assert.match(failed.status!.reason!, /history\.json/);
+    const checkHistory = () => {
+      if (mode === "history-deleted") assert.equal(existsSync(historyFile), false);
+      else assert.equal(readFileSync(historyFile, "utf8"), damaged);
+    };
+    checkHistory();
+    if (historyChangedWhileIdle) assert.equal(existsSync(events), false);
+    else assert.equal(readFileSync(events, "utf8"), "GET\nGET\nGET\nDAMAGE\n");
+    assert.equal(await childExit, 0);
+    unlinkSync(path.join(dir, "status.json")); // 展示心跳不能充当隔离标记。
+    stopBackground(dir);
+    const revoked = readConfig(dir);
+    const originalLaunch = load(dir, "launch");
+    assert.match(backgroundState(dir).historyError!, /history\.json/);
+    assert.equal(revoked.permission, "observe");
+    await assert.rejects(startBackground({ authPath, sdkEntry, sdkVersion, dir }, { account }, revoked.revision, {
+      permission: AUTO_RELOAD_CONFIRMED,
+      launchWorker() { assert.fail("history quarantine must prevent starting a worker"); },
+    }), /history\.json/);
+    assert.deepEqual(readConfig(dir), revoked);
+    assert.deepEqual(load(dir, "launch"), originalLaunch);
+    assert.equal(backgroundState(dir).running, false);
+    checkHistory();
+    return;
   }
   const diagnostics = await until(() => load(dir, "history")?.latest, "scheduled worker never checked observed windows");
   const history = load(dir, "history")!;

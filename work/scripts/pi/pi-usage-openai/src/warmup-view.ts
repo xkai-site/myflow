@@ -48,6 +48,13 @@ function summary(state: WarmupState, version: string): { text: string; tone: Ton
 export function homeMenu(state: WarmupState, version: string, live = true): Menu<"enable" | "stop" | "time" | "history" | "refresh"> {
   const { config } = state;
   const title = "OpenAI 额度预热";
+  if (state.historyError) {
+    const stop = config.permission === AUTO_RELOAD_CONFIRMED ? "关闭自动预热" : "关闭旧版后台检查";
+    return {
+      title, cancel: "退出", lines: [{ text: state.historyError, tone: "error" }],
+      items: config.enabled ? [{ value: "stop", label: stop }] : live ? [] : [{ value: "refresh", label: "刷新状态" }],
+    };
+  }
   if (!config.enabled && (state.running || state.starting)) {
     return {
       title, cancel: "退出",
