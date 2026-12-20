@@ -11,7 +11,9 @@
  */
 
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { sanitizeError } from "./log.ts";
+import { UnavailableDeliveryError } from "./delivery-error.ts";
 import { isDisabledByEnv } from "./config.ts";
 import { createNoopNotifier } from "./providers/noop.ts";
 import type {
@@ -41,26 +43,33 @@ import { LEVEL_RANK } from "./types.ts";
 /** Cap on remembered dedupe keys, so a long-lived process cannot grow without bound. */
 const DEDUPE_LIMIT = 512;
 
-export function createService(options: ServiceOptions): NotificationService {
+type ProviderTable = ReadonlyMap<string, NotificationConfig["providers"][number]>;
+interface QueuedDelivery {
+  request: NotificationRequest;
+  providers: ProviderTable;
+}
+
+export function createService(options: ServiceOptions): NotificationService & { updateProviders(): void } {
   const { config, registry, log, now } = options;
   const notifiers = new Map<string, Notifier>();
-  /**
-   * Provider table, derived lazily: config can be merged again at `session_start`, so the
-   * configuration must not be snapshotted in the constructor. A new `providers` array
-   * reference means the config was refreshed, which also drops the cached channels.
-   */
   let providersSource: NotificationConfig["providers"] | undefined;
-  let providers = new Map<string, NotificationConfig["providers"][number]>();
-  function providersById(): Map<string, NotificationConfig["providers"][number]> {
-    if (providersSource !== config.providers) {
+  let providersEnabled: boolean | undefined;
+  let providers: ProviderTable = new Map();
+  function providersById(): ProviderTable {
+    if (providersSource !== config.providers || providersEnabled !== config.enabled) {
       providersSource = config.providers;
-      providers = new Map(config.providers.map((provider) => [provider.id, provider]));
+      providersEnabled = config.enabled;
+      // 不变的接收方式沿用原引用；改过再改回也不能复活旧请求。
+      providers = new Map(config.providers.map((provider) => {
+        const previous = providersEnabled ? providers.get(provider.id) : undefined;
+        return [provider.id, previous && isDeepStrictEqual(previous, provider) ? previous : { ...provider }];
+      }));
       notifiers.clear();
     }
     return providers;
   }
 
-  const queue: NotificationRequest[] = [];
+  const queue: QueuedDelivery[] = [];
   // Only explicit tests have observers; bounded by active + queued work and removed on every completion path.
   const observers = new Map<NotificationRequest, (progress: TestProgress) => void>();
   const testRequests = new WeakSet<NotificationRequest>();
@@ -179,7 +188,7 @@ export function createService(options: ServiceOptions): NotificationService {
     return notifier;
   }
 
-  async function deliver(req: NotificationRequest, controller: AbortController): Promise<void> {
+  async function deliver({ request: req, providers: bound }: QueuedDelivery, controller: AbortController): Promise<void> {
     const timeoutMs = Number.isFinite(config.delivery.timeoutMs) ? config.delivery.timeoutMs : 30000;
     const signal = timeoutMs > 0
       ? AbortSignal.any([AbortSignal.timeout(timeoutMs), controller.signal])
@@ -192,8 +201,14 @@ export function createService(options: ServiceOptions): NotificationService {
       for (let offset = 0; offset < req.channels.length; offset += maxParallel) {
         const batch = req.channels.slice(offset, offset + maxParallel);
         const results = await Promise.all(batch.map(async (providerId): Promise<DeliveryResult> => {
-          const limit = blocked();
-          if (limit || signal.aborted) return { providerId, ok: false, skipped: true, attempts: 0, error: limit === "silenced" ? "本对话已强制静默" : limit === "disabled" ? "提醒总开关已关闭" : "发送已取消", durationMs: 0 };
+          const admissionIssue = (): string | undefined => {
+            const limit = blocked();
+            if (limit) return limit === "silenced" ? "本对话已强制静默" : "提醒总开关已关闭";
+            const current = providersById().get(providerId);
+            if (current !== bound.get(providerId)) return "此接收方式已变更，未发送旧通知";
+          };
+          const issue = admissionIssue() ?? (signal.aborted ? "发送已取消" : undefined);
+          if (issue) return { providerId, ok: false, skipped: true, attempts: 0, error: issue, durationMs: 0 };
           const channelStarted = now();
           let attempts = 0;
           try {
@@ -202,13 +217,18 @@ export function createService(options: ServiceOptions): NotificationService {
             if (unavailable) return { providerId, ok: false, skipped: true, attempts: 0, error: sanitizeError(unavailable), durationMs: 0 };
             // Project at delivery time: queued full content cannot reach other providers,
             // or email if the user has since switched back to brief.
-            const content = !details || (notifier.type === "email" && config.content.mode === "full") ? req : brief;
+            const useDetails = details !== undefined && notifier.type === "email" && config.content.mode === "full";
             attempts = 1; // Undecorated notifiers send exactly once.
-            await notifier.send(content, signal, { onAttempts: count => { attempts = count; } });
+            await notifier.send(!details || useDetails ? req : brief, signal, {
+              onAttempts: count => { attempts = count; },
+              admissionIssue: () => admissionIssue() ??
+                (useDetails && config.content.mode !== "full" ? "提醒内容设置已变更，未发送旧通知" : undefined),
+            });
             return { providerId, ok: true, attempts, durationMs: now() - channelStarted };
           } catch (error) {
             return {
               providerId, ok: false, attempts,
+              ...(error instanceof UnavailableDeliveryError ? { skipped: true } : {}),
               error: sanitizeError(error instanceof Error ? error.message : String(error)),
               durationMs: now() - channelStarted,
             };
@@ -251,8 +271,9 @@ export function createService(options: ServiceOptions): NotificationService {
       ? Math.floor(config.delivery.concurrency)
       : 1;
     while (!disposed && active < concurrency && queue.length > 0) {
-      const req = queue.shift();
-      if (!req) break;
+      const item = queue.shift();
+      if (!item) break;
+      const { request: req } = item;
       active += 1;
       const controller = new AbortController();
       inFlight.add(controller);
@@ -260,7 +281,7 @@ export function createService(options: ServiceOptions): NotificationService {
       void nextTurn().then(() => {
         if (controller.signal.aborted) return;
         progress(req, "sending");
-        return deliver(req, controller);
+        return deliver(item, controller);
       }).catch((error: unknown) => {
           progress(req, "cancelled", undefined, "internal_error");
           // Last guard: no promise may escape a Pi hook, but the cause still has to be diagnosable.
@@ -290,15 +311,16 @@ export function createService(options: ServiceOptions): NotificationService {
     const limit = Number.isFinite(config.delivery.queueLimit) && config.delivery.queueLimit > 0
       ? Math.floor(config.delivery.queueLimit)
       : 50;
+    const item = { request: req, providers: providersById() };
     if (queue.length < limit) {
-      queue.push(req);
+      queue.push(item);
       return true;
     }
     // Queue full: drop the newest lowest-level entry instead of growing without bound.
     let victimIndex = -1;
     let victimRank = Number.POSITIVE_INFINITY;
     for (let i = queue.length - 1; i >= 0; i -= 1) {
-      const rank = LEVEL_RANK[queue[i].level];
+      const rank = LEVEL_RANK[queue[i].request.level];
       if (rank < victimRank) {
         victimRank = rank;
         victimIndex = i;
@@ -312,11 +334,11 @@ export function createService(options: ServiceOptions): NotificationService {
       return false;
     }
     const [dropped] = queue.splice(victimIndex, 1);
-    progress(dropped, "cancelled", undefined, "queue_replaced");
-    queue.push(req);
+    progress(dropped.request, "cancelled", undefined, "queue_replaced");
+    queue.push(item);
     stats.dropped += 1;
-    log.record({ event: "queue_drop", dropped: "existing", kind: dropped.kind, dedupeKey: dropped.dedupeKey });
-    log.log("warning", `队列已满，丢弃低等级通知: kind=${dropped.kind} limit=${limit}`);
+    log.record({ event: "queue_drop", dropped: "existing", kind: dropped.request.kind, dedupeKey: dropped.request.dedupeKey });
+    log.log("warning", `队列已满，丢弃低等级通知: kind=${dropped.request.kind} limit=${limit}`);
     return true;
   }
 
@@ -334,6 +356,8 @@ export function createService(options: ServiceOptions): NotificationService {
   }
 
   return {
+    updateProviders() { providersById(); },
+
     submit(req: NotificationRequest, submitOptions?: SubmitOptions): SubmissionResult {
       try {
         if (disposed) return { accepted: false, reason: "disposed" };

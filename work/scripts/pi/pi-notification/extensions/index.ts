@@ -165,14 +165,7 @@ export default function piNotification(pi: ExtensionAPI): void {
     };
   };
   /** Every channel shares one reliability stack, so timeout, retry, breaker and redaction exist once. */
-  const reliable = (notifier: Notifier): Notifier => withReliability({ ...notifier,
-    async send(req, signal) {
-      // Recheck before every retry, not just before entering the queue.
-      if (pi.getFlag("no-notify") === true || isDisabledByEnv() || !config.enabled) throw new Error("提醒已关闭或本对话已强制静默");
-      if (!config.providers.find((provider) => provider.id === notifier.id)?.enabled) throw new Error("此接收方式已关闭");
-      await notifier.send(req, signal);
-    },
-  }, reliability, log);
+  const reliable = (notifier: Notifier): Notifier => withReliability(notifier, reliability, log);
 
   // Default channel: desktop notification through OSC 777, OSC 99 or a Windows toast.
   registry.register("terminal", (id) =>
@@ -182,17 +175,8 @@ export default function piNotification(pi: ExtensionAPI): void {
     reliable(createDebugNotifier(id, { log })));
   // Human delivery has no need for a Pi context. The machine stream remains session-owned.
   for (const type of ["email", "webhook"] as const) {
-    registry.register(type, (id, options) => {
-      const notifier = externalNotifier(id, type, (options ?? {}) as Record<string, unknown>, log, config.delivery.timeoutMs);
-      if (type === "webhook") return reliable(notifier);
-      return reliable({ ...notifier, validate(raw) {
-        const invalid = notifier.validate(raw);
-        if (invalid) return invalid;
-        // Preserve the unavailable-channel receipt; the worker rechecks before SMTP.
-        const status = credentials.status();
-        return status.state === "configured" ? undefined : status.message;
-      } });
-    });
+    registry.register(type, (id, options) =>
+      reliable(externalNotifier(id, type, (options ?? {}) as Record<string, unknown>, log, config.delivery.timeoutMs)));
   }
 
   const service = createService({ config, registry, log, now: () => Date.now(), isSilenced: () => pi.getFlag("no-notify") === true });
@@ -272,6 +256,7 @@ export default function piNotification(pi: ExtensionAPI): void {
     config.shutdownFlushMs = effective.shutdownFlushMs;
     config.providers = effective.providers;
     config.api = effective.api;
+    service.updateProviders();
     runtime.updateConfig();
     log.record({
       event: "config_loaded",

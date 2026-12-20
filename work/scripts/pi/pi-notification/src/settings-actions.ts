@@ -14,7 +14,7 @@ import {
   deleteUserDefault,
   type ConfigLoadResult,
 } from "./config.ts";
-import { emailContent } from "./content.ts";
+import { emailContent } from "./mail/content.ts";
 import { sanitize, sanitizeError } from "./log.ts";
 import { QQ_MAIL_URL, QQ_AUTH_HELP_URL, credentialModeLabel, type QqCredentials, type CredentialMode, type CredentialStatus, type CredentialIssue, type CredentialResult } from "./mail/credentials.ts";
 import { createDefaultTerminalIo, selectTerminalChannel } from "./providers/terminal.ts";

@@ -134,6 +134,62 @@ try {
     }
   });
 
+  await step("错误响应正文挂起：按已收到的 HTTP 状态决定是否重试，并保留脱敏诊断", async () => {
+    const fetch = globalThis.fetch;
+    const records = [];
+    try {
+      for (const status of [401, 408, 429, 503]) {
+        let calls = 0;
+        let cancelled = 0;
+        records.length = 0;
+        globalThis.fetch = async (input) => {
+          assert.equal(input, url("/stall?key=private-query"));
+          calls += 1;
+          return new Response(new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("fixture detail private-que"));
+            },
+            cancel() {
+              cancelled += 1;
+              return new Promise(() => {}); // 不依赖取消操作本身完成。
+            },
+          }), { status });
+        };
+        const api = createMessagePublisher({ config: configFor({ url: url("/stall?key=private-query"), maxRetries: 1 }),
+          log: { log() {}, record: row => records.push(row) } });
+        publishers.push(api);
+        api.publish(envelope(status));
+        await api.flush(2000);
+        assert.equal(calls, status === 401 ? 1 : 2);
+        assert.equal(cancelled, calls);
+        assert.equal(api.snapshot().failed, 1);
+        assert.equal(api.snapshot().lastError, `api 返回 HTTP ${status}`);
+        assert.deepEqual(records.filter(row => row.event === "api_response").map(({ status, snippet }) => [status, snippet]),
+          Array.from({ length: calls }, () => [status, ""]));
+        assert.equal(records.filter(row => row.event === "api_retry").length, calls - 1);
+        assert.doesNotMatch(JSON.stringify([records, api.snapshot()]), /private-que/);
+      }
+    } finally { globalThis.fetch = fetch; }
+  });
+
+  await step("尚未收到响应头的单次超时仍可重试", async () => {
+    const fetch = globalThis.fetch;
+    let calls = 0;
+    try {
+      globalThis.fetch = async (input) => {
+        assert.equal(input, url("/before-headers"));
+        calls += 1;
+        if (calls === 1) return new Promise(() => {});
+        return new Response(null, { status: 204 });
+      };
+      const api = publisher(configFor({ url: url("/before-headers"), maxRetries: 1 }));
+      api.publish(envelope());
+      await api.flush(2000);
+      assert.equal(calls, 2);
+      assert.equal(api.snapshot().delivered, 1);
+    } finally { globalThis.fetch = fetch; }
+  });
+
   await step("安全：保留头大小写、凭据 URL、重定向、密钥运行中消失", async () => {
     for (const header of ["CONTENT-TYPE", "x-pi-message-signature", "X-Pi-Notify-Event"]) {
       assert.match(validateHttpOptions({ url: url(), headers: { [header]: "bad" } }), /保留/);

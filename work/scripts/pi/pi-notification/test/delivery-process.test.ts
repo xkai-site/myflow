@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFile, type ChildProcess, type ForkOptions } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFile, fork, type ChildProcess, type ForkOptions } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
 import { createServer } from "node:http";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -241,12 +242,13 @@ test("custom email rejects malformed raw recipients; valid SMTP retry preserves 
   const to = ["accepted@example.org", "retry@example.org"];
   const unknown = "unconfirmed@example.org";
   const pids: number[] = [];
+  let withoutCodeAt: number | undefined;
   cp.fork = (filename, args, options) => {
     assert.equal(filename, worker);
     const child = fork(filename, args, {
       ...options,
       execArgv: [...(options.execArgv ?? []), "--require", preload],
-      env: { ...options.env, PI_NOTIFY_QQ_SMTP_AUTH_CODE: code, NOTIFY_TEST_EXPECTED_AUTH: code,
+      env: { ...options.env, PI_NOTIFY_QQ_SMTP_AUTH_CODE: pids.length === withoutCodeAt ? "" : code, NOTIFY_TEST_EXPECTED_AUTH: code,
         NOTIFY_TEST_SMTP_LOG: file, NOTIFY_TEST_REJECT_ONCE: to[1], NOTIFY_TEST_NO_RECEIPT: unknown, NOTIFY_TEST_ACCOUNT_HOME: dir },
     });
     assert.ok(child.pid);
@@ -306,9 +308,80 @@ test("custom email rejects malformed raw recipients; valid SMTP retry preserves 
   assert.equal(pids.length, 3, "no retry on a lost SMTP reply");
   const sent = readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line));
   assert.deepEqual(sent.slice(attempts.length).map(row => row.to), [unknown, ...to], "other recipients are still attempted");
+  await t.test("SMTP 已明确失败，重试缺少凭据仍回执失败", async retryTest => {
+    writeFileSync(file, "");
+    withoutCodeAt = pids.length + 1;
+    const config = defaultConfig();
+    config.providers = [{ id: "mail", type: "email", enabled: true, options }];
+    const registry = createRegistry({ log: capture });
+    registry.register("email", () => withReliability(externalNotifier("mail", "email", options, capture, 5000), () => ({
+      attemptTimeoutMs: 5000, maxRetries: 2, retryDelayMs: 0, breakerFailures: 0, breakerCooldownMs: 30000,
+    }), capture));
+    const service = createService({ config, log: capture, now: Date.now, registry });
+    retryTest.after(() => service.dispose());
+    const results: DeliveryResult[] = [];
+    assert.equal(service.submit({ ...request, channels: ["mail"] }, {
+      manualTest: true, onProgress: event => { if (event.result) results.push(event.result); },
+    }).accepted, true);
+    await service.flush(5000);
+    assert.equal(pids.length, withoutCodeAt + 1);
+    const actual = readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(actual.map(row => [row.pid, row.to]), to.map(recipient => [pids.at(-2), recipient]));
+    assert.equal(results.length, 1);
+    assert.equal(results[0].ok, false);
+    assert.equal(results[0].skipped, undefined);
+    assert.equal(results[0].attempts, 2);
+    assert.match(results[0].error!, /SMTP_RECIPIENT_REJECTED/);
+    assert.deepEqual(service.snapshot().byProvider.mail, { delivered: 0, failed: 1, skipped: 0, lastError: results[0].error });
+  });
   const diagnostics = JSON.stringify(logs);
   assert.match(diagnostics, /SMTP_RECIPIENT_REJECTED/);
   for (const secret of [...to, unknown, code]) assert.ok(!diagnostics.includes(secret));
+});
+
+test("裸 Node 邮件 worker 在隔离的 Git 生产依赖布局中发送邮件", { timeout: 10_000 }, async t => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "pi-notify-production-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const path of ["package.json", "src", "test/fixtures/offline-smtp.cjs", "test/fixtures/loopback-delivery.cjs"]) {
+    cpSync(join(root, path), join(dir, path), { recursive: true });
+  }
+  // 复刻 npm ci --omit=dev --legacy-peer-deps 的依赖树，不要求 CI npm 缓存已预热。
+  const lock = require("../package-lock.json") as { packages: Record<string, { dev?: boolean; peer?: boolean; optional?: boolean }> };
+  for (const [path, { dev, peer, optional }] of Object.entries(lock.packages)) {
+    if (!path || dev || peer) continue;
+    const installed = join(root, path);
+    if (optional && !existsSync(installed)) continue;
+    cpSync(installed, join(dir, path), { recursive: true, dereference: true,
+      filter: source => basename(source) !== "node_modules" });
+  }
+  const worker = join(dir, "src", "delivery-worker.ts");
+  const requireFromWorker = createRequire(worker);
+  for (const peer of ["@earendil-works/pi-tui", "@earendil-works/pi-coding-agent"]) {
+    assert.throws(() => requireFromWorker.resolve(peer), { code: "MODULE_NOT_FOUND" });
+  }
+  const code = "fixture-production-only";
+  const smtpLog = join(dir, "smtp.jsonl");
+  const networkLog = join(dir, "network.jsonl");
+  const child = fork(worker, [], { cwd: dir, execArgv: ["--require", join(dir, "test/fixtures/loopback-delivery.cjs"),
+    "--require", join(dir, "test/fixtures/offline-smtp.cjs")], env: { ...process.env, NODE_PATH: "", HOME: dir, USERPROFILE: dir,
+    PI_NOTIFY_QQ_SMTP_AUTH_CODE: code, NOTIFY_TEST_EXPECTED_AUTH: code, NOTIFY_TEST_ACCOUNT_HOME: dir,
+    NOTIFY_TEST_NETWORK_LOG: networkLog, NOTIFY_TEST_SMTP_LOG: smtpLog }, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  const stop = () => { child.kill("SIGKILL"); };
+  t.signal.addEventListener("abort", stop, { once: true });
+  const replies: unknown[] = [];
+  child.on("message", reply => replies.push(reply));
+  const to = "production@example.org";
+  child.send({ type: "email", id: "mail", options: { from: "sender@qq.com", to: [to], transport: { type: "smtp", profile: "qq" } },
+    request: { ...request, body: "摘要", details: { finalReply: "**模拟回复**" } }, timeoutMs: 5000, accepted: [] });
+  assert.deepEqual(await once(child, "close"), [0, null]);
+  t.signal.removeEventListener("abort", stop);
+  assert.deepEqual(replies, [{ event: "accepted", recipient: to }, { event: "done" }]);
+  const message = JSON.parse(readFileSync(smtpLog, "utf8"));
+  assert.equal(message.pid, child.pid);
+  assert.equal(message.text, "摘要\n\nAgent回复\n\n**模拟回复**");
+  assert.match(message.html, /<strong>模拟回复<\/strong>/);
+  assert.equal(existsSync(networkLog), false);
 });
 
 test("deadline releases the caller even when a notifier ignores its signal", { timeout: 1000 }, async () => {

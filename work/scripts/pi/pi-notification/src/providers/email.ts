@@ -1,5 +1,5 @@
-import { emailContent } from "../content.ts";
-import { UnconfirmedDeliveryError } from "../delivery-error.ts";
+import { emailContent } from "../mail/content.ts";
+import { UnavailableDeliveryError, UnconfirmedDeliveryError } from "../delivery-error.ts";
 import { singleLine } from "../log.ts";
 import type { Logger, Notifier, NotificationRequest } from "../types.ts";
 import { createMailSender, type MailSender } from "../mail/sender.ts";
@@ -71,6 +71,7 @@ export function createEmailNotifier(
       acceptedByKey.set(req.dedupeKey, accepted); // refresh insertion order for bounded eviction
       while (acceptedByKey.size > MAX_DEDUPE_KEYS) acceptedByKey.delete(acceptedByKey.keys().next().value!);
       let failed = 0;
+      let delivered = 0;
       let unconfirmed = false;
       const failureCodes = new Set<string>();
       let credentialIssue: CredentialIssue | undefined;
@@ -79,12 +80,18 @@ export function createEmailNotifier(
         if (signal.aborted) throw new Error("邮箱发送已取消");
         try {
           await sender.send({ from: parsed.from, to: recipient, ...content }, signal);
+          delivered += 1;
           accepted.add(recipient);
           deps.receipts?.onAccepted(recipient);
         } catch (error) {
           failed += 1;
           if (error instanceof UnconfirmedDeliveryError) unconfirmed = true;
           if (error instanceof SmtpCredentialError) {
+            if (delivered === 0 && failed === 1) {
+              // 凭据在 DNS/SMTP 之前读取；只判断本次尝试，历史回执交给重试层。
+              deps.log.log("warning", "邮箱投递不可用", { provider: id, credentialCode: error.issue.code, credentialStage: error.issue.stage });
+              throw new UnavailableDeliveryError(error.issue.message);
+            }
             credentialIssue ??= error.issue;
             continue;
           }

@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.9]
+
+### Changed
+
+- 已排队通知会绑定提交时的接收方式；设置重载后不会把旧通知发往已更改的渠道或使用过时的邮件内容。
+- 邮件凭据在投递时不可用会明确记为未投递，而不是当作投递故障继续重试。
+
+### Fixed
+
+- HTTP 错误响应已收到状态码后，即使响应正文挂起也按该状态分类；中断正文不会留下部分诊断内容。
+- 邮件投递 worker 可在不安装 Pi 宿主依赖的独立生产依赖布局中运行。
+
 ## [0.2.8]
 
 ### Changed

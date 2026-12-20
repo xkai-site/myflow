@@ -1,6 +1,6 @@
 /** Reliability policies for human notifications. A channel itself only sends once. */
 import { setTimeout as sleep } from "node:timers/promises";
-import { deliveryError, deliveryFailure, UnconfirmedDeliveryError } from "../delivery-error.ts";
+import { deliveryError, deliveryFailure, UnavailableDeliveryError, UnconfirmedDeliveryError } from "../delivery-error.ts";
 import type { DeliveryOptions, Logger, NotificationRequest, Notifier } from "../types.ts";
 import { HttpDeliveryError } from "./http.ts";
 
@@ -74,26 +74,38 @@ export function withRetry(
       delivery?.onAttempts?.(0);
       throw new Error("投递已取消");
     }
+    let lastError: unknown;
     for (let attempt = 1; ; attempt += 1) {
-      delivery?.onAttempts?.(attempt);
-      try {
-        await inner.send(req, signal, delivery);
-        return;
-      } catch (error) {
-        if (signal.aborted || attempt > maxRetries || delivery?.canRetry?.() === false) throw error;
-        if (error instanceof UnconfirmedDeliveryError || (error instanceof HttpDeliveryError && !error.retryable)) throw error;
-        await sleep(baseDelay * 2 ** (attempt - 1), undefined, { signal });
-        signal.throwIfAborted();
-        if (delivery?.canRetry?.() === false) throw error;
+      // 退避期间配置或熔断状态可能变化；获准发起后才记录次数和重试日志。
+      const issue = delivery?.admissionIssue?.();
+      if (attempt === 1 && issue) {
+        delivery?.onAttempts?.(0);
+        throw new UnavailableDeliveryError(issue);
+      }
+      if (attempt > 1) {
+        if (issue || delivery?.canRetry?.() === false) throw lastError;
         options.log?.record({
           event: "delivery_retry",
           providerId: inner.id,
           kind: req.kind,
           dedupeKey: req.dedupeKey,
-          attempt: attempt + 1,
+          attempt,
           maxRetries,
-          error: deliveryFailure(error).message,
+          error: deliveryFailure(lastError).message,
         });
+      }
+      delivery?.onAttempts?.(attempt);
+      try {
+        await inner.send(req, signal, delivery);
+        return;
+      } catch (error) {
+        // 重试时凭据可能已撤回；不能把先前已经失败的投递改记为跳过。
+        if (error instanceof UnavailableDeliveryError) throw attempt === 1 ? error : lastError;
+        if (signal.aborted || attempt > maxRetries || delivery?.canRetry?.() === false || delivery?.admissionIssue?.()) throw error;
+        if (error instanceof UnconfirmedDeliveryError || (error instanceof HttpDeliveryError && !error.retryable)) throw error;
+        lastError = error;
+        await sleep(baseDelay * 2 ** (attempt - 1), undefined, { signal });
+        signal.throwIfAborted();
       }
     }
   });
@@ -160,6 +172,10 @@ function createCircuit() {
       else current.consecutiveFailures = 0;
     } catch (error) {
       if (state !== current) throw error;
+      if (error instanceof UnavailableDeliveryError) {
+        current.probing = false;
+        throw error;
+      }
       current.consecutiveFailures += 1;
       const { consecutiveFailures } = current;
       if (probe || consecutiveFailures >= threshold) {

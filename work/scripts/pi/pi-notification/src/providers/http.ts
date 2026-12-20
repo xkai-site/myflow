@@ -1,5 +1,6 @@
 /** Shared single-attempt HTTP transport. No notifications, queues or retry policy. */
 import { createHmac } from "node:crypto";
+import { abortable } from "../abort.ts";
 import { sanitizeError } from "../log.ts";
 import type { Logger } from "../types.ts";
 
@@ -52,7 +53,7 @@ export class HttpDeliveryError extends Error {
 }
 
 /** Bound bytes BEFORE decoding/sanitizing, even when a server streams an infinite error page. */
-async function responseSnippet(response: Response, secrets: string[]): Promise<string> {
+async function responseSnippet(response: Response, secrets: string[], signal: AbortSignal): Promise<string> {
   if (!response.body) return "";
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -60,14 +61,17 @@ async function responseSnippet(response: Response, secrets: string[]): Promise<s
   let remaining = 1024;
   try {
     while (remaining > 0) {
-      const { value, done } = await reader.read();
+      signal.throwIfAborted();
+      const { value, done } = await abortable(reader.read(), signal);
       if (done) break;
       const chunk = value.subarray(0, remaining);
       remaining -= chunk.length;
       text += decoder.decode(chunk, { stream: true });
     }
     text += decoder.decode();
-  } finally { await reader.cancel().catch(() => {}); }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
   // A receiver may echo credentials without a recognizable key name. Mask the actual
   // configured values as well as the generic families recognized by sanitizeError.
   for (const secret of secrets) if (secret) text = text.replaceAll(secret, "***");
@@ -88,24 +92,27 @@ export async function sendHttpBody(options: HttpOptions, body: string, protocolH
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== "function") throw new HttpDeliveryError("当前运行时没有 fetch，HTTP 不可用", false);
   let response: Response;
-  try { response = await fetchImpl(url, { method: "POST", body, headers, signal, redirect: "error" }); }
-  catch (error) {
+  try {
+    signal.throwIfAborted();
+    response = await abortable(fetchImpl(url, { method: "POST", body, headers, signal, redirect: "error" }), signal);
+  } catch (error) {
+    if (signal.aborted && signal.reason instanceof HttpDeliveryError) throw signal.reason;
     const cause = (error as { cause?: { message?: string } })?.cause?.message ?? "";
     throw new HttpDeliveryError(signal.aborted ? "HTTP 请求已取消" : "HTTP 请求失败（含拒绝重定向）", !signal.aborted && !/redirect/i.test(cause));
   }
   const meta = { ...(deps.providerId ? { providerId: deps.providerId } : {}), status: response.status, url: redactUrl(url), signed: Boolean(secret) };
   if (!response.ok) {
-    let snippet = "";
     const extraHeaders = Object.values(options.headers as Record<string, string> ?? {});
     const secrets = [secret ?? "", ...extraHeaders, ...extraHeaders.map((value) => value.replace(/^(?:Bearer|Basic)\s+/i, "")),
       ...new URL(url).searchParams.values()];
-    try { snippet = await responseSnippet(response, secrets); } catch { /* A failed body read does not hide the HTTP status. */ }
+    // 正文被中断时丢弃残片，避免泄露尚未读完整的凭据；仍报告已知 HTTP 状态。
+    const snippet = await responseSnippet(response, secrets, signal).catch(() => "");
     deps.log?.record({ event: `${event}_response`, ...meta, snippet });
     throw new HttpDeliveryError(`${event} 返回 HTTP ${response.status}${snippet ? `: ${snippet}` : ""}`,
       response.status === 408 || response.status === 429 || (response.status >= 500 && response.status < 600), response.status);
   }
   // Cancel rather than consume arbitrary success bodies: transport success is the status code.
-  await response.body?.cancel().catch(() => {});
+  void response.body?.cancel().catch(() => {});
   deps.log?.record({ event: `${event}_sent`, ...meta });
   return response.status;
 }

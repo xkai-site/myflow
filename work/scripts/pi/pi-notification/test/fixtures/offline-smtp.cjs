@@ -13,9 +13,16 @@ mock.filename = id;
 mock.loaded = true;
 mock.exports = { Entry: class {
   constructor() {
-    if (process.env.NOTIFY_TEST_VAULT === undefined) throw new Error("No DBus session or Secret Service provider found");
+    if (process.env.NOTIFY_TEST_VAULT === undefined && !process.env.NOTIFY_TEST_VAULT_MODE) {
+      throw new Error("No DBus session or Secret Service provider found");
+    }
   }
-  getPassword() { return process.env.NOTIFY_TEST_VAULT; }
+  getPassword() {
+    const mode = process.env.NOTIFY_TEST_VAULT_MODE;
+    if (mode) appendFileSync(process.env.NOTIFY_TEST_VAULT_READ_LOG, `${JSON.stringify({ mode, pid: process.pid })}\n`);
+    if (mode === "stall") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    return process.env.NOTIFY_TEST_VAULT;
+  }
 } };
 require.cache[id] = mock;
 const userInfo = os.userInfo;

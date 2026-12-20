@@ -1,20 +1,11 @@
 /** Best-effort bounded HTTP publisher: one worker, stable bytes, finite retries, no replay. */
+import { abortable } from "./abort.ts";
 import { sanitizeError } from "./log.ts";
 import { HttpDeliveryError, sendHttpBody, validateHttpOptions } from "./providers/http.ts";
 import type { ApiSnapshot, Logger, MessageApiConfig, MessageEnvelope, MessagePublisher } from "./types.ts";
 
 export type MessageSender = (body: string, headers: Record<string, string>, signal: AbortSignal) => Promise<void>;
 
-/** An injected sender cannot hold up shutdown even if it ignores cancellation. */
-function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const aborted = () => { signal.removeEventListener("abort", aborted); reject(signal.reason ?? new Error("API 请求已取消")); };
-    if (signal.aborted) { work.catch(() => {}); aborted(); return; }
-    signal.addEventListener("abort", aborted, { once: true });
-    work.then((value) => { signal.removeEventListener("abort", aborted); resolve(value); },
-      (error) => { signal.removeEventListener("abort", aborted); reject(error); });
-  });
-}
 async function pause(ms: number, signal: AbortSignal): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try { await abortable(new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); }), signal); }
@@ -28,7 +19,7 @@ export function createMessagePublisher(options: { config: MessageApiConfig; log:
   const stats: ApiSnapshot = { enabled: config.enabled && !problem, queued: 0, active: 0, delivered: 0, failed: 0, dropped: 0,
     ...(problem ? { lastError: sanitizeError(problem) } : {}) };
   if (problem) log.record({ event: "api_unavailable", error: stats.lastError });
-  const sender: MessageSender = options.sender ?? (async (body, headers, signal) => { await sendHttpBody(config, body, headers, signal, { log, event: "api" }); });
+  const sender = options.sender;
   const queue: Array<{ body: string; headers: Record<string, string>; eventId: string }> = [];
   const idleWaiters = new Set<() => void>();
   let pumping = false;
@@ -54,7 +45,18 @@ export function createMessagePublisher(options: { config: MessageApiConfig; log:
           Math.max(1, Math.floor(remaining / (maxRetries - attempt + 1))));
         let retry = false;
         try {
-          await abortable(Promise.resolve().then(() => { controller.signal.throwIfAborted(); return sender(item.body, item.headers, controller.signal); }), controller.signal);
+          const { signal } = controller;
+          signal.throwIfAborted();
+          if (sender) {
+            // 注入的发送器可能不响应取消，仍需按时结束等待。
+            await abortable(Promise.resolve().then(() => {
+              signal.throwIfAborted();
+              return sender(item.body, item.headers, signal);
+            }), signal);
+          } else {
+            // HTTP 传输自行限时；收到响应头后，不能用正文超时覆盖状态分类。
+            await sendHttpBody(config, item.body, item.headers, signal, { log, event: "api" });
+          }
           return;
         } catch (error) {
           if (closed || total.signal.aborted || attempt === maxRetries || (error instanceof HttpDeliveryError && !error.retryable)) throw error;

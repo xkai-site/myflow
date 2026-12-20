@@ -180,6 +180,8 @@ export interface DeliveryOptions {
   onAttempts?(count: number): void;
   /** Circuit admission is rechecked after backoff; probes cannot retry. */
   canRetry?(): boolean;
+  /** 在实际开始尝试前重查开关和接收方式；有原因时不得再发。 */
+  admissionIssue?(): string | undefined;
 }
 
 export interface Notifier {

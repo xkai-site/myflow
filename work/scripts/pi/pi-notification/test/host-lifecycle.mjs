@@ -32,6 +32,7 @@ import http from "node:http";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { readSdkVersion, resolveSdkEntry, sdkUrl } from "./sdk-path.ts";
@@ -1520,6 +1521,80 @@ async function withEnv(values, run) {
   }
 }
 
+await step("Ctrl+R 改同 id 的地址、类型或开关后，旧内容不重试也不转投", async () => {
+  const posts = [];
+  let first = Promise.withResolvers();
+  const receiver = http.createServer((req, res) => {
+    req.resume();
+    posts.push(req.url);
+    if (posts.length === 1) first.resolve(res);
+    else res.writeHead(204).end();
+  });
+  await new Promise(resolve => receiver.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${receiver.address().port}`;
+  const cp = requireForTest("node:child_process");
+  const { fork } = cp;
+  let workerClosed;
+  cp.fork = (entry, args, options) => {
+    const child = fork(entry, args, options);
+    if (entry === DELIVERY_WORKER) child.once("close", workerClosed.resolve);
+    return child;
+  };
+  syncBuiltinESMExports();
+  const channel = { id: "hook", type: "webhook", enabled: true, options: { url: `${base}/old` } };
+  try {
+    for (const [label, updated] of [
+      ["url", { ...channel, options: { url: `${base}/new` } }],
+      ["type", { ...channel, type: "debug", options: {} }],
+      ["off", { ...channel, enabled: false }],
+      ["reopen", { ...channel, enabled: false }],
+    ]) {
+      posts.length = 0;
+      first = Promise.withResolvers();
+      workerClosed = Promise.withResolvers();
+      const driver = createUiDriver();
+      const raw = { ...NO_COALESCE, channels: ["hook"], providers: [channel], delivery: { concurrency: 1, timeoutMs: 6000, maxRetries: 1 } };
+      const host = await makeHost({ label: `rebind-${label}`, extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", driver, userConfig: raw });
+      try {
+        await host.useModel("probe-fake", "fake-model");
+        await host.session.prompt("first offline run");
+        const res = await Promise.race([first.promise, sleep(2000).then(() => null)]);
+        assert.ok(res, "第一个请求应已抵达旧 Webhook");
+        await host.session.prompt("queued offline run");
+        res.writeHead(503).end("fixture response");
+        await workerClosed.promise;
+        await nextTurn(); // 让首轮失败进入退避，再重读设置。
+        host.writeUserConfig({ ...raw, providers: [updated] });
+        driver.setKeys([K.ctrlR]);
+        await host.session.prompt("/notify");
+        if (label === "reopen") {
+          host.writeUserConfig(raw);
+          await host.session.prompt("/notify");
+        }
+        const receipts = () => deliveries(readJsonl(host.pluginFile));
+        const deadline = Date.now() + 3000;
+        while (receipts().length < 2 && Date.now() < deadline) await sleep(20);
+        assert.deepEqual(posts, ["/old"]);
+        assert.deepEqual(receipts().map(row => [row.ok, row.skipped, row.attempts]), [[false, false, 1], [false, true, 0]]);
+        assert.match(receipts()[0].error, /HTTP 503/);
+        assert.equal(readJsonl(host.pluginFile).filter(row => row.event === "delivery_retry").length, 0);
+        if (label !== "off") {
+          const fresh = await promptForReceipts(host, 1);
+          assert.deepEqual(fresh.deliveries.map(row => [row.ok, row.attempts]), [[true, 1]]);
+          const expected = { url: ["/old", "/new"], type: ["/old"], reopen: ["/old", "/old"] };
+          assert.deepEqual(posts, expected[label]);
+        }
+        assert.deepEqual(host.runtimeErrors, []);
+      } finally { await host.dispose(); }
+    }
+  } finally {
+    cp.fork = fork;
+    syncBuiltinESMExports();
+    receiver.closeAllConnections();
+    receiver.close();
+  }
+});
+
 // The plugin always launches the real worker. Intercept only its Node preload in these tests.
 function captureMail(label, expectedAuth, readVault = () => undefined) {
   const cp = requireForTest("node:child_process");
@@ -1540,6 +1615,46 @@ function captureMail(label, expectedAuth, readVault = () => undefined) {
     restore() { cp.fork = fork; syncBuiltinESMExports(); },
   };
 }
+await step("投递邮箱不在 Pi 读取凭据：缺码产生不可用回执，挂起的凭据读取受子进程时限控制", async () => {
+  const binding = requireForTest("@napi-rs/keyring");
+  const original = binding.Entry;
+  let parentReads = 0;
+  binding.Entry = class {
+    getPassword() { parentReads += 1; return null; }
+  };
+  const code = "fixture-startup-only";
+  const readLog = path.join(TMP, "delivery-credential-read.jsonl");
+  const capture = captureMail("delivery-credential", code);
+  let host;
+  try {
+    await withEnv({ PI_NOTIFY_QQ_SMTP_AUTH_CODE: code }, async () => {
+      host = await makeHost({ label: "delivery-credential", extensions: [PROBE_ENTRY, PLUGIN_ENTRY],
+        userConfig: { ...NO_COALESCE, channels: ["email"], delivery: { timeoutMs: 1200, maxRetries: 1 },
+          providers: [{ id: "email", type: "email", enabled: true, options: { from: "sender@qq.com", to: ["reader@example.com"] } }] } });
+    });
+    await host.useModel("probe-fake", "fake-model");
+    for (const mode of ["missing", "stall"]) {
+      const delta = await withEnv({ NOTIFY_TEST_VAULT_READ_LOG: readLog, NOTIFY_TEST_VAULT_MODE: mode }, () => promptForReceipts(host, 1));
+      assert.equal(parentReads, 0, "投递中的凭据读取不得进入 Pi 进程");
+      assert.equal(delta.deliveries.length, 1);
+      const [receipt] = delta.deliveries;
+      assert.equal(receipt.ok, false);
+      assert.equal(receipt.attempts, 1);
+      assert.equal(receipt.skipped, mode === "missing");
+      assert.match(receipt.error, mode === "missing" ? /未配置授权码/ : /投递超时.*结果未知/);
+      assert.equal(delta.plugin.filter(row => row.event === "delivery_retry").length, 0);
+      assert.deepEqual(capture.messages(), []);
+      const reads = readJsonl(readLog);
+      assert.deepEqual(reads.map(row => row.mode), mode === "missing" ? ["missing"] : ["missing", "stall"]);
+      assert.ok(reads.every(row => row.pid !== process.pid));
+    }
+  } finally {
+    await host?.dispose();
+    binding.Entry = original;
+    capture.restore();
+  }
+});
+
 // Both journeys enter through /notify and settle a real offline Agent session. Only the
 // external vault, DNS and SMTP edges are fixtures; no manual submission or route patch.
 for (const existing of [true, false]) await step(existing ? "邮箱旅程：修复 v0.2.3 未使用渠道" : "邮箱旅程：从空 Profile 连接并启用", async () => {

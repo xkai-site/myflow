@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { defaultConfig } from "../src/config.ts";
-import { emailContent, notificationTitle } from "../src/content.ts";
+import { notificationTitle } from "../src/content.ts";
+import { emailContent } from "../src/mail/content.ts";
 import { evaluateCompactFailure, evaluateSettlement, evaluateToolFailure, evaluateWaitingForUser } from "../src/rules.ts";
 import { createRuntime } from "../src/runtime.ts";
 import type { NotificationRequest, NotificationService, RunOutcome, SignalEvent } from "../src/types.ts";

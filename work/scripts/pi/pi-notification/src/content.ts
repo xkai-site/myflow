@@ -1,7 +1,7 @@
-/** Human presentation shared by rule evaluation, email and the settings preview. */
+/** 通知标题的终端列宽与纯文本裁剪。 */
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { singleLine } from "./log.ts";
-import type { NotificationRequest, SessionLabels } from "./types.ts";
+import type { SessionLabels } from "./types.ts";
 
 // A shared presentation target, not a transport limit. Only the name gives up space.
 const TITLE_COLUMNS = 48;
@@ -32,11 +32,4 @@ export function notificationTitle(status: string, labels?: SessionLabels, durati
   // The TUI adds ANSI resets around the ellipsis; the shared title is plain text.
   const clipped = singleLine(truncateToWidth(name, budget, "…"));
   return clipped && (clipped !== "…" || name === clipped) ? `${core}${NAME_SEPARATOR}${clipped}` : core;
-}
-
-export function emailContent({ body, details }: Pick<NotificationRequest, "body" | "details">) {
-  const supplements = [body, details?.contextPercent === undefined ? "" : `当前上下文已使用 ${details.contextPercent}%`].filter(Boolean);
-  const reply = details ? { heading: "Agent回复", text: details.finalReply ?? "没有最终回复。" } : undefined;
-  const text = [...supplements, ...(reply ? [reply.heading, reply.text] : [])].join("\n\n");
-  return { supplements, reply, text };
 }
