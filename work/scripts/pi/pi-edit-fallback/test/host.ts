@@ -101,7 +101,7 @@ try {
   assert.ok(model);
   const errors: ExtensionError[] = [];
 
-  async function makeSession(enabled: boolean) {
+  async function makeSession(enabled: boolean, tools?: string[]) {
     const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: false });
     settingsManager.setRetryEnabled(false);
     settingsManager.setCompactionEnabled(false);
@@ -114,7 +114,7 @@ try {
     assert.equal(loader.getExtensions().extensions.length, enabled ? 1 : 0);
     const { session } = await sdk.createAgentSession({
       cwd, agentDir, model, modelRuntime: runtime, thinkingLevel: "off", settingsManager,
-      resourceLoader: loader, sessionManager: sdk.SessionManager.inMemory(cwd),
+      resourceLoader: loader, sessionManager: sdk.SessionManager.inMemory(cwd), tools,
     });
     sessions.push(session);
     await session.bindExtensions({ mode: "print", onError: (error) => errors.push(error) });
@@ -146,7 +146,7 @@ try {
     api: model.api, provider: model.provider, model: model.id, usage: structuredClone(zeroUsage), timestamp: Date.now() });
 
   let modelRequest: Parameters<NonNullable<AgentSession["agent"]["streamFunction"]>>[1]["messages"] = [];
-  async function execute(toolName: "edit" | "bash", args: EditArgs | { command: string }): Promise<ToolResultMessage> {
+  async function execute(toolName: "edit" | "bash", args: EditArgs | { command: string }, session = host.session): Promise<ToolResultMessage> {
     const id = `fixture-${++callNumber}`;
     const responses = [
       messages([{ type: "toolCall", id, name: toolName, arguments: args }], "toolUse"),
@@ -281,6 +281,18 @@ try {
   assert.equal(countHints(result), 1);
   assert.equal(readFileSync(target, "utf8"), beforeDuplicate);
   console.log("PASS real batch ambiguity: correct diagnostic and atomic native failure");
+
+  const { session: restrictedSession } = await makeSession(true, ["read", "edit"]);
+  assert.deepEqual(restrictedSession.getActiveToolNames(), ["read", "edit"]);
+  assert.ok(!restrictedSession.getCallableToolNames().includes("bash"));
+  const restrictedResult = await execute("edit", { path: "sample.txt", edits: [ambiguous] }, restrictedSession);
+  assert.equal(restrictedResult.isError, true);
+  assert.match(textOf(restrictedResult), /^Found 2 occurrences of the text in sample\.txt\./);
+  assert.equal(countHints(restrictedResult), 1);
+  assert.equal(readFileSync(target, "utf8"), beforeDuplicate);
+  assert.equal(toolResultSeenByModel(restrictedResult.toolCallId ?? ""), textOf(restrictedResult));
+  assert.match(textOf(restrictedResult), /Otherwise, stop and explain why you cannot proceed\./);
+  console.log("PASS restricted tool session: ambiguity still advises stopping when bash is unavailable, with no writes");
 
   result = await execute("edit", { path: "sample.txt", edits: [{ oldText: "second\nvalue=old\nkeep second", newText: "second\nvalue=new\nkeep second" }] });
   assert.equal(result.isError, false);

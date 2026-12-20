@@ -82,6 +82,32 @@ test("hides only its own appended block from the native renderer without mutatin
   assert.deepEqual(result.details, details);
 });
 
+test("legacy session replay hides the exact previous hint only in the rendered copy", () => {
+  const seen: unknown[] = [];
+  const resolved = resolveEditRenderers("edit", () => renderers(seen))!;
+  const previous = { type: "text", text: `Edit recovery:
+1. Re-read the relevant file section.
+2. Retry edit with sufficient unique context.
+3. If ambiguity remains, use the existing bash tool
+   to apply a contextual unified diff patch.
+4. Validate the patch before applying it.
+5. Verify the resulting changes.
+6. Do not overwrite the entire file or modify
+   unrelated code.
+
+Patch safety: Use standard unified diff, not custom apply_patch format.
+Run git apply --check before git apply; apply only on success, otherwise
+re-read and re-locate (never force). Preserve unrelated changes; inspect
+the target and diff. Stop and explain if the target is unclear.
+Use native edit for subsequent edits.` };
+  const similar = { type: "text", text: `${previous.text}\nOther extension text.` };
+  const native = { type: "text", text: duplicate };
+  const result = Object.freeze({ content: Object.freeze([native, previous, similar]) });
+  resolved.renderResult?.(result as never, {} as never, "theme" as never, { isError: true } as never);
+  assert.deepEqual(seen, [{ content: [native, similar] }]);
+  assert.deepEqual(result.content, [native, previous, similar]);
+});
+
 test("does not suppress a matching recovery block for success or unrelated errors", () => {
   for (const [isError, diagnostic] of [
     [false, duplicate],
@@ -301,6 +327,7 @@ test("recovery guidance covers safe progressive repair without automatic executi
   assert.match(EDIT_RECOVERY, /2\. Retry edit with sufficient unique context/);
   assert.match(EDIT_RECOVERY, /3\. If ambiguity remains/);
   assert.match(EDIT_RECOVERY, /contextual unified diff/);
+  assert.match(EDIT_RECOVERY, /only use a contextual unified diff patch if\s+the bash tool and Git are both available and permitted for this task\.\s+Otherwise, stop and explain why you cannot proceed\./);
   assert.match(EDIT_RECOVERY, /git apply --check before git apply; apply only on success/);
   assert.match(EDIT_RECOVERY, /never force/);
   assert.match(EDIT_RECOVERY, /Do not overwrite the entire file/);

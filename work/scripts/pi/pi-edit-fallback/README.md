@@ -45,7 +45,7 @@ Copy-Item -LiteralPath ./extensions/index.ts -Destination (Join-Path $extensionD
 
 输出保留全部原内容块，在末尾追加独立英文文本块，并显式返回 `isError: true`、`details`、`usage`、`structuredContent`。任一文本块已有 `Edit recovery:` 时，返回原结果；每次判断只依赖本次输入。成功结果、其它工具结果和其它 edit 错误沿用原生处理。
 
-恢复提示要求先重读相关文件，增加唯一上下文后重试；仍歧义时，用现有 bash 工具准备标准 unified diff，先执行 `git apply --check`，通过后再应用并核对结果。目标范围明确且无关改动得到保留时才应用补丁，后续编辑继续使用原生 edit。完整英文提示维护在入口文件的 `EDIT_RECOVERY` 常量。
+恢复提示要求先重读相关文件，增加唯一上下文后重试；若仍有歧义，仅当 bash 工具和 Git 均可用且允许用于当前任务时，才使用带上下文的标准 unified diff，否则停止并说明原因。先执行 `git apply --check`，仅在检查通过、目标范围明确且能保留无关改动时应用补丁，再核对结果。后续编辑继续使用原生 edit。完整英文提示维护在入口文件的 `EDIT_RECOVERY` 常量。
 
 提示由 Agent 阅读并决定后续动作。扩展自身只处理内存中的错误结果；文件修改、子进程与恢复验证由调用方执行。工具声明、System Prompt 和额外 Agent 轮次均不受扩展修改。供应商缓存命中率与真实模型遵循提示的情况尚未实测。
 

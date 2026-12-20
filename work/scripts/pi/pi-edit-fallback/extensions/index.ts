@@ -11,6 +11,24 @@ const RECOVERY_MARKER = "Edit recovery:";
 export const EDIT_RECOVERY = `Edit recovery:
 1. Re-read the relevant file section.
 2. Retry edit with sufficient unique context.
+3. If ambiguity remains, only use a contextual unified diff patch if
+   the bash tool and Git are both available and permitted for this task.
+   Otherwise, stop and explain why you cannot proceed.
+4. If using a patch, validate it before applying it.
+5. Verify the resulting changes.
+6. Do not overwrite the entire file or modify
+   unrelated code.
+
+Patch safety: Use standard unified diff, not custom apply_patch format.
+Run git apply --check before git apply; apply only on success, otherwise
+re-read and re-locate (never force). Preserve unrelated changes; inspect
+the target and diff. Stop and explain if the target is unclear.
+Use native edit for subsequent edits.`;
+
+// 精确匹配旧会话保存的提示；只在渲染副本中隐藏。
+const LEGACY_EDIT_RECOVERY = `Edit recovery:
+1. Re-read the relevant file section.
+2. Retry edit with sufficient unique context.
 3. If ambiguity remains, use the existing bash tool
    to apply a contextual unified diff patch.
 4. Validate the patch before applying it.
@@ -65,7 +83,7 @@ export function enhanceEditFailure(event: ToolResultEvent): ToolResultEventResul
 }
 
 function isRecoveryBlock(block: ToolResultEvent["content"][number]): boolean {
-  return block.type === "text" && block.text === EDIT_RECOVERY;
+  return block.type === "text" && (block.text === EDIT_RECOVERY || block.text === LEGACY_EDIT_RECOVERY);
 }
 
 // The native edit tool draws its own shell (renderShell: "self") and prints the joined text of

@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.3]
+
+### Changed
+
+- 歧义编辑的恢复提示现在仅在 bash 工具和 Git 均可用且获准时建议使用补丁；否则要求停止并说明原因。旧会话重放的原版提示也会从终端渲染中隐藏，避免重复显示。
+
 ## [0.1.2]
 
 ### Changed
