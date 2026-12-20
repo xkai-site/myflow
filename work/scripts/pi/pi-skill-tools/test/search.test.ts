@@ -63,6 +63,43 @@ test("a compound name can refine an otherwise matching query", () => {
   assert.deepEqual(searchSkills([plugin, changelog], "release changes"), [changelog, plugin]);
 });
 
+test("short Han keywords match inside continuous descriptions, below whole words", () => {
+  const continuous = skill("alpha", "自动生成测试报告");
+  const wholeWord = skill("zulu", "测试 和 报告");
+  const catalog = [continuous, wholeWord];
+  for (const query of ["测试", "报告"]) {
+    assert.deepEqual(searchSkills(catalog, query), [wholeWord, continuous], query);
+  }
+  assert.deepEqual(searchSkills(catalog, "试报告"), [continuous]);
+});
+
+test("mixed queries combine Han substrings with English word forms", () => {
+  const englishOnly = skill("alpha", "Exports artifacts");
+  const mixed = skill("zulu", "Exports CI测试报告");
+  assert.deepEqual(searchSkills([englishOnly, mixed], "export 报告"), [mixed, englishOnly]);
+  assert.deepEqual(searchSkills([mixed], "报告"), [mixed]);
+});
+
+test("single Han characters and embedded English words do not recall a result", () => {
+  const catalog = [skill("important-guide", "测 important；reimport 测；自动生成测试报告；𠮷")];
+  for (const query of ["测", "𠮷", "试报表", "import", "测 import", "import 测"]) {
+    assert.deepEqual(searchSkills(catalog, query), [], query);
+  }
+});
+
+test("Han boundaries permit adjacent English words without matching their substrings", () => {
+  const report = skill("report", "自动生成测试API报告");
+  const name = skill("自动测import任务");
+  const unrelated = skill("自动测importantly任务", "自动生成测试APIs报告和restAPI报告");
+  const catalog = [report, name, unrelated];
+  for (const query of ["测试API", "API报告"]) {
+    assert.deepEqual(searchSkills(catalog, query), [report], query);
+  }
+  for (const query of ["测import", "import任"]) {
+    assert.deepEqual(searchSkills(catalog, query), [name], query);
+  }
+});
+
 test("non-English literals match without translation; nonmatches never fall back to browsing", () => {
   const localized = skill("report", "生成 测试报告");
   const catalog = [skill("frontend-design", "Design web pages"), localized];

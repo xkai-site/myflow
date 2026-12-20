@@ -14,7 +14,7 @@ export default function retrieval(pi: ExtensionAPI) {
     description: "Search all registered Pi skills by name or task, including skills absent from the system prompt. Returns matching names, descriptions and file paths.",
     promptSnippet: "skill_select(query?, limit?): find registered skills by task or name",
     promptGuidelines: [
-      "For specialized tasks not covered by listed skills, use skill_select with concise English task keywords. If results are weak, try a synonym or broader category. Read the relevant skill file before applying it.",
+      "When no currently listed skill is an obvious fit, or the available skills do not adequately cover the task, use skill_select with concise English keywords describing the task. If results are weak, try a synonym or broader category. Read the relevant skill file before applying it.",
     ],
     annotations: { readOnlyHint: true, openWorldHint: false },
     parameters: Type.Object({

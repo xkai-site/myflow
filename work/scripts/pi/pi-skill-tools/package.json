@@ -1,6 +1,6 @@
 {
   "name": "pi-skill-tools",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Filter global skills in Pi's prompt and search registered skills locally",
   "type": "module",
   "private": true,

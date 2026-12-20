@@ -7,7 +7,7 @@ export interface SkillEntry {
   path: string;
 }
 
-type Keyword = { word: string; forms: string[] };
+type Keyword = { word: string; forms: string[]; literal?: RegExp };
 
 const stopwords = new Set([
   "the", "a", "an", "and", "or", "for", "to", "of", "in", "on", "with", "my", "me", "i",
@@ -20,13 +20,14 @@ function normalize(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-function containsPhrase(field: string, phrase: string): boolean {
-  // 英文按词边界匹配，防止短语加分绕过词形判断（import / important）。
-  if (/[^a-z0-9 ]/.test(phrase)) return field.includes(phrase);
-  return ` ${field} `.includes(` ${phrase} `);
+function literalMatcher(text: string): RegExp {
+  // normalize 已去掉正则元字符。汉字也构成英文段的边界，但不能截断连续英文。
+  const left = /^[a-z0-9]/.test(text) ? "(?:^|[ \\p{Script=Han}])" : "";
+  const right = /[a-z0-9]$/.test(text) ? "(?:$|[ \\p{Script=Han}])" : "";
+  return new RegExp(left + text + right, "u");
 }
 
-function score(skill: SkillEntry, phrase: string, keywords: Keyword[]): number {
+function score(skill: SkillEntry, phrase: string, phraseMatcher: RegExp | undefined, keywords: Keyword[]): number {
   const name = normalize(skill.name);
   const description = normalize(skill.description);
   const nameWords = name.split(" ");
@@ -35,21 +36,21 @@ function score(skill: SkillEntry, phrase: string, keywords: Keyword[]): number {
   const descriptionForms = descriptionWords.flatMap(wordForms);
 
   let points = name === phrase ? 10 : 0;
-  if (phrase.length >= 4) {
-    if (containsPhrase(name, phrase)) points += 6;
-    else if (containsPhrase(description, phrase)) points += 3;
-  }
+  if (phraseMatcher?.test(name)) points += 6;
+  else if (phraseMatcher?.test(description)) points += 3;
 
   let fragments = 0;
-  for (const { word, forms } of keywords) {
+  for (const { word, forms, literal } of keywords) {
     let match = 0;
     if (nameWords.includes(word)) match += 3;
     else if (forms.some(form => nameForms.includes(form))) match += 2.5;
-    else if (/[^a-z0-9]/.test(word) && name.includes(word)) match += 2;
+    else if (literal?.test(name)) match += 2;
     else if (forms.some(form => form.length >= 4 && name.includes(form))) fragments++;
 
     if (descriptionWords.includes(word)) match += 1.5;
     else if (forms.some(form => descriptionForms.includes(form))) match += 1;
+    // 两三个汉字常嵌在连续描述中，无法靠完整词或短语加分召回。
+    else if (/^\p{Script=Han}{2,3}$/u.test(word) && description.includes(word)) match += 0.5;
 
     // 每个不同的命中词只奖励一次，避免同一词在名称和描述里重复出现压过多词线索。
     if (match > 0) points += match + 2;
@@ -71,12 +72,13 @@ export function searchSkills(skills: readonly SkillEntry[], query = "", limit = 
 
   const phrase = normalize(text);
   if (!phrase) return [];
+  const phraseMatcher = /.{4}/u.test(phrase) ? literalMatcher(phrase) : undefined;
   const keywords = [...new Set(phrase.split(" "))]
-    .filter(word => word.length >= 2 && !stopwords.has(word))
-    .map(word => ({ word, forms: wordForms(word) }));
+    .filter(word => /.{2}/u.test(word) && !stopwords.has(word))
+    .map(word => ({ word, forms: wordForms(word), literal: /[^a-z0-9]/.test(word) ? literalMatcher(word) : undefined }));
 
   return skills
-    .map(skill => ({ skill, points: score(skill, phrase, keywords) }))
+    .map(skill => ({ skill, points: score(skill, phrase, phraseMatcher, keywords) }))
     .filter(match => match.points > 0)
     .sort((a, b) => b.points - a.points || byName(a.skill, b.skill))
     .slice(0, limit)
