@@ -27,11 +27,21 @@ export function keyLabel(key: KeyId) {
 
 export class Shortcuts {
   private readonly keys: KeybindingsManager;
-  refineKey?: KeyId;
-  undoKey?: KeyId;
+  private configured?: Required<ShortcutSettings>;
 
   constructor(keys: KeybindingsManager) {
     this.keys = keys;
+  }
+
+  matches(field: ShortcutField, matchesKey: (key: KeyId) => boolean) {
+    const key = this.configured?.[field];
+    // Pi 在 session_start 之后才重载键位，按键时以当前绑定为准，不丢弃设置。
+    return key !== undefined && matchesKey(key) && !this.conflict(field, key);
+  }
+
+  get undoKey() {
+    const key = this.configured?.undoKey;
+    return key && !this.conflict("undoKey", key) ? key : undefined;
   }
 
   get recallKey() {
@@ -52,11 +62,12 @@ export class Shortcuts {
     }
   }
 
-  apply(settings: ShortcutSettings, ui: ExtensionUIContext) {
+  apply(settings: ShortcutSettings, ui?: ExtensionUIContext) {
     const keys = shortcuts(settings);
+    this.configured = keys;
+    if (!ui) return;
     for (const field of ["refineKey", "undoKey"] as const) {
       const conflict = this.conflict(field, keys[field]);
-      this[field] = conflict ? undefined : keys[field];
       if (conflict) ui.notify(conflict, "warning");
     }
   }

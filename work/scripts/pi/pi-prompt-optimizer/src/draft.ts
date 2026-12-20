@@ -6,7 +6,7 @@ import { keyLabel, Shortcuts, type ShortcutSettings } from "./shortcuts.ts";
 import { StatusLine } from "./status.ts";
 
 const OPTIMIZATION_TIMEOUT_MS = 120_000;
-const COMPACTION_POLL_MS = 50;
+const UNLOCK_POLL_MS = 50;
 const STATUS_DURATION_MS = 2500;
 
 type Delivery = "steer" | "followUp";
@@ -29,7 +29,8 @@ export class Draft {
   private undo?: { before: string; after: string };
   shortcuts!: Shortcuts;
   private editor?: EditorComponent;
-  private compacting = false;
+  private pausedFor?: "compaction" | "tree";
+  private responseActive = false;
   private unlockTimer?: NodeJS.Timeout;
   private statusTimer?: NodeJS.Timeout;
   private closed = false;
@@ -44,36 +45,38 @@ export class Draft {
     this.shortcuts = new Shortcuts(keys);
   }
 
-  setShortcuts(settings: ShortcutSettings) {
-    this.shortcuts.apply(settings, this.ctx.ui);
+  setShortcuts(settings: ShortcutSettings, warn = true) {
+    this.shortcuts.apply(settings, warn ? this.ctx.ui : undefined);
     if (this.job) this.render(this.job);
   }
 
-  beginCompaction() {
-    clearTimeout(this.unlockTimer);
-    this.compacting = true;
+  pauseDelivery(operation: "compaction" | "tree") {
+    this.pausedFor = operation;
   }
 
-  waitForUnlock() {
-    // Pi 在所有 session_compact 钩子返回后才解锁，不能在钩子中等待。
-    if (this.ctx.isIdle()) this.endCompaction();
-    else this.unlockTimer = setTimeout(() => this.waitForUnlock(), COMPACTION_POLL_MS);
+  endResponse() {
+    // 同一轮的两次响应之间也可能压缩，此时生成信号尚未结束。
+    this.responseActive = false;
   }
 
-  endCompaction() {
-    clearTimeout(this.unlockTimer);
-    this.compacting = false;
+  beginResponse() {
+    this.responseActive = true;
+    this.pausedFor = undefined;
     const job = this.job;
-    if (job?.target.kind === "pending" && job.target.ready) this.finish(job, job.target.ready);
+    if (job?.target.kind === "pending" && job.target.ready !== undefined) this.finish(job, job.target.ready);
+  }
+
+  private get deliveryLocked() {
+    if (this.ctx.isIdle()) {
+      this.pausedFor = undefined;
+      return false;
+    }
+    // 在 before 钩子尚未轮到本扩展时，只在已进入模型上下文的响应中交接。
+    return this.pausedFor !== undefined || !this.responseActive;
   }
 
   get queued() {
     return this.job?.target.kind === "pending";
-  }
-
-  get shouldDequeueNative() {
-    // hasPendingMessages 不包含 InteractiveMode 的压缩队列。
-    return this.compacting || this.ctx.hasPendingMessages();
   }
 
   get canQueue() {
@@ -87,7 +90,9 @@ export class Draft {
     const { target } = job;
     if (target.kind === "pending") {
       const mode = target.delivery === "steer" ? "Steering" : "Follow-up";
-      const state = target.ready ? "Waiting for compaction" : "Refining";
+      const waiting = this.pausedFor === "compaction" ? "Waiting for compaction"
+        : this.pausedFor === "tree" ? "Waiting for tree navigation" : "Waiting for Pi";
+      const state = target.ready !== undefined ? waiting : "Refining";
       this.status(`${state} · ${mode}`, cancel, recallKey ? `${keyLabel(recallKey)} recall` : "");
     } else {
       this.status(target.kind === "detached" ? "Refining · Draft changed" : "Refining", cancel);
@@ -147,12 +152,13 @@ export class Draft {
     const job = this.job;
     if (job?.target.kind !== "pending") return;
     const { ready } = job.target;
-    // Pi 已恢复其全部原生队列。只允许后续结果替换本次撤回的原文。
+    clearTimeout(this.unlockTimer);
+    // 只允许后续结果替换本次撤回的原文；保留原生撤回和新输入留在框里的文字。
     const rest = this.ctx.ui.getEditorText();
     const suffix = rest ? `\n\n${rest}` : "";
     this.ctx.ui.setEditorText(job.original + suffix);
     job.target = { kind: "editor", suffix };
-    if (ready) this.finish(job, ready);
+    if (ready !== undefined) this.finish(job, ready);
     else this.render(job);
   }
 
@@ -160,16 +166,22 @@ export class Draft {
     if (this.job !== job) return false;
     this.job = undefined;
     clearTimeout(job.timer);
+    clearTimeout(this.unlockTimer);
     return true;
   }
 
   private finish(job: Job, result: string) {
     if (this.job !== job) return;
     const { target } = job;
-    if (target.kind === "pending" && this.compacting) {
-      clearTimeout(job.timer);
-      target.ready = result;
-      this.render(job);
+    if (target.kind === "pending" && this.deliveryLocked) {
+      if (target.ready === undefined) {
+        clearTimeout(job.timer);
+        target.ready = result;
+        this.render(job);
+      }
+      // 成功钩子可能早于解锁，树导航取消时也没有 session_tree 事件。
+      clearTimeout(this.unlockTimer);
+      this.unlockTimer = setTimeout(() => this.finish(job, result), UNLOCK_POLL_MS);
       return;
     }
     this.take(job);
@@ -177,7 +189,9 @@ export class Draft {
     if (target.kind === "pending") {
       // 只交接一次，由 Pi 在异步输入钩子后根据当时的忙闲状态决定启动或入队。
       try {
-        this.pi.sendUserMessage(result, { deliverAs: target.delivery });
+        // 禁止模板展开不足以跳过 input 钩子。用前置空格避开钩子的行首斜杠命令，历史仍用原文。
+        const text = result.startsWith("/") ? ` ${result}` : result;
+        this.pi.sendUserMessage(text, { deliverAs: target.delivery, expandPromptTemplates: false });
       } catch {
         ui.setWidget("prompt-optimizer", undefined);
         ui.notify(`Delivery failed · ${this.restorePending(job.original)}`, "error");

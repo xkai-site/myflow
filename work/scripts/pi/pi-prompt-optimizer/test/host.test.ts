@@ -7,7 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import type { AssistantMessage, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
-import type { CustomEditor, KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import type { AgentSessionEvent, CustomEditor, KeybindingsManager, SessionCompactEvent } from "@earendil-works/pi-coding-agent";
+import type { Terminal } from "@earendil-works/pi-tui";
 import { resolveSdk, siblingEntry } from "./sdk.ts";
 
 const agentDir = mkdtempSync(join(tmpdir(), "pi-optimizer-"));
@@ -22,9 +23,17 @@ const tui: typeof import("@earendil-works/pi-tui") = await import(pathToFileURL(
 const optimizerDir = join(agentDir, "prompt-optimizer");
 mkdirSync(optimizerDir);
 const config = join(optimizerDir, "settings.json");
-const settings = sdk.SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false, keepRecentTokens: 1 } });
-const compactEntered = Promise.withResolvers<void>();
-const compactRelease = Promise.withResolvers<void>();
+const settings = sdk.SettingsManager.inMemory({
+  retry: { enabled: false }, compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 124_000 },
+  showTerminalProgress: false,
+});
+let compactGate: { entered(event: SessionCompactEvent): void; release: Promise<void> } | undefined;
+let beforeCompact: ((signal: AbortSignal) => Promise<void>) | undefined;
+let earlyCompactGate: ((runSignal: AbortSignal | undefined) => Promise<void>) | undefined;
+const continueAfter = "fixture: continue within this run";
+let treeSettled = 0;
+const extensionInputs: string[] = [];
+const mediaActions: string[] = [];
 const runtime = await sdk.ModelRuntime.create({
   authPath: join(agentDir, "auth.json"), modelsPath: null, modelsStorePath: join(agentDir, "models-store.json"),
   allowModelNetwork: false, refreshOnCreate: false,
@@ -36,20 +45,43 @@ runtime.registerNativeProvider(faux.provider);
 const loader = new sdk.DefaultResourceLoader({
   cwd: agentDir, agentDir, settingsManager: settings,
   additionalExtensionPaths: [fileURLToPath(new URL("../", import.meta.url))],
+  extensionsOverride: result => ({
+    ...result,
+    extensions: [result.extensions.at(-1)!, ...result.extensions.slice(0, -1)],
+  }),
   extensionFactories: [pi => {
-    pi.on("session_before_compact", ({ preparation }) => ({
-      compaction: { summary: "fixture", firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore },
-    }));
-    pi.on("session_compact", async () => {
-      compactEntered.resolve();
-      await compactRelease.promise;
+    pi.on("turn_end", ({ message }) => {
+      if (ai.contentText(message.content, "") === continueAfter) return {
+        continue: true,
+        entries: [{ type: "custom_message", customType: "fixture", content: "Continue after compaction", display: false }],
+      };
     });
-  }],
+    pi.on("session_before_compact", async ({ preparation, signal }) => {
+      if (beforeCompact) await beforeCompact(signal);
+      return { compaction: { summary: "fixture", firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore } };
+    });
+    pi.on("session_compact", async event => {
+      if (!compactGate) return;
+      compactGate.entered(event);
+      await compactGate.release;
+    });
+    pi.on("session_tree", () => { treeSettled++; });
+    pi.on("input", ({ text, source }) => {
+      if (source === "extension") extensionInputs.push(text);
+      if (/^\/(?:video|image)(?:\s|$)/.test(text)) {
+        mediaActions.push(text);
+        return { action: "handled" };
+      }
+    });
+  }, { name: "early-compaction-gate", factory: pi => {
+    pi.on("session_before_compact", async (_event, ctx) => { await earlyCompactGate?.(ctx.signal); });
+  } }],
   noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
 });
 await loader.reload();
 assert.deepEqual(loader.getExtensions().errors, []);
-assert.equal(loader.getExtensions().extensions.length, 2);
+assert.equal(loader.getExtensions().extensions.length, 3);
+assert.equal(loader.getExtensions().extensions[0].path, "<inline:early-compaction-gate>");
 const { session } = await sdk.createAgentSession({
   cwd: agentDir, agentDir, settingsManager: settings, resourceLoader: loader, sessionManager: sdk.SessionManager.inMemory(agentDir),
   modelRuntime: runtime, model: faux.getModel("main"), thinkingLevel: "off", noTools: "all",
@@ -58,16 +90,24 @@ after(() => session.dispose());
 
 // 在真实 InteractiveMode 上接线，不启动进程终端或主输入循环。仅测试访问宿主内部入口。
 sdk.initTheme("dark");
+const terminal: Terminal = {
+  columns: 120, rows: 40, kittyProtocolActive: false,
+  start() {}, stop() {}, async drainInput() {}, write() {}, moveBy() {}, showCursor() {}, hideCursor() {},
+  clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {},
+};
 const host = new sdk.InteractiveMode({
   session, setRebindSession() {}, setBeforeSessionInvalidate() {},
-} as ConstructorParameters<typeof sdk.InteractiveMode>[0]) as unknown as {
+} as ConstructorParameters<typeof sdk.InteractiveMode>[0], { terminal }) as unknown as {
   setupKeyHandlers(): void;
   setupEditorSubmitHandler(): void;
   bindCurrentSessionExtensions(): Promise<void>;
+  handleEvent(event: AgentSessionEvent): Promise<void>;
+  isInitialized: boolean;
+  getAllQueuedMessages(): { steering: string[]; followUp: string[] };
+  showTreeSelector(initialSelectedId?: string): void;
   editor: CustomEditor;
   ui: {
     getFocusedComponent(): import("@earendil-works/pi-tui").Component | null;
-    terminal: import("@earendil-works/pi-tui").Terminal;
   };
   keybindings: KeybindingsManager;
   widgetContainerAbove: { render(width: number): readonly string[] };
@@ -76,7 +116,6 @@ const host = new sdk.InteractiveMode({
 };
 const notices: string[] = [];
 const errors: string[] = [];
-host.ui.terminal.hideCursor = () => {};
 host.showExtensionNotify = message => notices.push(message);
 host.showExtensionError = (_path, message) => errors.push(message);
 host.setupKeyHandlers();
@@ -85,7 +124,13 @@ await host.bindCurrentSessionExtensions();
 assert.deepEqual(errors, []);
 const bindings = { "app.message.dequeue": "alt+up", "app.message.followUp": "alt+enter" } as const;
 host.keybindings.setUserBindings(bindings);
-const editor = host.editor;
+let editor = host.editor;
+host.isInitialized = true;
+after(session.subscribe(event => {
+  if (event.type === "compaction_start" || event.type === "compaction_end") {
+    void host.handleEvent(event).catch((error: Error) => errors.push(error.message));
+  }
+}));
 const press = (key: string) => editor.handleInput(key);
 const widget = (width = 120) => stripVTControlCharacters(host.widgetContainerAbove.render(width).join("\n")).trim();
 const text = () => editor.getExpandedText();
@@ -95,6 +140,19 @@ const submit = "\r";
 const follow = "\x1b[13;3u";
 const dequeue = "\x1b[1;3A";
 const message = ai.fauxAssistantMessage;
+
+function holdCompaction() {
+  const entered = Promise.withResolvers<SessionCompactEvent>();
+  const release = Promise.withResolvers<void>();
+  compactGate = { entered: entered.resolve, release: release.promise };
+  return {
+    entered: entered.promise,
+    release() {
+      compactGate = undefined;
+      release.resolve();
+    },
+  };
+}
 
 async function until(done: () => boolean) {
   for (let i = 0; i < 300; i++) {
@@ -184,6 +242,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
   await t.test("idle early submit frees editor and hands off only once", async () => {
     editor.setText("原文");
     const users = session.messages.filter(m => m.role === "user").length;
+    const inputsBefore = extensionInputs.length;
     const pending = request();
     press(start);
     press(submit);
@@ -206,6 +265,34 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     main.finish(message("done"));
     await session.waitForIdle();
     assert.equal(session.messages.filter(m => m.role === "user").length, users + 1);
+    assert.deepEqual(extensionInputs.slice(inputsBefore), ["用于发送"]);
+  });
+
+  await t.test("slash-prefixed model results are user text, not input-hook commands", async () => {
+    for (const [key, result] of [[submit, "/video 一个镜头\n保留原文"], [follow, "/image 一幅画"]]) {
+      const usersBefore = session.sessionManager.getEntries().filter(entry => entry.type === "message" && entry.message.role === "user").length;
+      const inputsBefore = extensionInputs.length;
+      editor.setText("draft to deliver");
+      const pending = request();
+      press(start);
+      press(key);
+      await pending.started;
+      const main = request();
+      pending.finish(message(result));
+      await until(() => extensionInputs.length > inputsBefore);
+      assert.deepEqual(mediaActions, []);
+      assert.deepEqual(extensionInputs.slice(inputsBefore), [` ${result}`]);
+      const { context } = await main.started;
+      const user = context.messages.at(-1)!;
+      assert.equal(user.role, "user");
+      assert.equal(ai.contentText(user.content, ""), ` ${result}`);
+      press("\x1b[A");
+      assert.equal(text(), result); // 历史中不加转义空格。
+      main.finish(message("done"));
+      await session.waitForIdle();
+      assert.equal(session.pendingMessageCount, 0);
+      assert.equal(session.sessionManager.getEntries().filter(entry => entry.type === "message" && entry.message.role === "user").length, usersBefore + 1);
+    }
   });
 
   await t.test("busy: refill, dequeue together with native messages, and real steering/follow-up", async () => {
@@ -300,8 +387,9 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
   });
 
   await t.test("stay retractable until the actual Pi compaction lock clears, even across async hooks", async () => {
+    const gate = holdCompaction();
     const compact = session.compact();
-    await compactEntered.promise;
+    assert.equal((await gate.entered).reason, "manual");
     try {
       for (const key of [submit, follow]) {
         editor.setText("waiting");
@@ -323,7 +411,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
         }
       }
     } finally {
-      compactRelease.resolve();
+      gate.release();
     }
     const main = request();
     await compact;
@@ -331,6 +419,189 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     assert.match(JSON.stringify(sent.context.messages.at(-1)), /after hooks/);
     main.finish(message("done"));
     await session.waitForIdle();
+  });
+
+  await t.test("manual compaction Escape recalls the ready draft without handing it off", async () => {
+    faux.appendResponses([message("more context")]);
+    await session.prompt("manual cancellation context");
+    const entered = Promise.withResolvers<AbortSignal>();
+    const release = Promise.withResolvers<void>();
+    beforeCompact = signal => {
+      entered.resolve(signal);
+      return release.promise;
+    };
+    const compact = assert.rejects(session.compact(), /Compaction cancelled/);
+    const inputsBefore = extensionInputs.length;
+    try {
+      const signal = await entered.promise;
+      editor.setText("manual cancel draft");
+      const pending = request();
+      press(start);
+      press(submit);
+      await pending.started;
+      pending.finish(message("manual recalled result"));
+      await until(() => widget().includes("Waiting for compaction"));
+      press("\x1b");
+      assert.ok(signal.aborted);
+      assert.equal(text(), "manual recalled result");
+    } finally {
+      beforeCompact = undefined;
+      release.resolve();
+    }
+    await compact;
+    await delay(60);
+    assert.equal(extensionInputs.length, inputsBefore);
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test("threshold compaction recalls both queues and only hands off a fresh draft after unlock", async () => {
+    const main = request();
+    const running = session.prompt("threshold trigger ".repeat(1000));
+    await main.started;
+    const gate = holdCompaction();
+    session.setAutoCompactionEnabled(true);
+    main.finish(message("large context"));
+    const inputsBefore = extensionInputs.length;
+    let next: ReturnType<typeof request>;
+    try {
+      const event = await Promise.race([gate.entered, running.then(() => assert.fail("Run settled without threshold compaction"))]);
+      assert.equal(event.reason, "threshold");
+      assert.equal(event.willRetry, false);
+      editor.setText("threshold draft");
+      const pending = request();
+      press(start);
+      press(follow);
+      await pending.started;
+      editor.setText("native threshold queue");
+      press(submit);
+      assert.equal(session.pendingMessageCount, 0);
+      assert.deepEqual(host.getAllQueuedMessages().steering, ["native threshold queue"]);
+      editor.setText("next draft");
+      pending.finish(message("adjusted threshold draft"));
+      await until(() => widget().includes("Waiting for compaction"));
+      press(dequeue);
+      assert.equal(text(), "adjusted threshold draft\n\nnative threshold queue\n\nnext draft");
+      assert.deepEqual(host.getAllQueuedMessages(), { steering: [], followUp: [] });
+      const other = request();
+      editor.setText("fresh threshold draft");
+      press(start);
+      press(submit);
+      await other.started;
+      other.finish(message("after threshold"));
+      await until(() => widget().includes("Waiting for compaction"));
+      assert.equal(extensionInputs.length, inputsBefore);
+      next = request();
+    } finally {
+      session.setAutoCompactionEnabled(false);
+      gate.release();
+    }
+    await running;
+    const { context } = await next.started;
+    assert.equal(ai.contentText(context.messages.at(-1)!.content, ""), "after threshold");
+    next.finish(message("done"));
+    await session.waitForIdle();
+    assert.deepEqual(extensionInputs.slice(inputsBefore), ["after threshold"]);
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test("in-run threshold compaction locks handoff before the optimizer's before hook runs", async () => {
+    const first = request();
+    const running = session.prompt("within-run threshold trigger ".repeat(1500));
+    await first.started;
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    earlyCompactGate = runSignal => {
+      entered.resolve(runSignal);
+      return release.promise;
+    };
+    const inputsBefore = extensionInputs.length;
+    session.setAutoCompactionEnabled(true);
+    first.finish(message(continueAfter));
+    let next: ReturnType<typeof request>;
+    let handed: ReturnType<typeof request>;
+    try {
+      const runSignal = await Promise.race([entered.promise, running.then(() => assert.fail("No in-run compaction"))]);
+      assert.ok(runSignal && !runSignal.aborted, "the active run still has a signal while the earlier hook is blocked");
+      assert.ok(session.isStreaming);
+      const recall = request();
+      editor.setText("recall this early result");
+      press(start);
+      press(follow);
+      await recall.started;
+      recall.finish(message("recalled only"));
+      await until(() => widget().includes("Waiting for Pi"));
+      press(dequeue);
+      assert.equal(text(), "recalled only");
+
+      const keep = request();
+      editor.setText("keep this early result");
+      press(start);
+      press(follow);
+      await keep.started;
+      keep.finish(message("after the before hook"));
+      await until(() => widget().includes("Waiting for Pi"));
+      assert.equal(extensionInputs.length, inputsBefore);
+      assert.equal(session.pendingMessageCount, 0);
+      next = request();
+      handed = request();
+    } finally {
+      earlyCompactGate = undefined;
+      session.setAutoCompactionEnabled(false);
+      release.resolve();
+    }
+    await next.started;
+    await until(() => extensionInputs.length > inputsBefore);
+    next.finish(message("continued"));
+    const { context } = await handed.started;
+    assert.equal(ai.contentText(context.messages.at(-1)!.content, ""), "after the before hook");
+    handed.finish(message("done"));
+    await running;
+    await session.waitForIdle();
+    assert.deepEqual(extensionInputs.slice(inputsBefore), ["after the before hook"]);
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test("overflow waits out compaction, then can queue into the real retry", async () => {
+    faux.appendResponses([message("history for overflow")]);
+    await session.prompt("context before overflow");
+    const main = request();
+    const running = session.prompt("overflow trigger");
+    await main.started;
+    const gate = holdCompaction();
+    session.setAutoCompactionEnabled(true);
+    main.finish(message("", { stopReason: "error", errorMessage: "exceeds the context window" }));
+    const inputsBefore = extensionInputs.length;
+    let retry: ReturnType<typeof request>;
+    try {
+      const event = await Promise.race([gate.entered, running.then(() => assert.fail("Run settled without overflow compaction"))]);
+      assert.equal(event.reason, "overflow");
+      assert.equal(event.willRetry, true);
+      editor.setText("overflow draft");
+      const pending = request();
+      press(start);
+      press(follow);
+      await pending.started;
+      pending.finish(message("after overflow"));
+      await until(() => widget().includes("Waiting for compaction"));
+      assert.equal(extensionInputs.length, inputsBefore);
+      assert.equal(session.pendingMessageCount, 0);
+      retry = request();
+    } finally {
+      session.setAutoCompactionEnabled(false);
+      gate.release();
+    }
+    await Promise.race([retry.started, running.then(() => assert.fail("Run settled without retrying overflow"))]);
+    await until(() => session.pendingMessageCount === 1);
+    assert.deepEqual(session.getFollowUpMessages(), ["after overflow"]);
+    assert.deepEqual(extensionInputs.slice(inputsBefore), ["after overflow"]);
+    const next = request();
+    retry.finish(message("retry done"));
+    const { context } = await Promise.race([next.started, running.then(() => assert.fail("Run settled without delivering follow-up"))]);
+    assert.equal(ai.contentText(context.messages.at(-1)!.content, ""), "after overflow");
+    next.finish(message("done"));
+    await running;
+    assert.equal(session.pendingMessageCount, 0);
+    assert.deepEqual(errors, []);
   });
 
   await t.test("Alt+Z cancels pending delivery, preserves a newer draft and ignores late completion", async () => {
@@ -586,6 +857,52 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
   }
   const down = "\x1b[B";
 
+  await t.test("a draft created during /tree waits for the branch summary or is recalled on Escape", async () => {
+    const target = session.sessionManager.getEntries().find(entry => entry.type === "message" && entry.message.role === "assistant")!;
+    for (const abort of [true, false]) {
+      editor.setText("");
+      const treeBefore = treeSettled;
+      const inputsBefore = extensionInputs.length;
+      const summary = request();
+      host.showTreeSelector(target.id);
+      await dialog(sdk.TreeSelectorComponent, submit);
+      await dialog(sdk.ExtensionSelectorComponent, down, submit);
+      const { options } = await summary.started;
+      assert.ok(session.isCompacting);
+      editor.setText("new tree draft");
+      const pending = request();
+      press(start);
+      press(submit);
+      await pending.started;
+      pending.finish(message("tree result"));
+      await until(() => widget().includes("Waiting for tree navigation") || errors.length > 0);
+      assert.match(widget(), /Waiting for tree navigation/);
+      assert.equal(extensionInputs.length, inputsBefore);
+      assert.deepEqual(errors, []);
+      if (abort) {
+        press("\x1b");
+        assert.ok(options?.signal?.aborted);
+        assert.equal(text(), "tree result");
+        summary.finish(message("discarded summary"));
+        await until(() => session.isIdle);
+        await dialog(sdk.TreeSelectorComponent, "\x1b");
+        assert.equal(treeSettled, treeBefore);
+        await delay(60);
+        assert.equal(extensionInputs.length, inputsBefore);
+      } else {
+        const main = request();
+        summary.finish(message("branch summary"));
+        const { context } = await main.started;
+        assert.equal(treeSettled, treeBefore + 1);
+        assert.match(JSON.stringify(context.messages), /branch summary/);
+        assert.equal(ai.contentText(context.messages.at(-1)!.content, ""), "tree result");
+        main.finish(message("done"));
+        await session.waitForIdle();
+        assert.deepEqual(extensionInputs.slice(inputsBefore), ["tree result"]);
+      }
+    }
+  });
+
   await t.test("settings repair empty guidelines and invalid JSON without replacing files on cancel", async () => {
     const guidelines = join(optimizerDir, "Optimization.md");
     writeFileSync(guidelines, "");
@@ -727,6 +1044,56 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     await dialog(sdk.ExtensionSelectorComponent, "\x1b");
     await reset;
     assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { thinking: "high" });
+  });
+
+  await t.test("/reload applies newly added and removed Pi key conflicts without changing optimizer settings", async () => {
+    const keybindings = join(agentDir, "keybindings.json");
+    const saved = '{"thinking":"high","refineKey":"alt+u","undoKey":"ctrl+r"}';
+    writeFileSync(config, saved);
+    async function reload(keys: Record<string, string>, checkSettings = true) {
+      writeFileSync(keybindings, JSON.stringify(keys));
+      editor.setText("/reload");
+      press(submit);
+      await until(() => {
+        const active = Object.entries(host.keybindings.getUserBindings());
+        return host.editor !== editor && host.ui.getFocusedComponent() === host.editor &&
+          active.length === Object.keys(keys).length && active.every(([action, key]) => keys[action] === key);
+      });
+      editor = host.editor;
+      if (checkSettings) assert.equal(readFileSync(config, "utf8"), saved);
+    }
+
+    await reload({ "app.message.followUp": "alt+u", "app.message.dequeue": "ctrl+r" });
+    const handled: string[] = [];
+    editor.onAction("app.message.followUp", () => handled.push("follow-up"));
+    editor.onAction("app.message.dequeue", () => handled.push("dequeue"));
+    editor.setText("untouched");
+    press("\x1bu");
+    assert.doesNotMatch(widget(), /Refining/);
+    editor.setText("");
+    const command = request();
+    await session.prompt("/optimize original");
+    const { options } = await command.started;
+    press("\x12");
+    assert.deepEqual(handled, ["follow-up", "dequeue"]);
+    assert.equal(options?.signal?.aborted, false);
+    assert.match(widget(), /\/optimize-cancel/);
+    command.finish(message("replacement"));
+    await until(() => text() === "replacement");
+
+    await reload({});
+    const pending = request();
+    editor.setText("original");
+    press("\x1bu");
+    await pending.started;
+    assert.match(widget(), /Ctrl\+R cancel/);
+    pending.finish(message("replacement"));
+    await until(() => text() === "replacement");
+    press("\x12");
+    assert.equal(text(), "original");
+    assert.deepEqual(errors, []);
+    rmSync(config);
+    await reload(bindings, false);
   });
 
   await t.test("shutdown aborts without writing into a replacement session", async () => {

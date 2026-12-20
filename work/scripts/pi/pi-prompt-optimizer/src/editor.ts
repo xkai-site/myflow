@@ -1,5 +1,5 @@
 import { CustomEditor, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type EditorComponent, isKeyRelease, isKeyRepeat, matchesKey } from "@earendil-works/pi-tui";
+import { type EditorComponent, isKeyRelease, isKeyRepeat, type KeyId, matchesKey } from "@earendil-works/pi-tui";
 import type { Draft } from "./draft.ts";
 
 export function installEditor(ctx: ExtensionContext, state: Draft) {
@@ -20,12 +20,12 @@ export function installEditor(ctx: ExtensionContext, state: Draft) {
       }
       const menuOpen = "isShowingAutocomplete" in editor && typeof editor.isShowingAutocomplete === "function" && editor.isShowingAutocomplete();
       if (!menuOpen) {
-        const { refineKey, undoKey } = state.shortcuts;
-        if (refineKey && matchesKey(data, refineKey)) {
+        const pressed = (key: KeyId) => matchesKey(data, key);
+        if (state.shortcuts.matches("refineKey", pressed)) {
           if (!isKeyRepeat(data)) state.start();
           return;
         }
-        if (undoKey && matchesKey(data, undoKey)) {
+        if (state.shortcuts.matches("undoKey", pressed)) {
           if (isKeyRepeat(data) || state.undoOptimization()) return;
         }
       }
@@ -33,7 +33,8 @@ export function installEditor(ctx: ExtensionContext, state: Draft) {
         const dequeue = keys.matches(data, "app.message.dequeue");
         const interrupt = keys.matches(data, "app.interrupt") && !menuOpen && !ctx.isIdle();
         if (dequeue || interrupt) {
-          if (interrupt || state.shouldDequeueNative) native(data);
+          // hasPendingMessages 看不到 TUI 压缩队列，统一让原生撤回先处理它的队列。
+          native(data);
           state.dequeue();
           return;
         }

@@ -27,28 +27,27 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
     if (ctx.mode !== "tui") return;
     draft = new Draft(pi, ctx);
     installEditor(ctx, draft);
     try {
-      draft.setShortcuts(await loadSettings(getAgentDir()));
+      // /reload 此时还没重载 Pi 键位，不能用旧绑定发出冲突警告。
+      draft.setShortcuts(await loadSettings(getAgentDir()), event.reason !== "reload");
     } catch (error) {
       if (!(error instanceof OptimizationError)) throw error;
       ctx.ui.notify(error.message, "error");
     }
   });
-  pi.on("session_before_compact", event => {
-    if (event.reason === "manual") draft?.beginCompaction();
+  pi.on("session_before_compact", () => draft?.pauseDelivery("compaction"));
+  pi.on("session_before_tree", () => {
+    draft?.cancel();
+    draft?.pauseDelivery("tree");
   });
-  pi.on("session_compact", event => {
-    if (event.reason === "manual") draft?.waitForUnlock();
-  });
-  pi.on("session_compact_failed", event => {
-    if (event.reason === "manual") draft?.endCompaction();
-  });
-  pi.on("agent_start", () => draft?.endCompaction());
-  pi.on("session_before_tree", () => draft?.cancel());
+  pi.on("turn_end", () => draft?.endResponse());
+  pi.on("agent_end", () => draft?.endResponse());
+  // 自动压缩后可能直接重试或继续生成，不一定会先回到空闲。
+  pi.on("context", () => draft?.beginResponse());
   pi.on("session_shutdown", () => {
     draft?.dispose();
     draft = undefined;
