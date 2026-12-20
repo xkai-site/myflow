@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Container, Text } from "@earendil-works/pi-tui";
-import { drainVideoExecutor, sendVideoAction, videoTaskSnapshot, videoTaskStatus } from "../src/background/client.ts";
+import { drainVideoExecutor, lookupVideoTaskStatus, sendVideoAction, videoTaskSnapshot } from "../src/background/client.ts";
 import { isLocalId, newTaskId, type TaskRecord } from "../src/background/protocol.ts";
 import { isVideoCommand, parseVideoCommand, resolveParameters, usageText, validateImageCount, validatePrompt } from "../src/command.ts";
 import { getVideoConfigPath, isProviderConfigured, readVideoConfig } from "../src/config.ts";
@@ -131,10 +131,12 @@ async function runWizard(initialPrompt: string, ctx: ExtensionContext): Promise<
 
 async function showTasks(pi: ExtensionAPI, ctx: ExtensionContext, id?: string): Promise<void> {
 	if (id) {
-		const record = await videoTaskStatus(getAgentDir(), ctx.cwd, id);
+		const { record, ambiguous } = await lookupVideoTaskStatus(getAgentDir(), ctx.cwd, id);
 		if (!record) ctx.ui.notify(`No video task found: ${id}`, "warning");
-		else if ("id" in record) showRecord(pi, ctx, record);
-		else ctx.ui.notify(`Legacy task ${id}; use /video resume ${id} to query the provider`, "info");
+		else if ("id" in record) {
+			if (ambiguous) ctx.ui.notify(`Provider task ID ${id} matches multiple video tasks. Showing the latest (${record.id}); use a local task ID to cancel or resume.`, "warning");
+			showRecord(pi, ctx, record);
+		} else ctx.ui.notify(`Legacy task ${id}; use /video resume ${id} to query the provider`, "info");
 		return;
 	}
 	const { tasks, legacy } = await videoTaskSnapshot(getAgentDir(), ctx.cwd);

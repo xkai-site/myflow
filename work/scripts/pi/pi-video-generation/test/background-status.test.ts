@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { videoTaskSnapshot, videoTaskStatus } from "../src/background/client.ts";
+import { lookupVideoTaskStatus, videoTaskSnapshot, videoTaskStatus } from "../src/background/client.ts";
 import { MAX_MESSAGE_BYTES, newTaskId, PROTOCOL, RETENTION_MS, type TaskRecord } from "../src/background/protocol.ts";
 import { backgroundDir, publishEndpoint, TaskStore } from "../src/background/state.ts";
 import { getTaskStorePath } from "../src/task-store.ts";
@@ -75,6 +75,8 @@ test("project-local ID wins a collision; misses fall back to newest remote match
 	assert.deepEqual(await status(foreign.id), alias);
 	assert.equal(await videoTaskStatus(cwd, other, record.id), undefined);
 	assert.deepEqual(await status("duplicate"), newer);
+	assert.deepEqual(await lookupVideoTaskStatus(cwd, cwd, "duplicate"), { record: newer, ambiguous: true });
+	assert.deepEqual(await lookupVideoTaskStatus(cwd, cwd, record.id), { record, ambiguous: false });
 	assert.deepEqual(await status(old.taskId), old);
 	assert.equal(await status(newTaskId()), undefined);
 	assert.deepEqual((await videoTaskSnapshot(cwd, cwd)).legacy, [old]);

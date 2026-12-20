@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0]
+
+### Changed
+
+- 同一项目中多个任务对应同一供应商任务 ID 时，`status` 显示最新任务并提示歧义；`cancel` 和 `resume` 要求使用本地任务 ID，避免误操作。
+
+### Breaking Changes
+
+- 输出目录所在的文件系统必须支持硬链接，否则新任务会在付费提交前停止。请改用支持硬链接的文件系统。
+
+### Fixed
+
+- 视频已发布但任务状态未保存时，`resume` 只会在文件身份和内容校验一致时恢复成功；同名文件被替换或无法确认归属时会拒绝认领，不会覆盖已有文件。
+- `/video` 会拒绝重复的 `--model` 和缺少值的选项。若值以 `--` 开头，请使用 `--选项=值`，例如 `--image=--frame.png`。
+
 ## [0.2.1]
 
 ### Changed

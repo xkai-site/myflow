@@ -142,4 +142,11 @@ await test("video TUI task list distinguishes failed, uncertain and recoverable 
 	assert.deepEqual(result.notices, [`${resumeLabel}\n离线下载失败，可恢复查询`]);
 	assert.deepEqual(result.entries, []);
 	assert.equal(await readEndpoint(dir), undefined);
+
+	await store.write({ ...failed, remoteId: resume.remoteId });
+	const status = await videoController(agentDir, cwd)("rpc", `/video status ${resume.remoteId}`, `/video status ${resume.id}`);
+	assert.equal(status.notices.length, 3);
+	assert.match(status.notices[0], /matches multiple video tasks.*use a local task ID/u);
+	assert.deepEqual(status.notices.slice(1), Array(2).fill(`${resumeLabel}\n离线下载失败，可恢复查询`));
+	assert.equal(await readEndpoint(dir), undefined);
 });

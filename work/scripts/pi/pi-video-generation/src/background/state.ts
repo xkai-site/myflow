@@ -167,6 +167,21 @@ export class TaskStore {
 	}
 }
 
+export function locateTask(records: Iterable<TaskRecord>, cwd: string, id: string): { record: TaskRecord; ambiguous: boolean } | undefined {
+	let newest: TaskRecord | undefined;
+	let ambiguous = false;
+	for (const record of records) {
+		if (record.cwd !== cwd) continue;
+		if (record.id === id) return { record, ambiguous: false };
+		if (record.remoteId !== id) continue;
+		ambiguous ||= newest !== undefined;
+		if (!newest || record.createdAt > newest.createdAt || (record.createdAt === newest.createdAt && record.id < newest.id)) {
+			newest = record;
+		}
+	}
+	if (newest) return { record: newest, ambiguous };
+}
+
 export function projected(record: TaskRecord, instance?: string): TaskRecord {
 	if (!isActive(record.phase)) return record;
 	if (instance === record.instance) return record.cancelRequested ? { ...record, phase: "cancel_requested" } : record;

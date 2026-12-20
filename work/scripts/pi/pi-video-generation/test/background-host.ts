@@ -1,19 +1,20 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { drainVideoExecutor, sendVideoAction, videoTaskSnapshot } from "../src/background/client.ts";
+import { drainVideoExecutor, sendVideoAction, videoTaskSnapshot, videoTaskStatus } from "../src/background/client.ts";
 import { MAX_ACTIVE_TASKS, MAX_QUEUED_TASKS, RETENTION_MS, newTaskId, type SubmitVideo, type TaskRecord } from "../src/background/protocol.ts";
 import { createScheduler } from "../src/background/scheduler.ts";
 import { backgroundDir, publishEndpoint, readEndpoint, replaceStateFile, TaskStore } from "../src/background/state.ts";
 import { getTaskStorePath } from "../src/task-store.ts";
-import type { VideoGenerationConfig } from "../src/types.ts";
+import type { VideoGenerationConfig, VideoPublication } from "../src/types.ts";
 import { downloadAndSaveVideo, writeVideoChunk } from "../src/video-files.ts";
 
 const worker = fileURLToPath(new URL("./background-fixture.ts", import.meta.url));
@@ -132,17 +133,59 @@ await test("forced exit does not replay; legacy and interrupted task IDs are rec
 	const legacyText = JSON.stringify({ version: 1, tasks: [{ taskId: "legacy-task", providerId: payload.providerId,
 		modelId: payload.modelId, task: "t2v", createdAt: 1, status: "RUNNING", parameters: {} }] });
 	await writeFile(legacy, legacyText);
+	const occupied = path.join(path.dirname(legacy), `${accepted.id}.mp4`);
+	const unrelated = Buffer.concat([MP4, Buffer.from("unrelated")]);
+	await writeFile(occupied, unrelated);
 	await Promise.all([running.remoteId, "legacy-task"].map(id => writeFile(path.join(root, `${id}.state`), "SUCCEEDED")));
 	await start();
 	assert.equal((await records()).find(item => item.id === accepted.id)?.phase, "interrupted");
 	assert.equal((await sendVideoAction(agent, payload)).phase, "interrupted");
 	assert.equal((await sendVideoAction(agent, held)).phase, "submission_unknown");
-	await sendVideoAction(agent, { action: "resume", cwd, id: accepted.id });
+	const resume = { action: "resume", cwd, id: accepted.id } as const;
+	const requestsBeforeResume = await readFile(path.join(root, "requests.jsonl"), "utf8");
+	await assert.rejects(sendVideoAction(agent, resume), { status: 409, message: /Cannot verify ownership/u });
+	assert.equal((await records()).find(item => item.id === accepted.id)?.phase, "interrupted");
+	assert.deepEqual(await readFile(occupied), unrelated);
+	assert.equal(await readFile(path.join(root, "requests.jsonl"), "utf8"), requestsBeforeResume);
+	await rename(occupied, `${occupied}.saved`);
+	await sendVideoAction(agent, resume);
 	await sendVideoAction(agent, { action: "resume", cwd, id: "legacy-task" });
 	await waitFor(async () => (await records()).filter(item => item.phase === "succeeded").length === 2);
 	assert.equal(await readFile(legacy, "utf8"), legacyText);
 	assert.deepEqual((await videoTaskSnapshot(agent, cwd)).legacy, []);
 	assert.equal((await readFile(path.join(root, "requests.jsonl"), "utf8")).match(/"event":"submit"/gu)?.length, 2);
+});
+
+await test("duplicate provider IDs are read-only aliases; mutations use project-local IDs across executor restarts", async t => {
+	const { cwd, root, dir, agent, actions, start } = await fixture(t);
+	const other = path.join(root, "other");
+	await mkdir(other);
+	const store = new TaskStore(dir);
+	await store.initialize();
+	const { id, providerId, modelId, task } = actions("unused");
+	const now = Date.now();
+	const older: TaskRecord = { id, providerId, modelId, task, cwd: await realpath(cwd), instance: "previous", intent: "fixture",
+		createdAt: now - 1, updatedAt: now, phase: "failed", remoteId: "shared", parameters: {} };
+	const newer: TaskRecord = { ...older, id: newTaskId(), phase: "cancelled", createdAt: now };
+	const alias = { ...newer, id: newTaskId(), remoteId: older.id };
+	const foreign = { ...newer, cwd: await realpath(other), id: newTaskId() };
+	for (const item of [older, newer, alias, foreign]) await store.write(item);
+
+	for (let restart = 0; restart < 2; restart++) {
+		const worker = await start();
+		assert.deepEqual(await videoTaskStatus(agent, cwd, "shared"), newer);
+		assert.deepEqual(await videoTaskStatus(agent, cwd, older.id), older);
+		for (const action of ["cancel", "resume"] as const) {
+			await assert.rejects(sendVideoAction(agent, { action, cwd, id: "shared" }), { status: 409, message: /use a local task ID/u });
+			assert.deepEqual(await sendVideoAction(agent, { action, cwd, id: older.id }), older);
+			assert.deepEqual(await sendVideoAction(agent, { action, cwd, id: newer.id }), newer);
+			assert.deepEqual(await sendVideoAction(agent, { action, cwd: other, id: "shared" }), foreign);
+			await assert.rejects(sendVideoAction(agent, { action, cwd: other, id: older.id }), { status: 404 });
+		}
+		assert.equal(await drainVideoExecutor(agent), true);
+		assert.deepEqual(await worker.done, [0, null]);
+	}
+	await assert.rejects(stat(path.join(root, "requests.jsonl")), { code: "ENOENT" });
 });
 
 await test("persistent acceptance is required; an already published file survives a final state write failure", async t => {
@@ -183,10 +226,24 @@ await test("persistent acceptance is required; an already published file survive
 	const first = await create("first");
 	const accepted = await first.dispatch(actions("durable artifact"));
 	await waitFor(async () => first.isIdle());
-	assert.equal((await store.list()).find(record => record.id === accepted.id)?.phase, "needs_resume");
+	const interrupted = await store.findLocal(accepted.id);
+	assert.equal(interrupted?.phase, "needs_resume");
+	assert.equal(interrupted.publication?.bytes, MP4.length);
 	await rm(path.join(agent, "pi-video-generation", "model.json"));
 	const resumed = await create("resumed");
-	assert.equal((await resumed.dispatch({ action: "resume", cwd, id: accepted.id })).phase, "succeeded");
+	const resume = () => resumed.dispatch({ action: "resume", cwd, id: accepted.id });
+	const artifact = path.join(path.dirname(getTaskStorePath(cwd)), `${accepted.id}.mp4`);
+	await rename(artifact, `${artifact}.original`);
+	await writeFile(artifact, MP4);
+	await assert.rejects(resume(), { status: 409, message: /Cannot verify ownership/u });
+	await rm(artifact);
+	await rename(`${artifact}.original`, artifact);
+	const modified = Buffer.from(MP4);
+	modified[modified.length - 1] ^= 1;
+	await writeFile(artifact, modified);
+	await assert.rejects(resume(), { status: 409, message: /Cannot verify ownership/u });
+	await writeFile(artifact, MP4);
+	assert.equal((await resume()).phase, "succeeded");
 	assert.equal(resumed.isIdle(), true);
 	const completed = (await store.list()).find(record => record.id === accepted.id);
 	assert.equal(completed?.phase, "succeeded");
@@ -195,6 +252,190 @@ await test("persistent acceptance is required; an already published file survive
 	assert.equal(polls, 1);
 	assert.equal(downloads, 1);
 	assert.equal((await resumed.dispatch({ action: "cancel", cwd, id: accepted.id })).phase, "succeeded");
+});
+
+await test("a publication receipt written before a conflicting link cannot claim or replace the existing file", async t => {
+	const { cwd, dir, agent, actions } = await fixture(t);
+	await mkdir(dir, { mode: 0o700 });
+	const store = new TaskStore(dir);
+	const request = actions("publication conflict");
+	const output = path.dirname(getTaskStorePath(cwd));
+	const artifact = path.join(output, `${request.id}.mp4`);
+	const unrelated = Buffer.concat([MP4, Buffer.from("unrelated")]);
+	const originalWrite = store.write.bind(store);
+	let injectConflict = true;
+	t.mock.method(store, "write", async (record: TaskRecord) => {
+		await originalWrite(record);
+		if (injectConflict && record.phase === "downloading" && record.publication) {
+			injectConflict = false;
+			await writeFile(artifact, unrelated, { flag: "wx" });
+		}
+	});
+	const calls: string[] = [];
+	const fetch: typeof globalThis.fetch = async (input, options) => {
+		const url = String(input);
+		assert.equal(new URL(url).hostname, "video.example.test");
+		if (options?.method === "POST") {
+			calls.push("submit");
+			return Response.json({ output: { task_id: "test", task_status: "RUNNING" } });
+		}
+		if (url.endsWith(".mp4")) {
+			calls.push("download");
+			return new Response(MP4);
+		}
+		calls.push("poll");
+		return Response.json({ output: { task_id: "test", task_status: "SUCCEEDED", video_url: "https://video.example.test/output.mp4" } });
+	};
+	const create = (instance: string) => createScheduler({ agentDir: agent, instance, store, fetch, onIdle() {}, onStoreError(error) { assert.fail(String(error)); } });
+	const first = await create("before-link");
+	await first.dispatch(request);
+	await waitFor(async () => first.isIdle());
+	const interrupted = await store.findLocal(request.id);
+	assert.equal(interrupted?.phase, "needs_resume");
+	assert.ok(interrupted.publication);
+	assert.deepEqual(await readFile(artifact), unrelated);
+	assert.deepEqual(await readdir(output), [path.basename(artifact)]);
+
+	const resumed = await create("after-restart");
+	const resume = () => resumed.dispatch({ action: "resume", cwd, id: request.id });
+	await assert.rejects(resume(), { status: 409, message: /Cannot verify ownership/u });
+	assert.deepEqual(calls, ["submit", "poll", "download"]);
+	await rm(artifact);
+	assert.equal((await resume()).phase, "queued");
+	await waitFor(async () => resumed.isIdle());
+	assert.equal((await store.findLocal(request.id))?.phase, "succeeded");
+	assert.deepEqual(await readFile(artifact), MP4);
+	assert.deepEqual(calls, ["submit", "poll", "download", "poll", "download"]);
+});
+
+await test("an output filesystem without hard links fails before the paid POST", async t => {
+	const { cwd, dir, agent, actions } = await fixture(t);
+	const link = t.mock.method(fs, "link", async () => { throw Object.assign(new Error("unsupported"), { code: "ENOTSUP" }); });
+	syncBuiltinESMExports();
+	try {
+		const store = new TaskStore(dir);
+		const scheduler = await createScheduler({ agentDir: agent, instance: "no-link", store,
+			onIdle() {}, onStoreError(error) { assert.fail(String(error)); }, fetch: async () => {
+				assert.fail("provider must not be called before the publication preflight succeeds");
+			},
+		});
+		const accepted = await scheduler.dispatch(actions("must not charge"));
+		await waitFor(async () => scheduler.isIdle());
+		const receipt = await store.findLocal(accepted.id);
+		assert.equal(receipt?.phase, "failed");
+		assert.match(receipt!.detail!, /hard links.*ENOTSUP/u);
+		assert.equal(link.mock.callCount(), 1);
+		assert.deepEqual(await readdir(path.dirname(getTaskStorePath(cwd))), []);
+	} finally {
+		link.mock.restore();
+		syncBuiltinESMExports();
+	}
+});
+
+await test("replacement of the temporary file after proof is persisted cannot become the output", async t => {
+	const { cwd, dir, agent, actions } = await fixture(t);
+	const store = new TaskStore(dir);
+	const request = actions("changed temporary artifact");
+	const output = path.dirname(getTaskStorePath(cwd));
+	const artifact = path.join(output, `${request.id}.mp4`);
+	const originalWrite = store.write.bind(store);
+	let replaced = false;
+	t.mock.method(store, "write", async (record: TaskRecord) => {
+		await originalWrite(record);
+		if (replaced || record.phase !== "downloading" || !record.publication) return;
+		const temporary = (await readdir(output)).find(name => name.startsWith(`.${request.id}.mp4.`));
+		assert.ok(temporary);
+		const other = path.join(output, "replacement");
+		await writeFile(other, MP4); // 相同内容也不是已记录的文件身份。
+		await rename(other, path.join(output, temporary));
+		replaced = true;
+	});
+	const calls: string[] = [];
+	const scheduler = await createScheduler({ agentDir: agent, instance: "replaced-temp", store,
+		onIdle() {}, onStoreError(error) { assert.fail(String(error)); }, fetch: async (input, options) => {
+			if (options?.method === "POST") {
+				calls.push("submit");
+				return Response.json({ output: { task_id: "test", task_status: "RUNNING" } });
+			}
+			if (String(input).endsWith(".mp4")) {
+				calls.push("download");
+				return new Response(MP4);
+			}
+			calls.push("poll");
+			return Response.json({ output: { task_id: "test", task_status: "SUCCEEDED", video_url: "https://video.example.test/output.mp4" } });
+		},
+	});
+	await scheduler.dispatch(request);
+	await waitFor(async () => scheduler.isIdle());
+	assert.equal(replaced, true);
+	assert.equal((await store.findLocal(request.id))?.phase, "needs_resume");
+	await assert.rejects(stat(artifact), { code: "ENOENT" });
+	assert.deepEqual(calls, ["submit", "poll", "download"]);
+});
+
+await test("slow artifact verification is deduplicated and does not block another task's cancel", { timeout: 8000 }, async t => {
+	const { cwd, dir, agent, actions } = await fixture(t);
+	const store = new TaskStore(dir);
+	await store.initialize();
+	const interrupted = actions("already published");
+	let publication: VideoPublication | undefined;
+	const artifact = await downloadAndSaveVideo("https://video.example.test/output.mp4", {
+		cwd, provider: interrupted.providerId, model: interrupted.modelId, maxBytes: MP4.length,
+		artifact: { id: interrupted.id, async persist(proof) { publication = proof; } },
+		fetch: async () => new Response(MP4),
+	});
+	const now = Date.now();
+	await store.write({ ...interrupted, cwd: await realpath(cwd), intent: "0".repeat(64), instance: "previous",
+		remoteId: "published", phase: "needs_resume", createdAt: now, updatedAt: now, maxOutputBytes: MP4.length, publication });
+	const realOpen = fs.open;
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let reads = 0;
+	const open = t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+		if (args[0] === artifact.path) {
+			reads++;
+			entered.resolve();
+			await release.promise;
+		}
+		return realOpen(...args);
+	});
+	syncBuiltinESMExports();
+	try {
+		const calls: string[] = [];
+		const scheduler = await createScheduler({ agentDir: agent, instance: "slow-read", store,
+			onIdle() {}, onStoreError(error) { assert.fail(String(error)); }, fetch: async (input, options) => {
+				assert.ok(!String(input).includes("published"), "locally published result must not access the provider");
+				if (options?.method === "POST") {
+					calls.push("submit");
+					return Response.json({ output: { task_id: "another", task_status: "RUNNING" } });
+				}
+				assert.ok(String(input).endsWith("/another"));
+				return new Promise((_, reject) => options!.signal!.addEventListener("abort", () => reject(options!.signal!.reason), { once: true }));
+			},
+		});
+		const recover = { action: "resume", cwd, id: interrupted.id } as const;
+		const first = scheduler.dispatch(recover);
+		void first.catch(() => {});
+		await entered.promise;
+		const duplicate = scheduler.dispatch(recover);
+		void duplicate.catch(() => {});
+		try {
+			const other = await scheduler.dispatch(actions("another task"));
+			await waitFor(async () => (await store.findLocal(other.id))?.phase === "running");
+			const cancelled = await scheduler.dispatch({ action: "cancel", cwd, id: other.id });
+			assert.equal(cancelled.cancelRequested, true);
+			assert.equal((await store.findLocal(interrupted.id))?.phase, "needs_resume");
+			assert.equal(reads, 1);
+			assert.deepEqual(calls, ["submit"]);
+		} finally { release.resolve(); }
+		for (const receipt of await Promise.all([first, duplicate])) assert.equal(receipt.phase, "succeeded");
+		assert.equal(reads, 1);
+		await waitFor(async () => scheduler.isIdle());
+	} finally {
+		release.resolve();
+		open.mock.restore();
+		syncBuiltinESMExports();
+	}
 });
 
 await test("Windows task state replacement retries only the local rename and preserves permanent failures", async () => {

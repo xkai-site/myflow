@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, type BigIntStats } from "node:fs";
+import { link, lstat, mkdir, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { requireHttpsUrl } from "./http.ts";
-import type { InputImage, SavedVideo, VideoModelConfig } from "./types.ts";
+import type { InputImage, SavedVideo, VideoModelConfig, VideoPublication } from "./types.ts";
 
 export interface DetectedImage {
 	mimeType: "image/jpeg" | "image/png" | "image/webp";
@@ -86,7 +86,7 @@ export async function downloadAndSaveVideo(
 		provider: string;
 		model: string;
 		maxBytes: number;
-		artifactId?: string;
+		artifact?: { id: string; persist(publication: VideoPublication): Promise<void> };
 		signal?: AbortSignal;
 		fetch?: typeof globalThis.fetch;
 	},
@@ -94,7 +94,8 @@ export async function downloadAndSaveVideo(
 	const outputDirectory = path.resolve(options.cwd, ".pi", "generated-videos");
 	await ensureSafeOutputDirectory(options.cwd, outputDirectory);
 	const timestamp = new Date().toISOString().replace(/[:.]/gu, "-");
-	const filename = options.artifactId ? artifactName(options.artifactId)
+	const { artifact } = options;
+	const filename = artifact ? artifactName(artifact.id)
 		: `${timestamp}-${safeSlug(options.provider)}-${safeSlug(options.model)}-${randomUUID().slice(0, 8)}.mp4`;
 	const finalPath = path.join(outputDirectory, filename);
 	const temporaryPath = path.join(outputDirectory, `.${filename}.${randomUUID()}.tmp`);
@@ -111,6 +112,8 @@ export async function downloadAndSaveVideo(
 		const file = await open(temporaryPath, "wx", 0o600);
 		let total = 0;
 		let signature = Buffer.alloc(0);
+		let verified: { stat: BigIntStats; proof: VideoPublication } | undefined;
+		const hash = artifact && createHash("sha256");
 		try {
 			while (true) {
 				options.signal?.throwIfAborted();
@@ -120,16 +123,39 @@ export async function downloadAndSaveVideo(
 				if (total > options.maxBytes) throw new Error("Generated video exceeds the configured size limit");
 				if (signature.length < 32) signature = Buffer.concat([signature, chunk.value.subarray(0, 32 - signature.length)]);
 				await writeVideoChunk(file, chunk.value);
+				hash?.update(chunk.value);
 			}
 			if (!detectMp4(signature)) throw new Error("Generated video is not an MP4 file");
 			if (contentLength !== null && !response.headers.get("content-encoding") && total !== Number(contentLength)) {
 				throw new Error("Generated video size does not match Content-Length");
 			}
 			await file.sync();
+			options.signal?.throwIfAborted();
+			if (artifact && hash) {
+				// 先将已校验的文件身份写入任务记录；崩溃后只认领同一文件，不认领同名文件。
+				const stat = await file.stat({ bigint: true });
+				const proof = { fileId: publicationFileId(stat), bytes: total, sha256: hash.digest("hex") };
+				verified = { stat, proof };
+				await artifact.persist(proof);
+			}
 		} finally {
 			await file.close();
 		}
 		options.signal?.throwIfAborted();
+		if (artifact && verified) {
+			// 证据写入期间路径可能被替换。发布前检查来源，链接后再次核对实际产物。
+			const { stat, proof } = verified;
+			const source = await lstat(temporaryPath, { bigint: true });
+			if (!matchesPublication(source, options.maxBytes, proof) || source.mtimeNs !== stat.mtimeNs || source.ctimeNs !== stat.ctimeNs) {
+				throw new Error("Video download changed before publication");
+			}
+			options.signal?.throwIfAborted();
+			// 硬链接原子发布，若目标已存在则失败，不会覆盖。
+			await link(temporaryPath, finalPath);
+			const saved = await findPublishedVideo(options.cwd, artifact.id, options.maxBytes, proof, options.signal);
+			if (!saved || saved === "conflict") throw new Error("Video publication could not be verified");
+			return saved;
+		}
 		await rename(temporaryPath, finalPath);
 		return { path: finalPath, mimeType: "video/mp4", bytes: total };
 	} finally {
@@ -155,19 +181,35 @@ function artifactName(id: string): string {
 	return `${id}.mp4`;
 }
 
-export async function findPublishedVideo(cwd: string, artifactId: string, maxBytes: number): Promise<SavedVideo | undefined> {
+function publicationFileId(stats: BigIntStats): string {
+	return `${stats.dev}:${stats.ino}:${stats.birthtimeNs}`;
+}
+
+function matchesPublication(stats: BigIntStats, maxBytes: number, proof: VideoPublication): boolean {
+	return stats.isFile() && stats.ino !== 0n && Number.isSafeInteger(proof.bytes) && proof.bytes >= 12 &&
+		proof.bytes <= maxBytes && stats.size === BigInt(proof.bytes) && publicationFileId(stats) === proof.fileId;
+}
+
+export async function findPublishedVideo(
+	cwd: string, artifactId: string, maxBytes: number, proof: VideoPublication | undefined, signal?: AbortSignal,
+): Promise<SavedVideo | "conflict" | undefined> {
 	const outputDirectory = path.resolve(cwd, ".pi", "generated-videos");
 	const published = path.join(outputDirectory, artifactName(artifactId));
 	try {
-		const stats = await lstat(published);
-		if (!stats.isFile() || stats.size > maxBytes) return undefined;
+		signal?.throwIfAborted();
+		const stats = await lstat(published, { bigint: true });
+		if (!proof || !/^[0-9a-f]{64}$/u.test(proof.sha256) || !matchesPublication(stats, maxBytes, proof)) return "conflict";
 		await ensureSafeOutputDirectory(cwd, outputDirectory);
-		const file = await open(published, "r");
+		const file = await open(published, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
 		try {
-			const signature = Buffer.alloc(32);
-			const { bytesRead } = await file.read(signature);
-			if (!detectMp4(signature.subarray(0, bytesRead))) return undefined;
-			return { path: published, mimeType: "video/mp4", bytes: stats.size };
+			const before = await file.stat({ bigint: true });
+			if (!matchesPublication(before, maxBytes, proof)) return "conflict";
+			const hash = createHash("sha256");
+			for await (const chunk of file.createReadStream({ start: 0, end: proof.bytes - 1, autoClose: false, signal })) hash.update(chunk);
+			const after = await lstat(published, { bigint: true });
+			if (hash.digest("hex") !== proof.sha256 || !matchesPublication(after, maxBytes, proof) ||
+				after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) return "conflict";
+			return { path: published, mimeType: "video/mp4", bytes: proof.bytes };
 		} finally {
 			await file.close();
 		}
@@ -208,6 +250,29 @@ export function isGeneratedVideoPath(filePath: string): boolean {
 		path.basename(path.dirname(path.dirname(normalized))).toLowerCase() === ".pi" &&
 		path.extname(normalized).toLowerCase() === ".mp4"
 	);
+}
+
+export async function preflightVideoPublication(cwd: string): Promise<void> {
+	const outputDirectory = path.resolve(cwd, ".pi", "generated-videos");
+	await ensureSafeOutputDirectory(cwd, outputDirectory);
+	const probe = await mkdtemp(path.join(outputDirectory, ".publish-"));
+	try {
+		const source = path.join(probe, "source");
+		const target = path.join(probe, "target");
+		await writeFile(source, "", { flag: "wx", mode: 0o600 });
+		try {
+			await link(source, target);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			throw new Error(`Video output directory must support creating hard links${code ? ` (${code})` : ""}`);
+		}
+		const [original, linked] = await Promise.all([lstat(source, { bigint: true }), lstat(target, { bigint: true })]);
+		if (original.ino === 0n || publicationFileId(original) !== publicationFileId(linked)) {
+			throw new Error("Video output directory does not provide a stable hard-link file identity");
+		}
+	} finally {
+		await rm(probe, { recursive: true, force: true });
+	}
 }
 
 export async function ensureSafeOutputDirectory(cwd: string, outputDirectory: string): Promise<void> {

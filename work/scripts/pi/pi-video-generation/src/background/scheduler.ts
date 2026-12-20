@@ -5,13 +5,12 @@ import { getVideoConfigPath, isProviderConfigured, readVideoConfig } from "../co
 import { sanitizeError } from "../http.ts";
 import { findStoredTask } from "../task-store.ts";
 import type { SavedVideo, VideoProviderConfig } from "../types.ts";
-import { downloadAndSaveVideo, ensureSafeOutputDirectory, findPublishedVideo, loadInputImages } from "../video-files.ts";
-import path from "node:path";
+import { downloadAndSaveVideo, findPublishedVideo, loadInputImages, preflightVideoPublication } from "../video-files.ts";
 import {
 	digest, isActive, MAX_ACTIVE_TASKS, MAX_QUEUE_AGE_MS, MAX_QUEUED_TASKS, MAX_REFERENCE_BYTES, MAX_RETAINED_TASKS,
 	newTaskId, REMOTE_ID, RequestError, validNewId, type SubmitVideo, type TaskRecord, type VideoAction,
 } from "./protocol.ts";
-import { projected, TaskStore } from "./state.ts";
+import { locateTask, projected, TaskStore } from "./state.ts";
 
 interface Job {
 	id: string;
@@ -47,6 +46,7 @@ export async function createScheduler({ agentDir, instance, store, onIdle, onSto
 	const records = new Map((await store.list()).map(record => [record.id, record]));
 	await store.prune(records, instance, Date.now());
 	const jobs = new Map<string, Job>();
+	const recoveries = new Map<string, Promise<TaskRecord>>();
 	const waiting: Job[] = [];
 	let active = 0;
 	let failedStore = false;
@@ -101,7 +101,7 @@ export async function createScheduler({ agentDir, instance, store, onIdle, onSto
 					if (config.version !== job.configuration) throw new Error("Video model configuration changed after acceptance");
 					provider = config.provider;
 					const images = await loadInputImages(started.cwd, job.request!.images, config.model, MAX_REFERENCE_BYTES, stop);
-					await ensureSafeOutputDirectory(started.cwd, path.resolve(started.cwd, ".pi", "generated-videos"));
+					await preflightVideoPublication(started.cwd);
 					stop.throwIfAborted();
 					await change(job.id, { phase: "submitting", endpoint: endpointOf(provider), maxOutputBytes: provider.maxOutputBytes });
 					stop.throwIfAborted();
@@ -130,8 +130,10 @@ export async function createScheduler({ agentDir, instance, store, onIdle, onSto
 			await change(job.id, { phase: "downloading", maxOutputBytes: provider!.maxOutputBytes });
 			const saved = await downloadLane(() => downloadAndSaveVideo(completed.videoUrl, {
 				cwd: started.cwd, provider: started.providerId, model: started.modelId, maxBytes: provider!.maxOutputBytes,
-				artifactId: job.id, signal: AbortSignal.any([stop, AbortSignal.timeout(120_000)]), fetch,
+				artifact: { id: job.id, persist: async publication => { await change(job.id, { publication }); } },
+				signal: AbortSignal.any([stop, AbortSignal.timeout(120_000)]), fetch,
 			}));
+			stop.throwIfAborted();
 			await change(job.id, { phase: "succeeded", entry: finishedEntry(records.get(job.id)!, saved), detail: undefined });
 		} catch (error) {
 			const current = records.get(job.id)!;
@@ -166,7 +168,7 @@ export async function createScheduler({ agentDir, instance, store, onIdle, onSto
 				pump();
 			}));
 		}
-		if (!jobs.size) onIdle();
+		if (isIdle()) onIdle();
 	}
 
 	function enqueue(record: TaskRecord, request?: SubmitVideo, configuration?: string): void {
@@ -193,10 +195,14 @@ export async function createScheduler({ agentDir, instance, store, onIdle, onSto
 		return projected(requested, instance);
 	}
 
-	function checkAdmission(): void {
+	function isIdle(): boolean {
+		return jobs.size === 0 && recoveries.size === 0;
+	}
+
+	function checkAdmission(reserved = 0): void {
 		if (draining) throw new RequestError("Video executor is draining; no new tasks accepted", 503);
 		if (failedStore) throw new RequestError("Video task store is not writable; no new tasks accepted", 503);
-		if (jobs.size >= MAX_ACTIVE_TASKS + MAX_QUEUED_TASKS) throw new RequestError("Video queue is full", 429);
+		if (jobs.size + recoveries.size - reserved >= MAX_ACTIVE_TASKS + MAX_QUEUED_TASKS) throw new RequestError("Video queue is full", 429);
 	}
 
 	async function checkRetention(): Promise<void> {
@@ -204,16 +210,41 @@ export async function createScheduler({ agentDir, instance, store, onIdle, onSto
 		if (records.size >= MAX_RETAINED_TASKS) throw new RequestError("Video task retention limit reached", 429);
 	}
 
-	async function dispatch(input: VideoAction): Promise<TaskRecord> {
+	async function queueResume(record: TaskRecord): Promise<TaskRecord> {
+		const { provider } = await configuration(record);
+		if (record.endpoint && record.endpoint !== endpointOf(provider)) throw new RequestError("Original video provider endpoint changed", 409);
+		const resumed = await write({ ...record, instance, phase: "queued", cancelRequested: undefined, detail: undefined, updatedAt: Date.now(), endpoint: endpointOf(provider) });
+		enqueue(resumed);
+		return resumed;
+	}
+
+	function recover(record: TaskRecord): Promise<TaskRecord> {
+		// 数 GiB 的文件校验不能占住全局状态队列；重复 resume 共享同一次校验。
+		const lookup = findPublishedVideo(record.cwd, record.id, record.maxOutputBytes ?? 0, record.publication);
+		const receipt = lookup.then(published => mutate(async () => {
+			if (records.get(record.id) !== record) throw new RequestError("Video task changed during recovery; check its current status", 409);
+			if (published === "conflict") throw new RequestError(`Cannot verify ownership of ${record.id}.mp4; move the existing file before resuming`, 409);
+			if (published) return write({ ...record, instance, phase: "succeeded", cancelRequested: undefined,
+				detail: undefined, updatedAt: Date.now(), entry: finishedEntry(record, published) });
+			checkAdmission(1); // 恢复请求已占一个队列名额，不能在 drain 之后才入队。
+			return queueResume(record);
+		})).finally(() => {
+			recoveries.delete(record.id);
+			if (isIdle()) onIdle();
+		});
+		recoveries.set(record.id, receipt);
+		return receipt;
+	}
+
+	async function dispatch(input: VideoAction): Promise<TaskRecord | { receipt: Promise<TaskRecord> }> {
 		const cwd = await realpath(input.cwd);
 		if (!(await stat(cwd)).isDirectory()) throw new RequestError("Project path must be a directory");
-		const byId = records.get(input.id);
-		const owned = byId?.cwd === cwd ? byId : undefined;
 		if (input.action === "submit") {
 			const request = { ...input, cwd };
 			const intent = digest(request);
+			const byId = records.get(input.id);
 			if (byId) {
-				if (byId.intent !== intent || !owned) throw new RequestError("This request ID already belongs to a different intent", 409);
+				if (byId.intent !== intent || byId.cwd !== cwd) throw new RequestError("This request ID already belongs to a different intent", 409);
 				return projected(byId, instance);
 			}
 			if (!validNewId(input.id)) throw new RequestError("The request ID expired; check the task list before starting another request", 409);
@@ -230,36 +261,36 @@ export async function createScheduler({ agentDir, instance, store, onIdle, onSto
 			enqueue(record, request, version);
 			return record;
 		}
-		const selected = owned ?? Array.from(records.values()).find(record => record.cwd === cwd && record.remoteId === input.id);
+		const match = locateTask(records.values(), cwd, input.id);
+		if (match?.ambiguous) throw new RequestError("Provider task ID matches multiple video tasks; use a local task ID", 409);
+		const selected = match?.record;
 		if (input.action === "cancel") {
 			if (!selected) throw new RequestError("No such video task in this project", 404);
 			return cancel(selected);
 		}
-		if (selected && (jobs.has(selected.id) || ["succeeded", "cancelled", "failed"].includes(selected.phase))) return projected(selected, instance);
+		if (selected) {
+			const pending = recoveries.get(selected.id);
+			if (pending) return { receipt: pending };
+			if (jobs.has(selected.id) || ["succeeded", "cancelled", "failed"].includes(selected.phase)) return projected(selected, instance);
+			checkAdmission();
+			if (!selected.remoteId) throw new RequestError("No remote task ID is known; verify the provider console", 409);
+			// 用普通对象返回异步回执，避免 mutate 等待校验完成。
+			return { receipt: recover(selected) };
+		}
 		checkAdmission();
-		let record = selected;
-		if (!record) {
-			await checkRetention();
-			const legacy = await findStoredTask(cwd, input.id);
-			if (!legacy) throw new RequestError("No such video task in this project", 404);
-			const { taskId: remoteId, providerId, modelId, task, parameters, createdAt } = legacy;
-			record = { id: newTaskId(), instance, cwd, intent: digest([cwd, remoteId]), phase: "queued", createdAt,
-				updatedAt: Date.now(), remoteId, providerId, modelId, task, parameters };
-		}
-		if (!record.remoteId) throw new RequestError("No remote task ID is known; verify the provider console", 409);
-		// A rename can complete before the final state write fails. Reconcile without credentials or provider I/O.
-		if (record.maxOutputBytes) {
-			const published = await findPublishedVideo(cwd, record.id, record.maxOutputBytes);
-			if (published) return write({ ...record, instance, phase: "succeeded", cancelRequested: undefined,
-				detail: undefined, updatedAt: Date.now(), entry: finishedEntry(record, published) });
-		}
-		const { provider } = await configuration(record);
-		if (record.endpoint && record.endpoint !== endpointOf(provider)) throw new RequestError("Original video provider endpoint changed", 409);
-		const resumed = await write({ ...record, instance, phase: "queued", cancelRequested: undefined, detail: undefined, updatedAt: Date.now(), endpoint: endpointOf(provider) });
-		enqueue(resumed);
-		return resumed;
+		await checkRetention();
+		const legacy = await findStoredTask(cwd, input.id);
+		if (!legacy) throw new RequestError("No such video task in this project", 404);
+		const { taskId: remoteId, providerId, modelId, task, parameters, createdAt } = legacy;
+		return queueResume({ id: newTaskId(), instance, cwd, intent: digest([cwd, remoteId]), phase: "queued", createdAt,
+			updatedAt: Date.now(), remoteId, providerId, modelId, task, parameters });
 	}
 
-	return { dispatch: (input: VideoAction) => mutate(() => dispatch(input)), isIdle: () => jobs.size === 0,
-		isDraining: () => draining, drain: () => mutate(async () => { draining = true; }) };
+	return {
+		async dispatch(input: VideoAction): Promise<TaskRecord> {
+			const result = await mutate(() => dispatch(input));
+			return "receipt" in result ? result.receipt : result;
+		},
+		isIdle, isDraining: () => draining, drain: () => mutate(async () => { draining = true; }),
+	};
 }

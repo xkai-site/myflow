@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { findStoredTask, listStoredTasks } from "../task-store.ts";
 import type { StoredVideoTask } from "../types.ts";
 import { MAX_MESSAGE_BYTES, PROTOCOL, RequestError, type ControlRequest, type Endpoint, type TaskRecord, type VideoAction } from "./protocol.ts";
-import { backgroundDir, projected, readEndpoint, TaskStore } from "./state.ts";
+import { backgroundDir, locateTask, projected, readEndpoint, TaskStore } from "./state.ts";
 
 const ENTRY = fileURLToPath(new URL("./entry.ts", import.meta.url));
 const startups = new Map<string, Promise<Endpoint>>();
@@ -109,33 +109,30 @@ async function taskReader(profile: string, project: string) {
 	const cwd = await realpath(project);
 	const dir = backgroundDir(profile);
 	const instance = (await discover(dir))?.instance;
-	const store = new TaskStore(dir);
-	return {
-		cwd,
-		async local(id: string) {
-			const record = await store.findLocal(id);
-			if (record?.cwd === cwd) return projected(record, instance);
-		},
-		async list() {
-			return (await store.list()).filter(record => record.cwd === cwd)
-				.map(record => projected(record, instance)).sort((a, b) => b.createdAt - a.createdAt);
-		},
-	};
+	return { cwd, instance, store: new TaskStore(dir) };
+}
+
+export async function lookupVideoTaskStatus(profile: string, project: string, id: string): Promise<{
+	record: TaskRecord | StoredVideoTask | undefined;
+	ambiguous: boolean;
+}> {
+	const { cwd, instance, store } = await taskReader(profile, project);
+	const local = await store.findLocal(id);
+	// A direct local hit must not read unrelated receipts or legacy history.
+	const match = (local && locateTask([local], cwd, id)) ?? locateTask(await store.list(), cwd, id);
+	if (match) return { record: projected(match.record, instance), ambiguous: match.ambiguous };
+	return { record: await findStoredTask(cwd, id), ambiguous: false };
 }
 
 export async function videoTaskStatus(profile: string, project: string, id: string): Promise<TaskRecord | StoredVideoTask | undefined> {
-	const reader = await taskReader(profile, project);
-	const local = await reader.local(id);
-	if (local) return local;
-	// Provider IDs can look like local IDs. Prefer this project's local ID, even if it appeared during the scan.
-	const tasks = await reader.list();
-	return tasks.find(record => record.id === id) ?? tasks.find(record => record.remoteId === id) ?? findStoredTask(reader.cwd, id);
+	return (await lookupVideoTaskStatus(profile, project, id)).record;
 }
 
 export async function videoTaskSnapshot(profile: string, project: string): Promise<{ tasks: TaskRecord[]; legacy: StoredVideoTask[] }> {
-	const reader = await taskReader(profile, project);
-	const tasks = await reader.list();
+	const { cwd, instance, store } = await taskReader(profile, project);
+	const tasks = (await store.list()).filter(record => record.cwd === cwd)
+		.map(record => projected(record, instance)).sort((a, b) => b.createdAt - a.createdAt);
 	const tracked = new Set(tasks.map(record => record.remoteId));
-	const legacy = (await listStoredTasks(reader.cwd)).filter(record => !tracked.has(record.taskId));
+	const legacy = (await listStoredTasks(cwd)).filter(record => !tracked.has(record.taskId));
 	return { tasks, legacy };
 }

@@ -52,6 +52,7 @@ export function parseVideoCommand(text: string): ParsedVideoCommand {
 			continue;
 		}
 		if (parseOptions && (token === "--model" || token.startsWith("--model="))) {
+			if (model !== undefined) throw new Error("Duplicate --model");
 			model = optionValue(token, "--model", tokens, () => ++index);
 			continue;
 		}
@@ -158,8 +159,9 @@ function emptyGenerateCommand(): ParsedVideoCommand {
 }
 
 function optionValue(token: string, name: string, tokens: Token[], advance: () => number): string {
-	const value = token === name ? tokens[advance()]?.value : token.slice(name.length + 1);
-	if (!value) throw new Error(`${name} requires a value`);
+	const separate = token === name;
+	const value = separate ? tokens[advance()]?.value : token.slice(name.length + 1);
+	if (!value || (separate && value.startsWith("--"))) throw new Error(`${name} requires a value`);
 	return value;
 }
 

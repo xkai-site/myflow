@@ -138,6 +138,12 @@ export interface SavedVideo {
 	bytes: number;
 }
 
+export interface VideoPublication {
+	fileId: string;
+	bytes: number;
+	sha256: string;
+}
+
 export interface GeneratedVideoEntryData {
 	provider: string;
 	model: string;

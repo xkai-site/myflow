@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
-import type { GeneratedVideoEntryData, VideoTaskType } from "../types.ts";
+import type { GeneratedVideoEntryData, VideoPublication, VideoTaskType } from "../types.ts";
 
 export const PROTOCOL = 1;
 export const MAX_MESSAGE_BYTES = 128 * 1024;
@@ -29,6 +29,7 @@ export interface TaskRecord {
 	cancelRequested?: boolean;
 	endpoint?: string;
 	maxOutputBytes?: number;
+	publication?: VideoPublication;
 	detail?: string;
 	entry?: GeneratedVideoEntryData;
 }
