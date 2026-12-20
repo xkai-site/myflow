@@ -43,70 +43,66 @@ export function parseImageCommand(text: string, config: ImageConfig): ParsedImag
 			help = true;
 			continue;
 		}
-		if (parseOptions && (token === "--request-id" || token.startsWith("--request-id="))) {
-			if (requestId !== undefined) throw new Error("--request-id must not be repeated");
-			requestId = token === "--request-id" ? tokens[++index]?.value : token.slice("--request-id=".length);
-			if (!requestId || requestId.startsWith("--")) throw new Error("--request-id requires a value");
+		if (!parseOptions || !token.startsWith("--")) {
+			prompt.push(token);
 			continue;
 		}
-		if (parseOptions && (token === "--size" || token.startsWith("--size="))) {
-			const value = token === "--size" ? tokens[++index]?.value : token.slice("--size=".length);
-			if (!value) throw new Error("--size requires a value");
-			size = value;
-			continue;
-		}
-		if (parseOptions && (token === "--quality" || token.startsWith("--quality="))) {
-			const value = token === "--quality" ? tokens[++index]?.value : token.slice("--quality=".length);
-			if (!value) throw new Error("--quality requires a value");
-			quality = value;
-			continue;
-		}
-		if (parseOptions && (token === "--complexity" || token.startsWith("--complexity="))) {
-			const value = token === "--complexity" ? tokens[++index]?.value : token.slice("--complexity=".length);
-			if (!value) throw new Error("--complexity requires a value");
-			complexity = value;
-			continue;
-		}
-		if (parseOptions && (token === "--format" || token.startsWith("--format="))) {
-			if (outputFormat !== undefined) throw new Error("--format must not be repeated");
-			const value = token === "--format" ? tokens[++index]?.value : token.slice("--format=".length);
-			if (!value || value.startsWith("--")) throw new Error("--format requires a value");
-			outputFormat = value;
-			continue;
-		}
-		if (parseOptions && (token === "--background" || token.startsWith("--background="))) {
-			if (background !== undefined) throw new Error("--background must not be repeated");
-			const value = token === "--background" ? tokens[++index]?.value : token.slice("--background=".length);
-			if (!value || value.startsWith("--")) throw new Error("--background requires a value");
-			background = value;
-			continue;
-		}
-		if (parseOptions && ["--frame-count", "--frame-duration-ms"].some((flag) => token === flag || token.startsWith(`${flag}=`))) {
-			const flag = token.split("=", 1)[0];
-			const key = flag === "--frame-count" ? "frameCount" : "frameDurationMs";
-			if (animation[key] !== undefined) throw new Error(`${flag} must not be repeated`);
-			const value = token === flag ? tokens[++index]?.value : token.slice(flag.length + 1);
-			if (!value || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error(`${flag} requires an integer value`);
-			animation[key] = Number(value);
-			continue;
-		}
-		if (parseOptions && ["--markup", "--image"].some((flag) => token === flag || token.startsWith(`${flag}=`))) {
-			const flag = token.split("=", 1)[0];
-			const value = token === flag ? tokens[++index]?.value : token.slice(flag.length + 1);
-			if (!value?.trim() || value.startsWith("--")) throw new Error(`${flag} requires a file path`);
-			if (flag === "--markup") {
-				if (markupPath !== undefined) throw new Error("--markup must not be repeated");
-				markupPath = value;
-			} else {
-				if (referencePaths.length >= 100) throw new Error("Too many reference image paths");
-				referencePaths.push(value);
+
+		const flag = token.split("=", 1)[0];
+		const takeValue = (requirement = "a value"): string => {
+			const separate = token === flag;
+			const value = separate ? tokens[index + 1]?.value : token.slice(flag.length + 1);
+			if (!value?.trim() || value.startsWith("--") || (separate && value === "-h")) {
+				throw new Error(`${flag} requires ${requirement}`);
 			}
-			continue;
+			if (separate) index++;
+			return value;
+		};
+		switch (flag) {
+			case "--request-id":
+				if (requestId !== undefined) throw new Error(`${flag} must not be repeated`);
+				requestId = takeValue();
+				break;
+			case "--size":
+				if (size !== undefined) throw new Error(`${flag} must not be repeated`);
+				size = takeValue();
+				break;
+			case "--quality":
+				if (quality !== undefined) throw new Error(`${flag} must not be repeated`);
+				quality = takeValue();
+				break;
+			case "--complexity":
+				if (complexity !== undefined) throw new Error(`${flag} must not be repeated`);
+				complexity = takeValue();
+				break;
+			case "--format":
+				if (outputFormat !== undefined) throw new Error(`${flag} must not be repeated`);
+				outputFormat = takeValue();
+				break;
+			case "--background":
+				if (background !== undefined) throw new Error(`${flag} must not be repeated`);
+				background = takeValue();
+				break;
+			case "--frame-count":
+			case "--frame-duration-ms": {
+				const key = flag === "--frame-count" ? "frameCount" : "frameDurationMs";
+				if (animation[key] !== undefined) throw new Error(`${flag} must not be repeated`);
+				const value = takeValue("an integer value");
+				if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error(`${flag} requires an integer value`);
+				animation[key] = Number(value);
+				break;
+			}
+			case "--markup":
+				if (markupPath !== undefined) throw new Error(`${flag} must not be repeated`);
+				markupPath = takeValue("a file path");
+				break;
+			case "--image":
+				if (referencePaths.length >= 100) throw new Error("Too many reference image paths");
+				referencePaths.push(takeValue("a file path"));
+				break;
+			default:
+				throw new Error("Unknown /image option; use /image --help");
 		}
-		if (parseOptions && token.startsWith("--")) {
-			throw new Error("Unknown /image option; use /image --help");
-		}
-		prompt.push(token);
 	}
 
 	return { modelKey, ...(requestId !== undefined ? { requestId } : {}), prompt: prompt.join(" ").trim(), size, quality, complexity, outputFormat, background, ...animation,
@@ -166,7 +162,7 @@ export function usageText(config?: ImageConfig): string {
 		"非交互/RPC 提交仅返回任务 ID。使用 /image tasks、/image status ID 或 /image cancel ID。",
 		"RPC 可先用 /image request-id 领取 ID，再用 --request-id 提交或重传同一意图。",
 		"非交互/RPC：/image [model-key] [--request-id ID] [--size VALUE] [--quality VALUE] [--complexity VALUE] [--format VALUE] [--background VALUE] [--image PATH ...] [--markup PATH] [--] <prompt>",
-		"支持时可选 --format png|jpeg|webp（默认 png）、--background auto|opaque|transparent（默认 auto）；transparent 与 jpeg 不兼容。新参数不可重复，支持 --option=value。",
+		"支持时可选 --format png|jpeg|webp（默认 png）、--background auto|opaque|transparent（默认 auto）；transparent 与 jpeg 不兼容。单值选项不可重复，支持 --option=value。",
 		"格式按真实字节校验，与请求或服务端声明不符则不保存、不重试。透明背景是请求意图，不代表已验证存在透明像素。Codex 新参数尚未在线验证。",
 		"高级能力默认关闭，Codex 尚未在线验证。可按模型显式开启实验性 GIF、SVG 或 Markup；Streaming 只有独立离线适配器，不开放生产入口。",
 		"实验 SVG：--format svg，仅生成，安全静态 XML 校验后保存原文件，不支持编辑、流式、压缩或自选作者模型。",

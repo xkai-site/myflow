@@ -99,6 +99,29 @@ test("GPT Image 2.6 complexity defaults and explicit values reach both request e
 	assert.equal(parseImageCommand("/image -- --complexity=low", config).prompt, "--complexity=low");
 });
 
+test("value options reject missing values without consuming the next flag or delimiter", () => {
+	for (const flag of ["--request-id", "--size", "--quality", "--complexity", "--format", "--background", "--frame-count", "--frame-duration-ms", "--image", "--markup"]) {
+		for (const suffix of ["", "=", " --request-id ID --quality high -- cat", " -- cat", " -h"]) {
+			assert.throws(() => parseImageCommand(`/image openai ${flag}${suffix}`, config), { message: new RegExp(`^${flag} requires `) });
+		}
+	}
+});
+
+test("single-value options cannot repeat, while reference paths and literal prompt options are preserved", () => {
+	for (const [flag, value] of Object.entries({
+		"--request-id": "ID", "--size": "auto", "--quality": "high", "--complexity": "low", "--format": "png",
+		"--background": "opaque", "--frame-count": "2", "--frame-duration-ms": "200", "--markup": "layer.png",
+	})) {
+		assert.throws(() => parseImageCommand(`/image openai ${flag} ${value} ${flag}=${value} -- cat`, config),
+			{ message: new RegExp(`^${flag} must not be repeated$`) });
+	}
+	const parsed = parseImageCommand('/image openai --request-id ID --quality=high --image "first image.png" --image=second.png -- --request-id literal --quality low --', config);
+	assert.equal(parsed.requestId, "ID");
+	assert.equal(parsed.quality, "high");
+	assert.deepEqual(parsed.referencePaths, ["first image.png", "second.png"]);
+	assert.equal(parsed.prompt, "--request-id literal --quality low --");
+});
+
 test("help describes the wizard, positioning, configured defaults and RPC complexity", () => {
 	const help = usageText(config);
 	for (const model of config.models) {

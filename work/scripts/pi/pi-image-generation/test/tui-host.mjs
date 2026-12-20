@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { imageFixtures } from './image-fixtures.ts';
-import { mkdir, writeFile, rm, readdir } from 'node:fs/promises';
+import fs, { mkdir, writeFile, rm, readdir } from 'node:fs/promises';
 import { runLifecycleHostChecks } from './lifecycle-host.mjs';
 import { runNativeHostChecks } from './native-host.mjs';
 import { runAdvancedHostChecks } from './advanced-host.mjs';
@@ -596,6 +597,35 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    if(event==='shutdown')assert.deepEqual(h.notices,[]);
   });
 
+  await t.test('only user and RPC image input is handled, including attached images', async test=>{
+   const submissions=[];
+   const task={id:newImageTaskId(),phase:'cancelled'};
+   const h=await harness({controller:{
+    async submit(_agent,_cwd,command,images){
+     submissions.push({prompt:command.prompt,images,modelKey:command.modelKey});
+     return task;
+    },
+    status:async()=>task,
+   }});
+   test.after(h.shutdown);
+   const images=[{type:'image',...imageFixtures.png}];
+   const event={type:'input',text:'/image openai -- cat',images};
+   assert.deepEqual(await h.input({...event,source:'extension'},h.ctx),{action:'continue'});
+   assert.deepEqual(submissions,[]);
+   assert.deepEqual(h.notices,[]);
+   assert.deepEqual(h.entries,[]);
+
+   assert.deepEqual(await h.input({...event,source:'interactive'},h.ctx),{action:'handled'});
+   const rpc={...h.ctx,mode:'rpc'};
+   assert.deepEqual(await h.input({...event,source:'rpc',images:undefined},rpc),{action:'handled'});
+   await h.handler('openai -- registered',rpc);
+   assert.deepEqual(submissions,[
+    {prompt:'cat',images,modelKey:'openai'},
+    {prompt:'cat',images:[],modelKey:'openai'},
+    {prompt:'registered',images:[],modelKey:'openai'},
+   ]);
+  });
+
   for(const phase of ['failed','submission_unknown']) await t.test(`background ${phase} is shown once as a TUI error without resubmission`, {timeout:5000},async test=>{
    const id=newImageTaskId();
    const task={id,cwd:dir,phase:'accepted'};
@@ -627,6 +657,39 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    assert.deepEqual(h.entries,[]);
    assert.equal(submissions,1);
    assert.deepEqual(statusIds,[id]);
+  });
+
+  await t.test('artifact lookup EACCES preserves the unknown submission status without publishing history', async test=>{
+   const cwd=path.join(dir,'artifact-eacces');
+   const outputDir=path.join(cwd,'.pi','generated-images');
+   await mkdir(outputDir,{recursive:true});
+   const opendir=fs.opendir;
+   const lookup=test.mock.method(fs,'opendir',async (file,...args)=>{
+    if(file===outputDir)throw Object.assign(new Error('fixture permission denied'),{code:'EACCES'});
+    return opendir(file,...args);
+   });
+   syncBuiltinESMExports();
+   test.after(()=>{
+    lookup.mock.restore();
+    syncBuiltinESMExports();
+   });
+
+   const id=newImageTaskId();
+   const {registerImageCommands:extensionFactory}=await jiti.import('../extensions/index.ts');
+   const h=await harness({extensionFactory,controller:{
+    submit:async()=>assert.fail('Status query must not resubmit'),
+    async status(_agent,project,taskId){
+     assert.equal(project,cwd);
+     assert.equal(taskId,id);
+     return {id,cwd,phase:'submission_unknown',detail:'离线执行中断'};
+    },
+   }});
+   test.after(h.shutdown);
+   for(const mode of ['tui','rpc'])await h.handler(`status ${id}`,{...h.ctx,cwd,mode});
+   const text=`${id} submission_unknown\n离线执行中断\n提交结果不明；请检查供应商，不要换 ID 重发。`;
+   assert.deepEqual(h.notices,[{text,type:'error'},{text,type:'info'}]);
+   assert.deepEqual(h.entries,[]);
+   assert.deepEqual(lookup.mock.calls.map(call=>call.arguments[0]),[outputDir,outputDir]);
   });
 
   await t.test('an unreachable worker keeps the TUI polling the same task until a terminal state', {timeout:5000},async test=>{

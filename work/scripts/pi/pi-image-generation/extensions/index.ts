@@ -47,7 +47,8 @@ export async function registerImageCommands(pi: ExtensionAPI, tasks: ImageContro
 			await publishOutcome(pi, ctx, { entries: [entry], texts: [] }, !registered);
 			return;
 		}
-		const artifact = record.phase === "submission_unknown" ? await findImageArtifact(record) : undefined;
+		// 落盘检查只是补充信息，失败时仍须显示原任务 ID 和禁止重发的提示。
+		const artifact = record.phase === "submission_unknown" ? await findImageArtifact(record).catch(() => undefined) : undefined;
 		if (session.signal.aborted) return;
 		const hint = record.phase === "submission_unknown" ? "\n提交结果不明；请检查供应商，不要换 ID 重发。" :
 			record.phase === "unreachable" ? "\n图片执行端暂不可达；请稍后查询，不要换 ID 重发。" : "";
@@ -170,7 +171,7 @@ export async function registerImageCommands(pi: ExtensionAPI, tasks: ImageContro
 	});
 	pi.on("session_shutdown", () => { session.abort(); });
 	pi.on("input", async (event, ctx) => {
-		if (!isImageCommand(event.text)) return { action: "continue" };
+		if (event.source === "extension" || !isImageCommand(event.text)) return { action: "continue" };
 		await handle(event.text.slice("/image".length).trim(), event.images ?? [], ctx, false);
 		return { action: "handled" };
 	});

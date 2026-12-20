@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { connect } from "node:net";
-import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -143,11 +143,15 @@ await test("Pi TUI waits for the standalone worker and publishes once; RPC repla
 		assert.equal(changed.entries.length, 0);
 	}
 
-	const first = await f.pi("rpc", "/image request-id", "/image openai --request-id {issued-id} -- replay-fixture");
-	const stable = accepted(first.notices[1]);
+	const first = await f.pi("rpc", "/image request-id",
+		"/image openai --quality --request-id {issued-id} --quality high -- replay-fixture",
+		"/image openai --request-id {issued-id} --quality high -- replay-fixture");
+	assert.match(first.notices[1], /--quality requires a value/u);
+	const stable = accepted(first.notices[2]);
 	assert.equal(first.notices[0], `Image request ID: ${stable}`);
 	await f.phase(stable, "succeeded");
-	const retry = await f.pi("rpc", `/image openai --request-id ${stable} -- replay-fixture`, `/image openai --request-id ${stable} -- another-intent`);
+	const retry = await f.pi("rpc", `/image openai --request-id ${stable} --quality high -- replay-fixture`,
+		`/image openai --request-id ${stable} --quality high -- another-intent`);
 	assert.equal(accepted(retry.notices[0]), stable);
 	assert.match(retry.notices[1], /conflicts/u);
 	assert.equal(f.calls.filter(call => call.prompt === "replay-fixture").length, 1);
@@ -269,6 +273,25 @@ for (const stage of ["body", "download"]) for (const lateError of [false, true])
 		assert.equal(await exists(path.join(f.cwd, ".pi", "generated-images")), false);
 	});
 }
+
+await test("a credential FIFO is rejected before acceptance and the worker releases its lock", { timeout: 15_000, skip: process.platform === "win32" }, async t => {
+	const f = await fixture(t);
+	t.after(interceptWorker(f.origin, f.children));
+	const credentials = getCredentialPath(f.profile);
+	await mkdir(path.dirname(credentials), { mode: 0o700 });
+	await exec("mkfifo", ["-m", "600", credentials], { timeout: 3000 });
+	let authorizations = 0;
+	await assert.rejects(submitImageTask(f.profile, f.cwd, f.command("invalid local credentials", "wan"), [], async () => {
+		authorizations++;
+		return { apiKey: "fixture-fallback", baseUrl: "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1" };
+	}, undefined, AbortSignal.timeout(5000)), /Cannot read image credential file.*no fallback or overwrite/u);
+	const release = await until(() => tryLock(stateDir(f.profile)));
+	await release();
+	assert.ok((await lstat(credentials)).isFIFO());
+	assert.deepEqual(await taskIds(stateDir(f.profile)), []);
+	assert.equal(authorizations, 0);
+	assert.deepEqual(f.calls, []);
+});
 
 await test("file > environment > registry; attachment is handed off by file with a bounded receipt", { timeout: 30_000 }, async t => {
 	const f = await fixture(t);

@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.2]
+
+### Fixed
+
+- `/image` 缺少选项值或重复指定 `--size`、`--quality`、`--complexity` 时会明确报错，不再误吞后续选项。`--image` 仍可重复指定。
+- 其他扩展发送的 `/image` 文本不再触发图片生成。
+- 读取凭据时拒绝特殊文件，避免因打开命名管道而阻塞。
+- 提交结果不明时，即使无法检查输出目录，仍会显示任务 ID 和不要换 ID 重发的提示。
+
 ## [0.2.1]
 
 ### Changed

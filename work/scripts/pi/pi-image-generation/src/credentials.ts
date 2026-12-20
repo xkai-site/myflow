@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import lockfile from "proper-lockfile";
@@ -96,7 +97,7 @@ export async function deleteImageKey(agentDir: string, providerId: string): Prom
 	await updateStore(agentDir, providerId, undefined);
 }
 
-async function assertSafePath(filePath: string): Promise<void> {
+async function assertSafePath(filePath: string, kind: "file" | "directory" = "file"): Promise<void> {
 	const absolute = path.resolve(filePath);
 	const root = path.parse(absolute).root;
 	let current = root;
@@ -104,15 +105,17 @@ async function assertSafePath(filePath: string): Promise<void> {
 		current = path.join(current, part);
 		try {
 			const stats = await lstat(current);
-			if (stats.isSymbolicLink() || (stats.isFile() && stats.nlink > 1)) throw new Error("Unsafe credential path");
-			if (current !== absolute && !stats.isDirectory()) throw new Error("Unsafe credential directory");
+			if (current === absolute && kind === "file") {
+				if (!stats.isFile() || stats.nlink > 1) throw new Error("Unsafe credential path");
+			} else if (!stats.isDirectory()) throw new Error("Unsafe credential directory");
 		} catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 	}
 }
 async function readStore(filePath: string): Promise<Store> {
 	try {
 		await assertSafePath(filePath);
-		const file = await open(filePath, "r");
+		// 防止路径检查后被替换为链接，或打开被替换成的 FIFO 时阻塞执行锁。
+		const file = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
 		let text: string;
 		try {
 			const stats = await file.stat();
@@ -154,7 +157,7 @@ async function updateStore(agentDir: string, providerId: string, key: string | u
 		await assertSafePath(filePath);
 		if (process.platform !== "win32") await chmod(directory, 0o700);
 		const lockPath = path.join(directory, ".auth.lock");
-		await assertSafePath(lockPath);
+		await assertSafePath(lockPath, "directory");
 		let compromised = false;
 		release = await lockfile.lock(directory, {
 			realpath: false, lockfilePath: lockPath, stale: 10_000,
