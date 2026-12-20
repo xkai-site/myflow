@@ -338,17 +338,24 @@ await test("replacement of the temporary file after proof is persisted cannot be
 	const request = actions("changed temporary artifact");
 	const output = path.dirname(getTaskStorePath(cwd));
 	const artifact = path.join(output, `${request.id}.mp4`);
-	const originalWrite = store.write.bind(store);
+	// Windows 不允许替换仍打开的目标。等写入句柄关闭，在发布前核验路径时替换。
+	const realLstat = fs.lstat;
 	let replaced = false;
-	t.mock.method(store, "write", async (record: TaskRecord) => {
-		await originalWrite(record);
-		if (replaced || record.phase !== "downloading" || !record.publication) return;
-		const temporary = (await readdir(output)).find(name => name.startsWith(`.${request.id}.mp4.`));
-		assert.ok(temporary);
-		const other = path.join(output, "replacement");
-		await writeFile(other, MP4); // 相同内容也不是已记录的文件身份。
-		await rename(other, path.join(output, temporary));
-		replaced = true;
+	const check = t.mock.method(fs, "lstat", async (...args: Parameters<typeof fs.lstat>) => {
+		const [file] = args;
+		if (!replaced && typeof file === "string" && path.basename(file).startsWith(`.${request.id}.mp4.`)) {
+			assert.ok((await store.findLocal(request.id))?.publication);
+			const other = path.join(output, "replacement");
+			await writeFile(other, MP4); // 相同内容也不是已记录的文件身份。
+			await rename(other, file);
+			replaced = true;
+		}
+		return realLstat(...args);
+	});
+	syncBuiltinESMExports();
+	t.after(() => {
+		check.mock.restore();
+		syncBuiltinESMExports();
 	});
 	const calls: string[] = [];
 	const scheduler = await createScheduler({ agentDir: agent, instance: "replaced-temp", store,
@@ -378,14 +385,16 @@ await test("slow artifact verification is deduplicated and does not block anothe
 	const store = new TaskStore(dir);
 	await store.initialize();
 	const interrupted = actions("already published");
+	// 调度器按真实项目路径恢复，临时目录可能包含符号链接或 Windows 短路径。
+	const project = await realpath(cwd);
 	let publication: VideoPublication | undefined;
 	const artifact = await downloadAndSaveVideo("https://video.example.test/output.mp4", {
-		cwd, provider: interrupted.providerId, model: interrupted.modelId, maxBytes: MP4.length,
+		cwd: project, provider: interrupted.providerId, model: interrupted.modelId, maxBytes: MP4.length,
 		artifact: { id: interrupted.id, async persist(proof) { publication = proof; } },
 		fetch: async () => new Response(MP4),
 	});
 	const now = Date.now();
-	await store.write({ ...interrupted, cwd: await realpath(cwd), intent: "0".repeat(64), instance: "previous",
+	await store.write({ ...interrupted, cwd: project, intent: "0".repeat(64), instance: "previous",
 		remoteId: "published", phase: "needs_resume", createdAt: now, updatedAt: now, maxOutputBytes: MP4.length, publication });
 	const realOpen = fs.open;
 	const entered = Promise.withResolvers<void>();
