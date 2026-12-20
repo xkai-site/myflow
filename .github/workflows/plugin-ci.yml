@@ -24,8 +24,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Test manifest / lockfile and changelog checks
-        run: node --test .github/scripts/check-plugin-lock.test.mjs .github/scripts/check-plugin-changelog.test.mjs
+      - name: Test plugin checks and change selection
+        run: node --test .github/scripts/*.test.mjs
 
       - id: select
         name: Select changed plugins
@@ -33,22 +33,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # HEAD is the tested merge commit on a PR. An unavailable push base
-          # (first push or rewritten history) requires testing all plugins.
-          all=false
-          if ! git cat-file -e "$BASE^{commit}" || ! git diff --quiet "$BASE" HEAD -- .github/workflows .github/scripts; then
-            all=true
-          fi
-
-          shopt -s nullglob
-          plugins=()
-          for manifest in work/scripts/pi/*/package.json; do
-            dir=${manifest%/package.json}
-            if [[ "$all" == true ]] || ! git diff --quiet "$BASE" HEAD -- "$dir"; then
-              plugins+=("${dir##*/}")
-            fi
-          done
-          matrix=$(jq -cn --args '$ARGS.positional' "${plugins[@]}")
+          matrix=$(node .github/scripts/select-changed-plugins.mjs "$BASE")
           echo "plugins=$matrix" | tee -a "$GITHUB_OUTPUT"
 
   test:

@@ -82,10 +82,6 @@ jobs:
         if: inputs.plugin != 'pi-video-generation' && inputs.plugin != 'pi-usage-openai' && hashFiles(format('work/scripts/pi/{0}/package-lock.json', inputs.plugin)) != ''
         run: npm ci --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund
 
-      - name: Run plugin tests
-        if: inputs.plugin != 'pi-edit-fallback' && inputs.plugin != 'pi-video-generation'
-        run: npm test
-
       - name: Install video from a standalone package directory
         if: inputs.plugin == 'pi-video-generation'
         run: |
@@ -97,6 +93,27 @@ jobs:
             package=$(cygpath -am "$package")
           fi
           echo "PI_VIDEO_TEST_PACKAGE=$package" >> "$GITHUB_ENV"
+
+      - name: Load the standalone plugin package with only production dependencies
+        env:
+          PLUGIN: ${{ inputs.plugin }}
+        run: |
+          package=$(mktemp -d)
+          trap 'rm -rf "$package"' EXIT
+          git -C ../../../.. archive "HEAD:work/scripts/pi/$PLUGIN" | tar -x -C "$package"
+          if [[ -f "$package/package-lock.json" ]]; then
+            # Reuse the cache from the full install without keeping any dev dependencies.
+            (cd "$package" && npm ci --offline --omit=dev --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund --no-update-notifier)
+          fi
+          package_arg="$package"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            package_arg=$(cygpath -am "$package")
+          fi
+          node ../../../../.github/scripts/check-plugin-load.mjs "$package_arg"
+
+      - name: Run plugin tests
+        if: inputs.plugin != 'pi-edit-fallback' && inputs.plugin != 'pi-video-generation'
+        run: npm test
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: inputs.plugin == 'pi-video-generation'

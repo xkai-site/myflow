@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 function readJson(path) {
   const text = readFileSync(path, 'utf8');
@@ -10,8 +10,46 @@ function readJson(path) {
   }
 }
 
+function checkExtensions(dir, manifestPath, entries) {
+  const field = `${manifestPath}.pi.extensions`;
+  if (!Array.isArray(entries) || entries.length === 0) {
+    throw new Error(`${field}: expected a non-empty array of extension paths`);
+  }
+
+  const root = realpathSync.native(dir);
+  const seen = new Set();
+  for (const [index, entry] of entries.entries()) {
+    const location = `${field}[${index}]: ${JSON.stringify(entry)}`;
+    // CI 要求显式且跨平台的入口文件路径，不使用 Pi 的 glob 或启用/禁用模式。
+    if (typeof entry !== 'string' || !entry || entry !== entry.trim() ||
+        /^[\/!+-]/.test(entry) || /[\\:*?\0]/.test(entry) || entry.split('/').includes('..')) {
+      throw new Error(`${location}; expected a package-relative file path without traversal or patterns`);
+    }
+
+    let target;
+    try {
+      target = realpathSync.native(resolve(root, entry));
+    } catch (error) {
+      throw new Error(`${location}; cannot resolve entry: ${error.message}`);
+    }
+    const fromRoot = relative(root, target);
+    if (fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+      throw new Error(`${location}; entry resolves outside the package`);
+    }
+    if (!statSync(target).isFile()) {
+      throw new Error(`${location}; expected an existing file`);
+    }
+    if (seen.has(target)) {
+      throw new Error(`${location}; duplicate extension entry`);
+    }
+    seen.add(target);
+  }
+}
+
 function checkPlugin(dir) {
-  const manifest = readJson(join(dir, 'package.json'));
+  const manifestPath = join(dir, 'package.json');
+  const manifest = readJson(manifestPath);
+  checkExtensions(dir, manifestPath, manifest?.pi?.extensions);
   const lockPath = join(dir, 'package-lock.json');
   let lock;
   try {
