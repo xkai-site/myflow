@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.4]
+
+### Changed
+
+- `npm run typecheck` 现在会报告未使用的局部变量和引用包外 TypeScript 源码的问题，便于在独立安装前发现遗漏。用量查询和后台预热策略保持不变。
+
 ## [0.4.3]
 
 ### Fixed

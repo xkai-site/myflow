@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.3]
+
+### Fixed
+
+- 修复安装开发依赖后，严格类型检查仍缺少凭据文件锁类型声明、取消测试无法通过检查的问题。生成图片所需的运行依赖保持不变。
+
 ## [0.2.2]
 
 ### Fixed

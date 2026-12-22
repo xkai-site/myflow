@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.4]
+
+### Changed
+
+- 维护单文件扩展时，`npm run typecheck` 现在会报告引用包外 TypeScript 源码和未使用的局部变量，便于在分发前发现遗漏。编辑恢复提示和安装方式保持不变。
+
 ## [0.1.3]
 
 ### Changed

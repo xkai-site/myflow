@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.10]
+
+### Fixed
+
+- 修复在带代理环境或子进程启动较慢的机器上，离线 Webhook 和邮件测试可能误报失败的问题。实际通知的代理、超时与重试策略保持不变。
+
 ## [0.2.9]
 
 ### Changed
