@@ -1,19 +1,6 @@
-/**
- * Regression probe; a test fixture, not part of the plugin.
- *
- * It provides three things:
- *  1. two offline fake providers, `probe-fake` (stops successfully) and `probe-fail` (errors), which
- *     emit events through `createAssistantMessageEventStream()` with no network and no LLM call;
- *  2. the `/probe-cmd` command, used to verify that a pure command produces no agent lifecycle;
- *  3. event tracing: hook activity plus a monotonic timestamp is appended to `PROBE_LOG` as JSONL.
- *
- * The trace includes a monotonic timestamp so phase timings can be diagnosed independently of
- * the wall clock.
- */
-
 import { appendFileSync } from "node:fs";
-
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
 const INSTANCE = process.env.PROBE_INSTANCE ?? Math.random().toString(36).slice(2, 8);
 const T0 = process.hrtime.bigint();
@@ -31,7 +18,7 @@ function monoMs() {
   return Number(process.hrtime.bigint() - T0) / 1e6;
 }
 
-function log(ev, extra = {}) {
+function log(ev: string, extra: Record<string, unknown> = {}) {
   const file = logFile();
   if (!file) return;
   try {
@@ -48,7 +35,7 @@ function log(ev, extra = {}) {
   }
 }
 
-function mockModel(id) {
+function mockModel(id: string): ProviderModelConfig {
   return {
     id,
     name: `Probe ${id}`,
@@ -60,7 +47,7 @@ function mockModel(id) {
   };
 }
 
-function assistantMessage(model, overrides) {
+function assistantMessage(model: Model<Api>, overrides: Partial<AssistantMessage>): AssistantMessage {
   // Test knobs for the content fields: also read from the environment on every call, like
   // PROBE_DELAY_MS, so several hosts in one process can each supply their own values (the module is
   // loaded only once).
@@ -72,7 +59,7 @@ function assistantMessage(model, overrides) {
   return {
     role: "assistant",
     content: [
-      ...(reasoning ? [{ type: "thinking", thinking: "", thinkingSignature: reasoning }] : []),
+      ...(reasoning ? [{ type: "thinking" as const, thinking: "", thinkingSignature: reasoning }] : []),
       { type: "text", text: assistantText() },
     ],
     api: model.api,
@@ -105,10 +92,10 @@ function fixtureUsage(cost: number) {
   };
 }
 
-function buildStream(model, mode, toolTurn?: number) {
+function buildStream(model: Model<Api>, mode: "ok" | "error" | "retry-error" | "overflow", toolTurn?: number) {
   const stream = createAssistantMessageEventStream();
   const delay = Number(process.env.PROBE_DELAY_MS ?? 0);
-  const schedule = Number.isFinite(delay) && delay > 0
+  const schedule: (run: () => void) => void = Number.isFinite(delay) && delay > 0
     ? (run) => setTimeout(run, delay)
     : (run) => queueMicrotask(run);
   schedule(() => {
@@ -139,7 +126,7 @@ function buildStream(model, mode, toolTurn?: number) {
       return;
     }
     const message = assistantMessage(model, {});
-    const pending = { ...message, content: [], stopReason: "pending" };
+    const pending: AssistantMessage = { ...message, content: [], stopReason: "pending" };
     stream.push({ type: "start", partial: pending });
     const textIndex = message.content.length - 1;
     stream.push({ type: "text_start", contentIndex: textIndex, partial: pending });
@@ -150,7 +137,7 @@ function buildStream(model, mode, toolTurn?: number) {
   return stream;
 }
 
-function providerConfig(modelId, mode) {
+function providerConfig(modelId: string, mode: "ok" | "error" | "retry"): ProviderConfig {
   let calls = 0;
   return {
     baseUrl: "http://127.0.0.1:9/v1",
@@ -173,7 +160,7 @@ function providerConfig(modelId, mode) {
   };
 }
 
-export default function probeExtension(pi) {
+export default function probeExtension(pi: ExtensionAPI) {
   pi.registerProvider("probe-fake", providerConfig("fake-model", "ok"));
   pi.registerProvider("probe-fail", providerConfig("fail-model", "error"));
   pi.registerProvider("probe-retry", providerConfig("retry-model", "retry"));

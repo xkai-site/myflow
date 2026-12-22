@@ -25,7 +25,7 @@ mkdirSync(optimizerDir);
 const config = join(optimizerDir, "settings.json");
 const settings = sdk.SettingsManager.inMemory({
   retry: { enabled: false }, compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 124_000 },
-  showTerminalProgress: false,
+  terminal: { showTerminalProgress: false },
 });
 let compactGate: { entered(event: SessionCompactEvent): void; release: Promise<void> } | undefined;
 let beforeCompact: ((signal: AbortSignal) => Promise<void>) | undefined;
@@ -33,7 +33,7 @@ let earlyCompactGate: ((runSignal: AbortSignal | undefined) => Promise<void>) | 
 const continueAfter = "fixture: continue within this run";
 let treeSettled = 0;
 const extensionInputs: string[] = [];
-const mediaActions: string[] = [];
+const commandActions: string[] = [];
 const runtime = await sdk.ModelRuntime.create({
   authPath: join(agentDir, "auth.json"), modelsPath: null, modelsStorePath: join(agentDir, "models-store.json"),
   allowModelNetwork: false, refreshOnCreate: false,
@@ -51,7 +51,7 @@ const loader = new sdk.DefaultResourceLoader({
   }),
   extensionFactories: [pi => {
     pi.on("turn_end", ({ message }) => {
-      if (ai.contentText(message.content, "") === continueAfter) return {
+      if (message.role === "assistant" && ai.contentText(message.content, "") === continueAfter) return {
         continue: true,
         entries: [{ type: "custom_message", customType: "fixture", content: "Continue after compaction", display: false }],
       };
@@ -68,8 +68,8 @@ const loader = new sdk.DefaultResourceLoader({
     pi.on("session_tree", () => { treeSettled++; });
     pi.on("input", ({ text, source }) => {
       if (source === "extension") extensionInputs.push(text);
-      if (/^\/(?:video|image)(?:\s|$)/.test(text)) {
-        mediaActions.push(text);
+      if (/^\/(?:fixture|image)(?:\s|$)/.test(text)) {
+        commandActions.push(text);
         return { action: "handled" };
       }
     });
@@ -95,9 +95,12 @@ const terminal: Terminal = {
   start() {}, stop() {}, async drainInput() {}, write() {}, moveBy() {}, showCursor() {}, hideCursor() {},
   clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {},
 };
-const host = new sdk.InteractiveMode({
+const mode = new sdk.InteractiveMode({
   session, setRebindSession() {}, setBeforeSessionInvalidate() {},
-} as ConstructorParameters<typeof sdk.InteractiveMode>[0], { terminal }) as unknown as {
+} as ConstructorParameters<typeof sdk.InteractiveMode>[0], { terminal });
+// 临时目录位于 Git 仓库内时，页脚会监听 HEAD，单独释放 session 无法关闭监听。
+after(() => mode.stop());
+const host = mode as unknown as {
   setupKeyHandlers(): void;
   setupEditorSubmitHandler(): void;
   bindCurrentSessionExtensions(): Promise<void>;
@@ -121,7 +124,7 @@ host.showExtensionError = (_path, message) => errors.push(message);
 host.setupKeyHandlers();
 host.setupEditorSubmitHandler();
 await host.bindCurrentSessionExtensions();
-assert.deepEqual(errors, []);
+assert.equal(errors.length, 0, errors.join("\n"));
 const bindings = { "app.message.dequeue": "alt+up", "app.message.followUp": "alt+enter" } as const;
 host.keybindings.setUserBindings(bindings);
 let editor = host.editor;
@@ -269,7 +272,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
   });
 
   await t.test("slash-prefixed model results are user text, not input-hook commands", async () => {
-    for (const [key, result] of [[submit, "/video 一个镜头\n保留原文"], [follow, "/image 一幅画"]]) {
+    for (const [key, result] of [[submit, "/fixture 第一行\n保留原文"], [follow, "/image 一幅画"]]) {
       const usersBefore = session.sessionManager.getEntries().filter(entry => entry.type === "message" && entry.message.role === "user").length;
       const inputsBefore = extensionInputs.length;
       editor.setText("draft to deliver");
@@ -280,7 +283,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
       const main = request();
       pending.finish(message(result));
       await until(() => extensionInputs.length > inputsBefore);
-      assert.deepEqual(mediaActions, []);
+      assert.deepEqual(commandActions, []);
       assert.deepEqual(extensionInputs.slice(inputsBefore), [` ${result}`]);
       const { context } = await main.started;
       const user = context.messages.at(-1)!;

@@ -39,6 +39,11 @@ jobs:
           node-version: '24.22.1'
           package-manager-cache: false
 
+      - name: Check the release selector against the plugin index
+        if: inputs.release
+        working-directory: .
+        run: node --test .github/scripts/plugin-index.test.mjs
+
       - name: Check plugin manifest and lockfile
         run: node ../../../../.github/scripts/check-plugin-lock.mjs .
 
@@ -50,8 +55,6 @@ jobs:
         run: node ../../../../.github/scripts/check-plugin-changelog.mjs . --release
 
       - name: Prepare isolated Pi 1.10.0 host
-        env:
-          PLUGIN: ${{ inputs.plugin }}
         run: |
           host="$RUNNER_TEMP/pi-host"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
@@ -59,13 +62,8 @@ jobs:
           fi
           mkdir -p "$host"
           cp ../../../../.github/scripts/pi-host/{package.json,package-lock.json} "$host/"
-          install_args=()
-          if [[ "$PLUGIN" == pi-edit-fallback || "$PLUGIN" == pi-usage-openai ]]; then
-            echo "PI_TSC=$host/node_modules/typescript/bin/tsc" >> "$GITHUB_ENV"
-          else
-            install_args+=(--omit=dev)
-          fi
-          npm ci --prefix "$host" --no-audit --no-fund "${install_args[@]}"
+          npm ci --prefix "$host" --no-audit --no-fund
+          echo "PI_TSC=$host/node_modules/typescript/bin/tsc" >> "$GITHUB_ENV"
           echo "PI_SDK=$host/node_modules/@earendil-works/pi-coding-agent/dist/index.js" >> "$GITHUB_ENV"
 
       - name: Install usage dependencies and seed offline Git fixture downloads
@@ -79,20 +77,12 @@ jobs:
           echo "npm_config_cache=$cache" >> "$GITHUB_ENV"
 
       - name: Install locked plugin dependencies
-        if: inputs.plugin != 'pi-video-generation' && inputs.plugin != 'pi-usage-openai' && hashFiles(format('work/scripts/pi/{0}/package-lock.json', inputs.plugin)) != ''
+        if: inputs.plugin != 'pi-usage-openai' && hashFiles(format('work/scripts/pi/{0}/package-lock.json', inputs.plugin)) != ''
         run: npm ci --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund
 
-      - name: Install video from a standalone package directory
-        if: inputs.plugin == 'pi-video-generation'
-        run: |
-          package=$(mktemp -d)
-          cp -R src extensions test model.json package.json package-lock.json "$package/"
-          cd "$package"
-          npm ci --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            package=$(cygpath -am "$package")
-          fi
-          echo "PI_VIDEO_TEST_PACKAGE=$package" >> "$GITHUB_ENV"
+      - name: Typecheck plugins without a package-specific check
+        if: inputs.plugin != 'pi-edit-fallback' && inputs.plugin != 'pi-usage-openai'
+        run: node ../../../../.github/scripts/typecheck-plugin.mjs .
 
       - name: Load the standalone plugin package with only production dependencies
         env:
@@ -112,20 +102,8 @@ jobs:
           node ../../../../.github/scripts/check-plugin-load.mjs "$package_arg"
 
       - name: Run plugin tests
-        if: inputs.plugin != 'pi-edit-fallback' && inputs.plugin != 'pi-video-generation'
+        if: inputs.plugin != 'pi-edit-fallback'
         run: npm test
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: inputs.plugin == 'pi-video-generation'
-        with:
-          node-version: '22.19.0'
-          package-manager-cache: false
-
-      - name: Run video tests on minimum Node.js from the standalone package
-        if: inputs.plugin == 'pi-video-generation'
-        run: |
-          cd "$PI_VIDEO_TEST_PACKAGE"
-          npm test
 
       - name: Run extension host tests
         if: inputs.plugin == 'pi-image-generation' || inputs.plugin == 'pi-usage-openai'

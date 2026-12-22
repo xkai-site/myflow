@@ -49,6 +49,12 @@ function checkExtensions(dir, manifestPath, entries) {
 function checkPlugin(dir) {
   const manifestPath = join(dir, 'package.json');
   const manifest = readJson(manifestPath);
+  for (const field of ['name', 'version']) {
+    const value = manifest?.[field];
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new Error(`${manifestPath}.${field}: got ${JSON.stringify(value)}; expected a non-empty string`);
+    }
+  }
   checkExtensions(dir, manifestPath, manifest?.pi?.extensions);
   const lockPath = join(dir, 'package-lock.json');
   let lock;
@@ -67,9 +73,6 @@ function checkPlugin(dir) {
 
   for (const field of ['name', 'version']) {
     const expected = manifest[field];
-    if (typeof expected !== 'string' || !expected) {
-      throw new Error(`${dir}/package.json.${field}: got ${JSON.stringify(expected)}; expected a non-empty string`);
-    }
     for (const [prefix, pkg] of [['', lock], ['.packages[""]', lock?.packages?.['']]]) {
       const actual = pkg?.[field];
       if (actual !== expected) {

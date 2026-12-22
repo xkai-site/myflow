@@ -1,21 +1,3 @@
-/**
- * Plugin entry point: thin wiring only (register, convert shapes, forward). No judgement logic
- * and no network access here.
- *
- * Public hooks feed one plain-data runtime; machine HTTP facts and human notifications are
- * independent outputs. No OSC 7501 parser/emitter or control API.
- *
- * Three hard constraints:
- *  - The only exit is `agent_settled`; `agent_end` must never be registered because retries,
- *    compaction retries and queued continuations fire it more than once per run.
- *  - The `agent_settled` handler enqueues and returns with no `await` in its body, because it
- *    blocks the next run.
- *  - `session_shutdown` flushes with a short budget, and the instance it belonged to must not
- *    produce further conclusions.
- *  - The newer hooks follow the same enqueue-only discipline: `tool_execution_end` and the
- *    `ui_prompt_*` pair sit on interactive paths, where awaiting would relay the delay to the user.
- */
-
 import {
   getAgentDir,
   type ExtensionAPI,
@@ -498,8 +480,8 @@ export default function piNotification(pi: ExtensionAPI): void {
     guard("ui_prompt_end", () => observe(ctx, "ui_prompt_end", { uiPrompt: { kind: asPromptKind(event.kind) ?? "custom" } }));
   });
 
-  // Pi has appended finalized messages and in-run compaction by this boundary. Sample now,
-  // not during delivery: awaiting a sender here would block the next user input.
+  // Retries and queued continuations can emit agent_end more than once per run.
+  // Sample the final state at agent_settled. Awaiting delivery here would block the next input.
   pi.on("agent_settled", (event, ctx) => {
     guard("agent_settled", () => observe(ctx, "run_settled", {
       settled: { isIdle: isIdleOf(ctx), aborted: event.aborted === true },

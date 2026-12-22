@@ -17,7 +17,6 @@ export class SmtpCredentialError extends Error {
     this.issue = issue;
   }
 }
-const MAX_TIMEOUT_MS = 120_000;
 const MAX_SMTP_PHASE_TIMEOUT_MS = 15_000;
 const MAX_DNS_LOOKUP_TIMEOUT_MS = 5_000;
 

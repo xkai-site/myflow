@@ -74,7 +74,11 @@
 
 模拟测试的结论限定在受控输入与响应下；真实服务、账号权限、最终投递和类型检查分别验证。运行报告记录命令、工作目录、源码版本、环境、退出状态与未覆盖范围，兼容性结论限定在实际验证的版本和环境。
 
-MyFlow 的共用 CI 使用[测试宿主锁文件](../../.github/scripts/pi-host/package-lock.json)固定 SDK 和传递依赖；静态检查作业安装完整开发依赖，其余作业使用 `--omit=dev`。需验证真实 Git Package 安装与更新时，从插件锁文件显式预填下载缓存，再用临时 Git 仓库和隔离 Profile 离线运行。不要缓存 Profile、执行记录或生成产物。
+MyFlow 的共用 CI 使用[测试宿主锁文件](../../.github/scripts/pi-host/package-lock.json)固定 SDK、TypeScript 和 Node 类型声明。宿主装在插件目录之外。插件开发测试安装自身锁定的开发依赖，独立包加载检查另用 `--omit=dev`。需验证真实 Git Package 安装与更新时，从插件锁文件显式预填下载缓存，再用临时 Git 仓库和隔离 Profile 离线运行。不要缓存 Profile、执行记录或生成产物。
+
+本地复现类型检查时，将[测试宿主目录](../../.github/scripts/pi-host/)中的两个清单复制到独立的空目录，在该目录执行 `npm ci`。将 `PI_SDK` 设为其中 `node_modules/@earendil-works/pi-coding-agent/dist/index.js` 的绝对路径，`PI_TSC` 设为同一安装的 `node_modules/typescript/bin/tsc`。按插件 README 准备好依赖后，有 `typecheck` 脚本的插件在包内执行 `npm run typecheck`，其余在 MyFlow 根目录执行 `node .github/scripts/typecheck-plugin.mjs work/scripts/pi/<插件名>`。
+
+检查开启 `strict`、`noUnusedLocals` 和 `erasableSyntaxOnly`，以插件根目录为 `rootDir`，防止静态导入无法随独立包交付的包外 TypeScript 实现。[共享脚本](../../.github/scripts/typecheck-plugin.mjs)检查 `extensions/`、`src/`、`test/` 和 `eval/` 中的 `.ts` 文件。`.mjs`、`.cjs`、运行时拼接的路径和声明文件内部的类型错误不在该检查范围内。
 
 ## 修改与文档维护
 

@@ -193,7 +193,6 @@ export function createService(options: ServiceOptions): NotificationService & { 
     const signal = timeoutMs > 0
       ? AbortSignal.any([AbortSignal.timeout(timeoutMs), controller.signal])
       : controller.signal;
-    const startedAt = now();
     try {
       const maxParallel = Math.max(1, Math.min(8, Math.floor(config.delivery.channelConcurrency || 4)));
       const { details, ...brief } = req;

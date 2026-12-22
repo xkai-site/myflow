@@ -2,7 +2,7 @@
 import { abortable } from "./abort.ts";
 import { sanitizeError } from "./log.ts";
 import { HttpDeliveryError, sendHttpBody, validateHttpOptions } from "./providers/http.ts";
-import type { ApiSnapshot, Logger, MessageApiConfig, MessageEnvelope, MessagePublisher } from "./types.ts";
+import type { ApiSnapshot, Logger, MessageApiConfig, MessagePublisher } from "./types.ts";
 
 export type MessageSender = (body: string, headers: Record<string, string>, signal: AbortSignal) => Promise<void>;
 

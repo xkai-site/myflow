@@ -1,14 +1,3 @@
-/**
- * Config validation matrix: field-level checks, degradation, sparse writes and the atomic write path.
- *
- * A separate script because these are pure functions over one object: no SDK, no session, no clock.
- * The host-level effects of a config (thresholds, rules, channels, degradation reaching the user) are
- * covered in test/host-lifecycle.ts (I1-I9) and the quiet-hours reading rules in
- * test/service-coalesce.ts (Q); what is asserted here is the validation surface itself.
- *
- *   MSYS_NO_PATHCONV=1 node test/config-validation.ts
- */
-
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -29,7 +18,6 @@ async function step(name: string, run: () => void | Promise<void>): Promise<void
 
 const merge = (raw: unknown) => config.mergeConfig(config.defaultConfig(), raw, "test");
 const errorPaths = (raw: unknown) => merge(raw).errors.map((problem) => problem.path);
-const warningPaths = (raw: unknown) => merge(raw).warnings.map((problem) => problem.path);
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-notify-config-"));
 const cleanAgentDir = (label: string): string => {

@@ -66,6 +66,14 @@ test('host peers alone need no lockfile', t => {
   assert.equal(result.status, 0, result.stderr);
 });
 
+for (const [field, value] of [['name', undefined], ['name', '  '], ['version', 1]]) {
+  test(`reject invalid ${field}=${JSON.stringify(value)} even without a lockfile`, t => {
+    const result = check(t, { ...manifest, [field]: value });
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes(`package.json.${field}:`), result.stderr);
+  });
+}
+
 for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) {
   test(`${field} require a lockfile`, t => {
     const result = check(t, { ...manifest, [field]: { 'local-dep': '1.0.0' } });

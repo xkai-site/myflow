@@ -98,7 +98,7 @@ for (const phase of ["before-rename","after-rename"]) test(`format outputs cance
     if (files.some(file=>phase==="before-rename"?file.endsWith(".tmp"):!file.endsWith(".tmp"))) controller.abort();
     original();
    });
-   await assert.rejects(saveGeneratedImages(dir,"openai",model.id,[fixture],controller.signal),error=>error.name==="AbortError");
+   await assert.rejects(saveGeneratedImages(dir,"openai",model.id,[fixture],controller.signal),{name:"AbortError"});
    mock.mock.restore();
    assert.deepEqual(await readdir(output),[]);
   }

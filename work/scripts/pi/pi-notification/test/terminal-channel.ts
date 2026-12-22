@@ -141,7 +141,7 @@ await step("Windows toast：脚本静态零插值，载荷只走环境变量 bas
   const invocation = terminal.buildToastInvocation("标题", "正文");
   assert.equal(invocation.command, "powershell.exe");
   assert.ok(invocation.args.includes("-NonInteractive"));
-  const argv = invocation.args.join(" ");
+  assert.doesNotMatch(invocation.args.join(" "), /标题|正文/);
   assert.equal(
     Buffer.from(invocation.env.PI_NOTIFY_TOAST_TITLE, "base64").toString("utf8"),
     "标题",

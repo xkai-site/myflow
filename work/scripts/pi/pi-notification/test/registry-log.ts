@@ -1,16 +1,3 @@
-/**
- * Channel registry degradation and logging/redaction regression.
- *
- * The registry is the only dispatch point, so its rule "an unusable channel becomes a Noop with a
- * reason, never an exception" is asserted for all four paths. The logging helpers are asserted here
- * because they are the last gate before text leaves the plugin (or reaches the diagnostic sink).
- *
- * The channels themselves are covered by test/terminal-channel.ts and test/webhook-channel.ts; the
- * end-to-end effect of a degraded channel under a real host by test/host-lifecycle.ts (H, I8).
- *
- *   MSYS_NO_PATHCONV=1 node test/registry-log.ts
- */
-
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";

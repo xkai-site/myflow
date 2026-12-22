@@ -176,7 +176,9 @@ test("worker network fixture records and blocks a non-loopback webhook, and refu
   assert.ok(attempts.every(({ pid }) => pid !== process.pid));
 });
 
-test("a rejecting loopback proxy never falls back to the webhook receiver", { timeout: 15_000 }, async t => {
+// Startup flags require up to ten sequential Node processes. Each keeps its own deadline.
+const proxyProcessTimeoutMs = 7_000;
+test("a rejecting loopback proxy never falls back to the webhook receiver", { timeout: 10 * proxyProcessTimeoutMs }, async t => {
   const networkLog = guardWorkers(t);
   let posts = 0;
   const receiver = createServer((req, res) => {
@@ -202,7 +204,9 @@ test("a rejecting loopback proxy never falls back to the webhook receiver", { ti
   const env = { ...process.env, ...offlineEnv, http_proxy: proxyUrl, HTTP_PROXY: proxyUrl, no_proxy: "", NO_PROXY: "" };
   const fixture = fileURLToPath(new URL("./fixtures/proxy-host.mjs", import.meta.url));
   const run = (mode: string, override: NodeJS.ProcessEnv = {}, flags: string[] = []) =>
-    promisify(execFile)(process.execPath, [...flags, fixture, url, mode, networkLog], { env: { ...env, ...override }, timeout: 7000 });
+    promisify(execFile)(process.execPath, [...flags, fixture, url, mode, networkLog], {
+      env: { ...env, ...override }, timeout: proxyProcessTimeoutMs, signal: t.signal,
+    });
   const nativeProxyFlag = process.allowedNodeEnvironmentFlags.has("--use-env-proxy");
   if (nativeProxyFlag) {
     await run("compare", { NODE_OPTIONS: "--use-env-proxy" });

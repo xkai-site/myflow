@@ -31,7 +31,16 @@ export class SaveReview {
   private focus = 0;
   private offset = 0;
   private wrappedRows: string[] = [];
-  constructor(readonly labels: string[], private readonly bindings: SettingsKeybindings, private readonly complete: (save: boolean) => void) {}
+  readonly labels: string[];
+  private readonly bindings: SettingsKeybindings;
+  private readonly complete: (save: boolean) => void;
+
+  constructor(labels: string[], bindings: SettingsKeybindings, complete: (save: boolean) => void) {
+    this.labels = labels;
+    this.bindings = bindings;
+    this.complete = complete;
+  }
+
   handleInput(data: string): void {
     if (this.bindings.matches(data, "tui.select.cancel")) { this.complete(false); return; }
     if (this.bindings.matches(data, "tui.select.up")) this.focus = 0;

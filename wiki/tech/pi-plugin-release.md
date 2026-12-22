@@ -5,7 +5,9 @@
 ## 测试与发布
 
 - PR 测试合并结果，推送到 MyFlow `main` 测试本次推送涉及的插件。插件目录外的普通文档不触发插件测试；工作流、共用检查脚本（`.github/scripts/`）变动或无法确定比较基线时测试全部。删除整个插件不会执行已不存在的测试，也不会删除分发仓库。
-- CI 和手动发布调用同一个 [测试工作流](../../.github/workflows/test-plugin.yml)：Node 24.22.1，宿主测试使用锁定的 Pi 1.10.0，各插件均在 Windows、Ubuntu 和 macOS 上运行；视频按现有门禁改在最低 Node 22.19.0 的独立包目录中运行。图片和 OpenAI 用量插件另跑 `test:host`，编辑插件用 `test:offline` 覆盖单测、宿主和类型检查，其余用各自的 `npm test`。用量插件的宿主门禁也运行独立 Worker、Git 更新和合成 OAuth 并发测试；Linux 额外用 Python 3 分配 controlling PTY，验证关闭终端后的存活。不需要账号、付费模型或发布 Token。
+- [共享检查](../../.github/scripts/plugin-index.test.mjs)核对插件目录、包名、[首页索引](../../README.md#插件)和[发布选项](../../.github/workflows/release-plugin.yml)。新增或下架插件时同步更新这三处。在仓库根目录运行 `node --test .github/scripts/*.test.mjs`。
+- CI 和手动发布调用同一个[测试工作流](../../.github/workflows/test-plugin.yml)，在 Windows、Ubuntu 和 macOS 使用 Node 24.22.1、Pi 1.10.0 和 TypeScript 5.9.3。每个插件均做[类型检查](pi-extension-development.md#测试与验证)，并将 Git 子目录单独导出，仅安装生产依赖，由 Pi 按包清单加载全部入口。
+- 编辑插件用 `test:offline` 覆盖单测、宿主和类型检查。其他插件执行 `npm test`，图片和 OpenAI 用量插件另跑 `test:host`。用量插件的宿主检查覆盖独立 Worker、Git 更新和合成 OAuth 并发场景。Linux 额外用 Python 3 分配控制终端以验证终端关闭后 Worker 仍能运行，并在 Node 24.5.0 上复跑单测。测试无需账号、付费模型或发布 Token。
 - [Usage 最新稳定版兼容性工作流](../../.github/workflows/usage-pi-compatibility.yml) 独立于普通 PR CI 和发布门禁，每周及手动在 Ubuntu 上安装 npm `@earendil-works/pi-coding-agent@latest`，运行 Usage 的 `npm test`、`npm run test:host` 和 `npm run typecheck`。摘要记录实际 SDK 版本及结果；不更新锁定的 Pi 宿主。Pi 1.10.0 是普通 CI 基线，不是 Usage 后台预热的精确版本门禁。
 - 安装依赖前检查 Manifest / Lockfile。本地从 MyFlow 根目录运行 `node .github/scripts/check-plugin-lock.mjs work/scripts/pi/<插件名>`。有运行、开发或可选依赖时必须提交 `package-lock.json`；只有宿主 peer 依赖时可不带锁。有锁时，其顶层及 `packages[""]` 的 `name`、`version` 均须与清单一致；通过后仍由 `npm ci` 校验依赖树。
 - 安装依赖前也执行 `node .github/scripts/check-plugin-changelog.mjs work/scripts/pi/<插件名>`。普通 CI 允许 `[Unreleased]` 保留待发布变更，也允许当前版本尚无条目。准备发布时按[开发规范](pi-extension-development.md#维护-changelog)归档，并为同一命令加 `--release`；手动发布作业会额外执行此严格检查，要求当前版本有实际说明、`[Unreleased]` 为空。
@@ -35,7 +37,7 @@ MyFlow 的普通 `GITHUB_TOKEN` 只读本仓库，不能用于跨仓库推送。
 
 ## 远程机器安装与更新
 
-五个插件的[首发验收记录](../../work/tasks/pi-git-distribution/README.md)列出了实际发布版本与加载结果。以 `pi-usage-openai` 为例，在远程机器或干净的 Pi 1.10.0 Profile 中执行；验收时将 `PI_CODING_AGENT_DIR` 指向临时目录，并从不含项目配置的目录启动。不要在已加载同一本地插件的 Profile 中再安装一份：
+从[当前插件索引](../../README.md#插件)选择要安装的包。以 `pi-usage-openai` 为例，在远程机器或干净的 Pi 1.10.0 Profile 中执行以下命令。验收时将 `PI_CODING_AGENT_DIR` 指向临时目录，并从不含项目配置的目录启动。不要在已加载同一本地插件的 Profile 中再安装一份。
 
 ```sh
 pi install git:github.com/xkai-site/pi-usage-openai

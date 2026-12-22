@@ -2,8 +2,10 @@
   "compilerOptions": {
     "target": "ES2024",
     "module": "NodeNext",
+    "rootDir": ".",
     "strict": true,
     "noEmit": true,
+    "noUnusedLocals": true,
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,

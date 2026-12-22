@@ -1,28 +1,3 @@
-/**
- * Host regression: drives a real session in-process through the `@earendil-works/pi-coding-agent` SDK
- * and asserts five groups of invariants:
- *
- *   judgement and dedupe (A-F): a pure command produces no lifecycle, one run delivers exactly one
- *     notification, settle does not block the next run, a reload never duplicates a delivery, and a
- *     failing run is reported
- *   channel discipline (H): outside a TTY not a single byte is written, and every skip leaves an
- *     auditable record
- *   config loading (I1-I9): the file really is read, thresholds, rules and channels really take
- *     effect, a broken config degrades instead of silently disabling everything, and the removed
- *     project-level layer is never read even when the file exists
- *   single entry point and three value layers (J1-J14): `/notify` only opens the settings UI, Enter
- *     only changes the current conversation, Ctrl+S writes one sparse field, an overlay survives a
- *     reload but never a fork, and forced silence cannot be bypassed
- *
- * Isolation, per host:
- *   - its own `PI_CODING_AGENT_DIR`, so user-level config never bleeds across hosts;
- *   - its own `PI_NOTIFY_LOG_FILE` and `PROBE_LOG`, so log cursors cannot drift between hosts;
- *   - fully offline: fake model/SMTP; network guards observe both Pi and the real delivery worker.
- *
- * Under Git Bash this script requires `MSYS_NO_PATHCONV=1`:
- *   MSYS_NO_PATHCONV=1 node test/host-lifecycle.mjs
- */
-
 import "./fixtures/isolate-keyring.cjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -50,9 +25,7 @@ const BLOCK_MS = 1500;
 process.env.PI_OFFLINE = "1";
 process.env.PI_SKIP_VERSION_CHECK = "1";
 process.env.PROBE_BLOCK_MS = String(BLOCK_MS);
-// Pin the terminal mechanism: this machine is win32, where `auto` would raise a Windows toast, and
-// an automated run must never pop a real system notification. The selection logic itself, including
-// win32 to toast, is asserted exhaustively by test/terminal-channel.mjs.
+// Capture OSC output instead of allowing a real Windows toast.
 process.env.PI_NOTIFY_CHANNEL = "osc777";
 delete process.env.PI_NOTIFY_DISABLE;
 
@@ -65,6 +38,11 @@ const workerNetworkLog = path.join(TMP, "worker-network.jsonl");
 const workerGuard = guardWorkerFork(workerNetworkLog);
 const parentNetworkAttempts = [];
 const networkAttempts = () => [...parentNetworkAttempts, ...readJsonl(workerNetworkLog)];
+// Pi snapshots proxy addresses on import. ALL_PROXY rejects delivery even with NO_PROXY=*.
+// The proxy contract below runs in a separate process with its own loopback proxy.
+for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) {
+  delete process.env[name];
+}
 process.env.NO_PROXY = process.env.no_proxy = "*";
 const realFetch = globalThis.fetch;
 const LOOPBACK_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
@@ -1629,7 +1607,9 @@ await step("投递邮箱不在 Pi 读取凭据：缺码产生不可用回执，�
   try {
     await withEnv({ PI_NOTIFY_QQ_SMTP_AUTH_CODE: code }, async () => {
       host = await makeHost({ label: "delivery-credential", extensions: [PROBE_ENTRY, PLUGIN_ENTRY],
-        userConfig: { ...NO_COALESCE, channels: ["email"], delivery: { timeoutMs: 1200, maxRetries: 1 },
+        // The budget covers two attempts. Allow the worker to start and reach the fake vault
+        // before the stalled read times out, still within promptForReceipts' five-second wait.
+        userConfig: { ...NO_COALESCE, channels: ["email"], delivery: { timeoutMs: 6000, maxRetries: 1 },
           providers: [{ id: "email", type: "email", enabled: true, options: { from: "sender@qq.com", to: ["reader@example.com"] } }] } });
     });
     await host.useModel("probe-fake", "fake-model");
@@ -1640,7 +1620,7 @@ await step("投递邮箱不在 Pi 读取凭据：缺码产生不可用回执，�
       const [receipt] = delta.deliveries;
       assert.equal(receipt.ok, false);
       assert.equal(receipt.attempts, 1);
-      assert.equal(receipt.skipped, mode === "missing");
+      assert.equal(receipt.skipped, mode === "missing", `${mode}: ${receipt.error}`);
       assert.match(receipt.error, mode === "missing" ? /未配置授权码/ : /投递超时.*结果未知/);
       assert.equal(delta.plugin.filter(row => row.event === "delivery_retry").length, 0);
       assert.deepEqual(capture.messages(), []);

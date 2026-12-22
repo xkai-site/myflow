@@ -8,7 +8,6 @@
 
 - [pi-usage-openai](work/scripts/pi/pi-usage-openai/README.md)
 - [pi-image-generation](work/scripts/pi/pi-image-generation/README.md)
-- [pi-video-generation](work/scripts/pi/pi-video-generation/README.md)
 - [pi-notification](work/scripts/pi/pi-notification/README.md)
 - [pi-edit-fallback](work/scripts/pi/pi-edit-fallback/README.md)
 - [pi-prompt-optimizer](work/scripts/pi/pi-prompt-optimizer/README.md)

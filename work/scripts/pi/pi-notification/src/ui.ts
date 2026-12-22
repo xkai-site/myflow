@@ -21,7 +21,6 @@ import {
   categoryPageItems,
   collectionValue,
   ruleSummary,
-  channelLabel,
   routingExceptions,
   type SettingCategory,
   type SettingItem,

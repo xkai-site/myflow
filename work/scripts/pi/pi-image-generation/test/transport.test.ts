@@ -35,7 +35,7 @@ for(const phase of ['before-rename','after-rename'])test(`cancellation ${phase} 
   throwIfAborted();
  });
  try {
-  await assert.rejects(saveGeneratedImages(dir,'provider','model',[image],controller.signal),error=>error.name==='AbortError');
+  await assert.rejects(saveGeneratedImages(dir,'provider','model',[image],controller.signal),{name:'AbortError'});
   assert.equal(controller.signal.aborted,true);
   assert.deepEqual(await readdir(output),[]);
   // A later non-cancelled save still works and creates exactly one final file.
