@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { resolveImageCommand } from "../command.ts";
-import { requireImageEndpoint, resolveLocalImageAuth, type ResolvedImageAuth } from "../credentials.ts";
+import { requireImageEndpoint, type ResolvedImageAuth } from "../credentials.ts";
 import { sanitizeError } from "../errors.ts";
 import { readImageConfig } from "../model-config.ts";
 import type { InputImage } from "../types.ts";
@@ -122,19 +122,15 @@ export async function runImageWorker(agentDir: string, fetch?: typeof globalThis
 			await rm(stagingDir(root), { recursive: true, force: true });
 		}
 
-		auth = await resolveLocalImageAuth(command.providerConfig, agentDir);
-		if (!auth) {
-			const authorization = receive(startup);
-			void authorization.catch(() => {});
-			await send({ type: "authorization" });
-			const message = await authorization;
-			if (message.type !== "authorize" || !message.auth.apiKey || Buffer.byteLength(JSON.stringify(message.auth)) > MAX_PACKET_BYTES) {
-				throw new Error("Image registry authorization was not supplied");
-			}
-			auth = message.auth;
+		const authorization = receive(startup);
+		void authorization.catch(() => {});
+		await send({ type: "authorization" });
+		const message = await authorization;
+		if (message.type !== "authorize" || !message.auth.apiKey || Buffer.byteLength(JSON.stringify(message.auth)) > MAX_PACKET_BYTES) {
+			throw new Error("Image registry authorization was not supplied");
 		}
-		auth.baseUrl = requireImageEndpoint(auth.baseUrl, command.providerConfig.adapter);
-		const requestAuth = auth;
+		auth = message.auth;
+		const requestAuth = { ...auth, baseUrl: requireImageEndpoint(auth.baseUrl) };
 		const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(EXECUTION_TIMEOUT_MS)]);
 		server = await control(root, submission.id, stop);
 		startup.throwIfAborted();
@@ -154,11 +150,11 @@ export async function runImageWorker(agentDir: string, fetch?: typeof globalThis
 		const { executeImage } = await import("../execution.ts");
 		const result = await executeImage(command, inputs, submission.cwd, async () => {
 			signal.throwIfAborted();
-			if (command.providerConfig.adapter === "openai-codex-images") verifyTokenLifetime(requestAuth.apiKey);
+			verifyTokenLifetime(requestAuth.apiKey);
 			const submitting = { ...receipt, phase: "submitting" as const };
 			await writeTask(root, submitting);
 			signal.throwIfAborted();
-			if (command.providerConfig.adapter === "openai-codex-images") verifyTokenLifetime(requestAuth.apiKey);
+			verifyTokenLifetime(requestAuth.apiKey);
 			record = submitting;
 			return requestAuth;
 		}, signal, fetch, receipt.id);

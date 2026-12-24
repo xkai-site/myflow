@@ -5,13 +5,11 @@ import path from "node:path";
 import { test } from "node:test";
 import { collectErrorCauses, createDiagnosticWriter, diagnosticHint, type ImageRequestDiagnostic } from "../src/diagnostics.ts";
 import { sanitizeDiagnosticText } from "../src/errors.ts";
-import { downloadImage, requestImageJson } from "../src/http.ts";
-import { generateAliWanImages } from "../src/ali-wan-images.ts";
+import { requestImageJson } from "../src/http.ts";
 import { generateOpenAICodexImages } from "../src/openai-codex-images.ts";
 
 const endpoint = "https://chatgpt.com/backend-api/codex/images/generations";
 const networkError = (code: string) => new TypeError("fetch failed", { cause: Object.assign(new Error(`${code}: connection failed`), { code, syscall: "connect" }) });
-const wan = { apiKey: "opaque-test-key", baseUrl: "https://token-plan.cn-beijing.maas.aliyuncs.com", prompt: "PRIVATE_PROMPT", model: "wan-test", size: "2K", images: [] };
 
 test("network failures retain bounded cause/AggregateError chains, code, stage and recovery hints without retrying", async () => {
 	for (const code of ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "UND_ERR_CONNECT_TIMEOUT", "CERT_HAS_EXPIRED", "SELF_SIGNED_CERT_IN_CHAIN"]) {
@@ -102,25 +100,22 @@ test("body-read failures remain distinguishable from connection failures", async
 	assert.equal(record!.requestId, "body-123");
 });
 
-test("both adapters and the CDN download carry safe diagnostics without forwarding credentials to CDN", async () => {
+test("Codex diagnostics redact credentials and prompts on network failure without retrying", async () => {
 	const token = `header.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "PRIVATE_ACCOUNT" } })).toString("base64url")}.signature`;
 	const records: ImageRequestDiagnostic[] = [];
 	const onDiagnostic = async (record: ImageRequestDiagnostic) => { records.push(record); return "test.json"; };
-	await assert.rejects(generateOpenAICodexImages({ ...wan, apiKey: token, baseUrl: "https://chatgpt.com/backend-api/codex", fetch: async () => { throw networkError("ECONNRESET"); }, onDiagnostic }), /ECONNRESET/);
-	assert.equal(records[0].operation, "generate");
 	let calls = 0;
-	await assert.rejects(generateAliWanImages({ ...wan, headers: { "x-private": "PRIVATE_HEADER" }, onDiagnostic, fetch: async (_url, options) => {
-		calls++;
-		assert.equal(options?.redirect, "error");
-		if (options?.method === "POST") return Response.json({ output: { choices: [{ message: { content: [{ image: "https://cdn.example.test/private/file.png?signature=SIGNED_SECRET" }] } }] } });
-		assert.equal(options?.headers, undefined);
-		throw new TypeError("fetch failed", { cause: Object.assign(new Error("https://proxyuser:proxypass@cdn.example.test/private/file.png?signature=SIGNED_SECRET PRIVATE_HEADER"), { code: "ECONNREFUSED" }) });
-	} }), /图片下载失败.*cdn.example.test/);
-	assert.equal(calls, 2); // One generation, one download; no automatic generation retry.
-	assert.equal(records[1].outcome, "success");
-	assert.equal(records[2].operation, "download");
-	assert.equal(records[2].model, wan.model);
-	assert.doesNotMatch(JSON.stringify(records), /SIGNED_SECRET|proxypass|proxyuser|PRIVATE_HEADER|PRIVATE_ACCOUNT|PRIVATE_PROMPT|private\/file/);
+	await assert.rejects(generateOpenAICodexImages({
+		apiKey: token, baseUrl: "https://chatgpt.com/backend-api/codex", prompt: "PRIVATE_PROMPT", model: "test", size: "auto", images: [],
+		headers: { "x-private": "PRIVATE_HEADER" }, onDiagnostic, fetch: async (_url, options) => {
+			calls++;
+			assert.equal(options?.redirect, "error");
+			throw new TypeError("PRIVATE_HEADER PRIVATE_PROMPT PRIVATE_ACCOUNT", { cause: networkError("ECONNRESET") });
+		},
+	}), /ECONNRESET/);
+	assert.equal(calls, 1);
+	assert.equal(records[0].operation, "generate");
+	assert.doesNotMatch(JSON.stringify(records), /PRIVATE_HEADER|PRIVATE_ACCOUNT|PRIVATE_PROMPT/);
 });
 
 test("redaction covers cause fields, reflected prompts, credentials, encoded secrets and terminal controls before truncation", async () => {
@@ -171,7 +166,6 @@ test("log failures cannot mask network errors or successful requests", async () 
 		operation: "generate", fetch: async () => Response.json({ ok: true }),
 		onDiagnostic: async (record) => { assert.equal(record.outcome, "success"); throw new Error("PRIVATE_WRITE_FAILURE"); },
 	}), { ok: true });
-	await assert.rejects(downloadImage("http://cdn.test/image.png", { maxBytes: 10 }), /non-HTTPS/);
 });
 
 test("diagnostic files are unique, atomic, private and reject unsafe directories", async () => {

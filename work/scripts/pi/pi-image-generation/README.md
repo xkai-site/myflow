@@ -35,24 +35,20 @@ pi install .
 
 也可输入 `/image --settings` → OpenAI → 登录 / 重新认证。此入口只在主输入框预填 `/login openai-codex`，需按 Enter 执行；若有草稿，会先确认是否替换。它不会自动登录或把命令交给 LLM。登录完成后重新运行 `/image`，无需重载。
 
-设置页可查看状态和凭据路径。Pi provider 凭据位于 `<getAgentDir()>/auth.json`，不是图片专用 Key 文件。
+设置页可查看状态和凭据路径。Pi provider 凭据位于 `<getAgentDir()>/auth.json`。
 普通 `openai` 与 `openai-codex` 是不同账户配置；仅登录普通 OpenAI 或 Codex CLI 不会自动配置此账户。插件不读取 `~/.codex/auth.json`，不要手动复制 token。
 
 请求使用 ChatGPT Codex 订阅后端 `https://chatgpt.com/backend-api/codex/images/generations` 或 `/images/edits`，**不是 OpenAI Platform API Key 接口**。模型支持、权益与额度由服务端决定。
 
-### 千问：Token Plan CN Key
+图片请求仅允许官方 HTTPS 端点，不自动跟随重定向。沿用 Pi 的 `HTTP_PROXY`、`HTTPS_PROXY`（含启动时从 `httpProxy` 设置注入的值）以及提交时的 `NO_PROXY`。同名小写变量优先；所需代理不可用时，不改走直连。
 
-在 Pi TUI 输入 `/image --settings` → 千问，秘密输入并确认保存 Key，下一次请求生效。**仅支持 Token Plan CN，不支持普通百炼/DashScope 按量付费 Key。**
+### 从旧版本升级
 
-认证优先级：已保存图片专用 Key → Pi 启动环境中的 `PI_IMAGE_QWEN_API_KEY` → `qwen-token-plan-cn` provider。仅来源未配置时查下一项；读取损坏或认证失败不静默回退。
+Qwen 图像接口已退役。旧 `models.jsonc` 中的相关账户和模型会被忽略，不改写文件。若默认模型指向已退役的选项，RPC 需显式指定可用模型，直到修正 `defaultModel` 并 `/reload`。若只剩已退役账户，请恢复随包清单并 `/reload`，再自行决定是否登录 Codex。已有任务仍可查询，历史图片仍可预览。
 
-- 专用 Key 是用户级**明文**文件：`<getAgentDir()>/pi-image-generation/auth.json`，通常为 `~/.pi/agent/pi-image-generation/auth.json`，支持 `PI_CODING_AGENT_DIR`。Windows 依赖用户目录 ACL，不要提交或分享。
-- 设置支持查看来源、替换及删除专用 Key；删除不影响 provider 凭据。保存只验证本地写入，不发送付费验证请求。
-- 非 TUI 不能秘密输入：先在 TUI 保存，或通过安全启动环境注入；不要把 Key 放入命令、提示词或会话。
-- 可复用 Pi 1.6.0 的 `qwen-token-plan-cn`（Team CN）凭据。其聊天网关已迁移至 `token-plan.maas.qianwenaiapi.com`，但本插件的图片请求仍发送到 `https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation`。
+RPC 以 `wan`、`wan-pro` 或旧清单里的相关自定义模型 key 开头时会报错，不会转交默认模型。要改用 Codex，请在 `/image --help` 中选择模型并更新脚本。若这些词只是提示词的一部分，请写成 `/image -- wan ...`。TUI 的提示词预填规则不变。
 
-认证仅允许适配器支持的官方 HTTPS 端点，不支持自定义认证主机；认证请求和图片下载均不自动跟随重定向。
-图片请求和 Wan 下载沿用 Pi 的 `HTTP_PROXY`、`HTTPS_PROXY`（含启动时从 `httpProxy` 设置注入的值）以及提交时的 `NO_PROXY`。同名小写变量优先；所需代理不可用时，不改走直连。
+插件不再读取 `PI_IMAGE_QWEN_API_KEY` 或旧版明文文件 `<getAgentDir()>/pi-image-generation/auth.json`，不会替你删除凭据。请自行决定是否清理，不要误删 Pi 的 `auth.json`。
 
 ## 命令与 TUI
 
@@ -85,9 +81,9 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 
 | 参数 | 当前行为 |
 | --- | --- |
-| `model-key` | 放在首词，使用下节的 key，不是上游 ID；仅一个图片账户配置有效时可省略，使用其 `defaultModel` |
-| `--size` | 默认值、预设、自定义尺寸及生成/编辑差异查模型配置；OpenAI 用 `宽x高`，Wan 用 `宽*高` |
-| `--quality` | OpenAI 按配置提供，默认 `auto`；Wan 拒绝 |
+| `model-key` | 放在首词，使用下节的 key，不是上游 ID；仅有一个可用图片账户且 `defaultModel` 有效时可省略 |
+| `--size` | 默认值、预设、自定义尺寸及生成/编辑差异查模型配置；自定义尺寸用 `宽x高` |
+| `--quality` | 按模型配置提供，默认 `auto` |
 | `--complexity` | 仅两款 2.6 支持 `low`、`medium`、`high`，默认 `high`；控制布局规划，不是画质 |
 | `--format` | 两款 2.5 和两款 2.6 支持 `png`（默认）、`jpeg`、`webp`；其他模型拒绝显式参数；实验格式见下节 |
 | `--background` | 同上四款支持 `auto`（默认）、`opaque`、`transparent`；JPEG 与透明互斥 |
@@ -112,7 +108,7 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 {"id":"image-1","type":"prompt","message":"/image openai-flare-26 --request-id REQUEST_ID --quality high --complexity medium -- 一只水彩橘猫"}
 ```
 
-如果首次提交的是编辑，`message` 可用 `/image openai-flare-26 --request-id REQUEST_ID --image 'original.png' -- 修改背景`；千问生成可用 `/image wan --request-id REQUEST_ID --size 2K -- 一只水彩橘猫`。
+如果首次提交的是编辑，`message` 可用 `/image openai-flare-26 --request-id REQUEST_ID --image 'original.png' -- 修改背景`。
 **RPC 破坏性变化：生成命令只返回受理号，不再等待成品。** 按 LF 持续读取 stdout JSONL：
 
 - `response.id` 对应外层 RPC 请求；`response.success: true` 只表示 Pi 处理了命令。串行消费请求和通知，从 `type: "extension_ui_request"`、`method: "notify"` 的 `Image task accepted: ID` 取任务号，再发 `/image status ID`。通知无需回复，通知 `id` 不是外层请求 ID。
@@ -122,12 +118,12 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 
 插件自带短时执行进程。每个 Profile 同时只接受一个图片任务，收尾前不释放锁，忙碌时拒绝新任务。执行超时为 300 秒，取消不撤回服务商已经收到的请求。已受理任务可跨 Pi 退出、切换或重载继续执行；执行端退出或机器重启后只查本地状态，不自动重放。`submission_unknown` 不证明未发送；已落盘而状态未提交时，查询会提示检查匹配任务 ID 的文件。去重不是服务商的幂等保证；请勿清理在途或结果不明的记录。升级或回退前用 `tasks` 确认无在途任务。
 
-执行端从既有文件和启动环境读取本地图片 Key；仅需 Pi registry 时，才通过私有本机通道向当前会话取得本次请求的授权。OAuth 的读取、刷新和保存仍由 Pi 原生认证处理，不交接刷新令牌。任务记录不保存请求正文或凭据；Pi 输入事件已有的图片附件使用私有临时文件交接。
+执行端通过私有本机通道向当前 Pi 会话取得本次请求的授权。OAuth 的读取、刷新和保存仍由 Pi 原生认证处理，不交接刷新令牌。任务记录不保存请求正文或凭据；Pi 输入事件已有的图片附件使用私有临时文件交接。
 
 ## 模型与配置
 
 唯一模型清单为插件根目录 [models.jsonc](models.jsonc)，修改后 `/reload`；不从 Codex 缓存或另一份用户/项目清单发现图片模型。
-当前各模型均启用，OpenAI 默认 `openai-flare-26`，千问默认 `wan`。清单中的定位供选择参考，不保证服务端效果或可用性。
+当前各模型均启用，默认 `openai-flare-26`。清单中的定位供选择参考，不保证服务端效果或可用性。
 
 | key | 上游模型 ID | 定位 |
 | --- | --- | --- |
@@ -136,8 +132,6 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 | `openai-flare` | `gpt-image-2.5-flare` | 上代快速生成 |
 | `openai-sunburst` | `gpt-image-2.5-sunburst` | 上代精细生成与编辑 |
 | `openai` | `gpt-image-2` | 兼容已有工作流，不随默认模型重映射 |
-| `wan` | `wan2.7-image` | 基础生成与参考图编辑，千问默认 |
-| `wan-pro` | `wan2.7-image-pro` | 4K 生成，编辑最高 2K |
 
 参数、默认值及范围以配置和 `/image --help` 为准，不按模型名称推断。所有模型支持生成和参考图编辑，每次请求一张，无批量数量参数或多轮连续编辑。
 参考图校验签名、MIME、数量及大小；OpenAI 的 JSON data URL 限制包含 MIME 前缀与 Base64 开销，不等于其他上传协议的文件上限，也不是 Codex 服务端实测上限。
@@ -163,9 +157,9 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 
 | 现象 | 恢复要点 |
 | --- | --- |
-| 无账户 / 401 | `/image --settings`，OpenAI 重新原生登录，千问更新 Key |
+| 无账户 / 401 | 在 Pi TUI 中执行 `/login openai-codex` 重新认证 |
 | 403 / 429 | 检查账户权限、模型、额度及限流，本地启用不等于上游授权 |
-| 网络失败 / 超时 / 5xx | 按日志区分生成、编辑、下载及等待响应头/读取阶段；检查启动 Pi 的网络与代理，不关闭 TLS 验证 |
+| 网络失败 / 超时 / 5xx | 按日志区分生成或编辑请求、等待响应头或读取阶段；检查启动 Pi 的网络与代理，不关闭 TLS 验证 |
 | 配置或输入错误 | 修复配置后重载，核对 key、模型参数、格式组合及参考图限制 |
 | 格式不符 / 无 Alpha | 不保存、不自动重试；检查通道支持和上游结果，不能改后缀/MIME 修复 |
 | 保存失败 | 检查项目权限、空间及 `.pi`/输出目录是否为符号链接，不立即重新生成 |
@@ -185,7 +179,7 @@ npm run test:host
 
 `npm test` 只运行单元测试；宿主回归另跑 `npm run test:host`。两者按 Node 测试运行器的实测汇总分别统计，重跑（含下文的倒序兼容检查）不累计为新增用例。
 
-测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE，以及原生 TUI、历史链接与预览降级。TUI 回归包含任务失败、提交结果不明、执行端暂不可达及查询或取消失败时的提示。独立进程测试覆盖 Pi 退出后继续、同 ID 重传、IPC 或磁盘回执丢失、控制端探测超时、响应体或 Wan 下载挂起时取消、迟到授权、同长度文件替换与发布失败；另用真实回环 CONNECT 检查代理路由，并验证非法授权头和 POSIX FIFO 不发送生成请求。
+测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE，以及原生 TUI、历史链接与预览降级。TUI 回归包含任务失败、提交结果不明、执行端暂不可达及查询或取消失败时的提示。独立进程测试覆盖 Pi 退出后继续、同 ID 重传、IPC 或磁盘回执丢失、控制端探测超时、读取响应体挂起时取消、迟到授权、同长度文件替换与发布失败；另用真实回环 CONNECT 检查代理路由，并验证非法授权头和 POSIX Markup FIFO 不发送生成请求。
 宿主测试使用完整的已安装 Pi 1.10.0 SDK 及依赖；`test/sdk.ts` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。
 
 模型顺序兼容检查（若环境变量原已设置，执行后恢复原值）：

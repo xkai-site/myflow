@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Removed
+
+- 退役 Qwen 图像生成和编辑接口，移除专用 Key 设置。旧账户和模型配置会被忽略，原凭据保留。RPC 使用旧模型 key 时会报错，不会改用 Codex；请用 `/image --help` 查看可选模型。
+
 ## [0.2.3]
 
 ### Fixed

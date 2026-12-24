@@ -1,4 +1,4 @@
-import { assertModelEnabled, normalizeNativeOutput, normalizeModelSize, sizeForOutput, type ImageConfig, type ImageModelConfig } from "./model-config.ts";
+import { assertModelEnabled, isRetiredSelector, normalizeNativeOutput, normalizeModelSize, sizeForOutput, type ImageConfig, type ImageModelConfig, type ImageProviderConfig } from "./model-config.ts";
 import type { ParsedImageCommand, ResolvedImageCommand } from "./types.ts";
 
 interface Token {
@@ -15,6 +15,10 @@ export function parseImageCommand(text: string, config: ImageConfig): ParsedImag
 	}
 
 	const tokens = tokenize(text.slice("/image".length).trim());
+	// An unknown first word is normally a prompt for the default model. Never reroute an old selector.
+	if (tokens.length && isRetiredSelector(tokens[0].value, config)) {
+		throw new Error("This image model has been retired. Choose a model from /image --help, or use /image -- <prompt> for literal text. No request sent.");
+	}
 	let modelKey: string | undefined;
 	let requestId: string | undefined;
 	let size: string | undefined;
@@ -143,10 +147,12 @@ export function resolveImageCommand(
 		size: normalizeModelSize(sizeForOutput(model, task, imageOutput.outputFormat), command.size), quality, complexity, ...imageOutput };
 }
 
-export function inferModelForSingleAccount(config: ImageConfig, availableProviderIds: readonly string[]): ImageModelConfig | undefined {
-	if (availableProviderIds.length !== 1) return undefined;
-	const provider = config.providers.find((p) => p.id === availableProviderIds[0]);
-	return config.models.find((model) => model.key === provider?.defaultModel && model.enabled !== false);
+export function defaultModelKey(available: readonly ImageProviderConfig[]): string {
+	if (!available.length) throw new Error("No image account configured");
+	if (available.length > 1) throw new Error("Multiple image accounts configured; specify a model key from /image --help");
+	const key = available[0].defaultModel;
+	if (!key) throw new Error("The default image model has been retired. Specify a model key from /image --help or update models.jsonc and /reload.");
+	return key;
 }
 
 export function usageText(config?: ImageConfig): string {
@@ -156,7 +162,7 @@ export function usageText(config?: ImageConfig): string {
 		"参数菜单默认开始生成，需要时再调整尺寸、画质、复杂度、输出格式和背景；仅显示模型支持的选项。",
 		"编辑任务需填写参考图路径，每行一个；Escape 取消，参数选项内 Escape 返回菜单。",
 		"OpenAI 参考图限制按 Platform JSON 编辑接口配置，含 data URL 前缀与 Base64 编码开销；张数和大小见 models.jsonc，并非 Codex 通道实测上限。",
-		"账户：/image --settings（秘密输入仅支持 TUI，不要将 Key 写入命令）",
+		"账户：/image --settings（仅 TUI，复用 Pi 的 /login openai-codex）",
 		"TUI 等待成品时按 Escape 请求取消本机任务；完成后在会话中显示成品。",
 		"历史默认显示经校验的原图链接及终端预览；也可用 /image --preview 重新校验并单独查看。",
 		"非交互/RPC 提交仅返回任务 ID。使用 /image tasks、/image status ID 或 /image cancel ID。",
@@ -168,10 +174,10 @@ export function usageText(config?: ImageConfig): string {
 		"实验 SVG：--format svg，仅生成，安全静态 XML 校验后保存原文件，不支持编辑、流式、压缩或自选作者模型。",
 		"RPC 编辑：--image PATH 可重复，第一张是原图；实验 Markup：--markup PATH，独立透明 PNG，方向归一化后与原图同尺寸，不计入普通参考图。",
 		"实验 GIF：--format gif [--frame-count N] [--frame-duration-ms N]；默认 9 帧、200ms，范围见配置（保守 2～16 帧、20～2000ms），仅生成，不支持透明背景、流式或压缩参数。终端不播放动画。",
-		"只有一个已配置图片账户时可省略 model-key，使用该账户默认模型。",
+		"只有一个已配置图片账户且有默认模型时可省略 model-key。",
 		"提示词以模型 key 或选项开头时，先写 --。标准 RPC 不处理图片附件，编辑请显式提供本地 --image 路径。Windows 路径请用正斜杠或单引号。",
 		...(config ? [
-			...config.providers.map((provider) => `默认模型：${provider.name} → ${provider.defaultModel}`),
+			...config.providers.map((provider) => `默认模型：${provider.name} → ${provider.defaultModel ?? "已退役，请显式选择模型"}`),
 			...config.models.map((model) => `  ${model.key}: ${model.name}${model.description ? ` - ${model.description}` : ""}${model.enabled === false ? " [已禁用]" : ""}`),
 		] : []),
 		"参数值和输入限制见插件目录 models.jsonc；修改后执行 /reload。复杂度控制布局规划，画质控制渲染细节。",

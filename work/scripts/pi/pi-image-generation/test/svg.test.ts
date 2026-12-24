@@ -10,7 +10,6 @@ import { validateStaticSvg, SVG_MAX_BYTES, SVG_MAX_DEPTH, SVG_MAX_NODES } from "
 import { decodeGeneratedArtifact, decodeGeneratedImage, saveGeneratedImages } from "../src/image-files.ts";
 import { normalizeNativeOutput, outputFormatForTask } from "../src/model-config.ts";
 import { buildOpenAICodexRequest, generateOpenAICodexImages } from "../src/openai-codex-images.ts";
-import { buildAliWanRequest } from "../src/ali-wan-images.ts";
 const config=await readTestConfig();
 const token=`header.${Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"offline"}})).toString("base64url")}.signature`;
 const baseUrl="https://chatgpt.com/backend-api/codex";
@@ -27,7 +26,6 @@ test("SVG has explicit per-model experimental generation-only controls and never
   assert.throws(()=>normalizeNativeOutput(on,{outputFormat:"svg"},"edit"),/editing/);
   for(const extra of [{stream:true},{partialImages:0},{partial_images:1},{svg:{model:"invented"}},{output_compression:80},{prompt_rewriter:false},{frameCount:2}]) assert.throws(()=>normalizeNativeOutput(on,{outputFormat:"svg",...extra},"generate"),/not enabled|require/);
  }
- assert.throws(()=>buildAliWanRequest(options()),/not supported/);
  assert.throws(()=>buildOpenAICodexRequest(options({modelConfig:undefined,apiKey:"bad"})),/disabled/);
 });
 

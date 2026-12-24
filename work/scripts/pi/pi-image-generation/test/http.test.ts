@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "node:http";
 import { gzipSync } from "node:zlib";
-import { downloadImage, readJsonResponse, requestImageJson } from "../src/http.ts";
+import { readJsonResponse, requestImageJson } from "../src/http.ts";
 import type { ImageRequestDiagnostic } from "../src/diagnostics.ts";
 
 const encode = (text: string) => new TextEncoder().encode(text);
@@ -62,10 +62,10 @@ test("oversized declared JSON length cancels before reading, even if cancellatio
 	assert.equal(fixture.response.body!.locked, false);
 });
 
-test("binary download stops and cancels as soon as a lengthless response exceeds the limit", async () => {
+test("JSON reads stop and cancel at the growth boundary of a lengthless response", async () => {
 	let cancelled = 0;
 	const fixture = streamed([new Uint8Array(64 * 1024), Uint8Array.of(1), new Uint8Array(128 * 1024)], {}, () => { cancelled++; });
-	await assert.rejects(downloadImage("https://fixture.example/output", { maxBytes: 64 * 1024, fetch: async () => fixture.response }), /exceeds the size limit/);
+	await assert.rejects(readJsonResponse(fixture.response, 64 * 1024), /Provider response is too large/);
 	assert.equal(fixture.reads(), 2);
 	assert.equal(cancelled, 1);
 	assert.equal(fixture.response.body!.locked, false);

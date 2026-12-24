@@ -3,6 +3,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { defaultModelKey, parseImageCommand, usageText } from "../src/command.ts";
 import { normalizeModelSize, parseImageConfig, readImageConfig, sizeForTask, validateImageConfig } from "../src/model-config.ts";
 
 import { getModel, getProvider, readTestConfig } from "./config-helpers.ts";
@@ -10,20 +11,19 @@ import { getModel, getProvider, readTestConfig } from "./config-helpers.ts";
 const config = await readTestConfig();
 
 test("shipped config preserves current models and defaults", () => {
-	const legacy = ["openai", "wan", "wan-pro"].map((key) => config.models.find((m) => m.key === key)!);
-	assert.deepEqual(legacy.map((m) => m.key), ["openai", "wan", "wan-pro"]);
-	assert.ok(legacy.every((m) => m.enabled !== false));
-	assert.deepEqual(legacy.map((m) => m.id), ["gpt-image-2", "wan2.7-image", "wan2.7-image-pro"]);
-	assert.deepEqual(legacy.map((m) => m.prompt.maxChars), [32000, 5000, 5000]);
-	assert.deepEqual(legacy.map((m) => m.inputImages.maximum), [16, 9, 9]);
-	assert.deepEqual(legacy.map((m) => m.inputImages.maxBytes), [15728622, 20 * 1024 * 1024, 20 * 1024 * 1024]);
-	assert.deepEqual(legacy.map((m) => m.inputImages.maxDataUrlLength), [20971520, undefined, undefined]);
-	assert.deepEqual(legacy.map((m) => normalizeModelSize(sizeForTask(m, "generate"))), ["auto", "2K", "2K"]);
-	assert.equal(legacy[0].quality?.default, "auto");
-	assert.deepEqual(legacy[0].quality?.options.map((o) => o.value), ["auto", "low", "medium", "high"]);
+	const legacy = getModel(config, "openai");
+	assert.equal(config.models.length, 5);
+	assert.ok(config.models.every(m => m.provider === "openai" && m.enabled !== false));
+	assert.equal(legacy.id, "gpt-image-2");
+	assert.equal(legacy.prompt.maxChars, 32000);
+	assert.equal(legacy.inputImages.maximum, 16);
+	assert.equal(legacy.inputImages.maxBytes, 15728622);
+	assert.equal(legacy.inputImages.maxDataUrlLength, 20971520);
+	assert.equal(normalizeModelSize(sizeForTask(legacy, "generate")), "auto");
+	assert.equal(legacy.quality?.default, "auto");
+	assert.deepEqual(legacy.quality?.options.map((o) => o.value), ["auto", "low", "medium", "high"]);
 	assert.deepEqual(config.providers, [
 		{ id: "openai", name: "OpenAI Codex", adapter: "openai-codex-images", auth: { type: "provider", providerId: "openai-codex" }, defaultModel: "openai-flare-26" },
-		{ id: "qwen", name: "Qwen Token Plan CN", adapter: "ali-wan-images", auth: { type: "api-key", env: "PI_IMAGE_QWEN_API_KEY", fallbackProviderId: "qwen-token-plan-cn" }, defaultModel: "wan" },
 	]);
 });
 
@@ -52,21 +52,42 @@ test("GPT Image 2.5 models are enabled with configured quality and dimension rul
 	}
 });
 
-test("Wan positioning matches existing generation/edit capabilities without performance claims", () => {
-	for (const [key, id, description, generateSizes] of [
-		["wan", "wan2.7-image", "基础生图与参考图编辑", ["1K", "2K"]],
-		["wan-pro", "wan2.7-image-pro", "4K 生图，编辑最高 2K", ["1K", "2K", "4K"]],
-	] as const) {
-		const model = getModel(config, key);
-		assert.equal(model.id, id);
-		assert.equal(model.description, description);
-		assert.doesNotMatch(model.description!, /[·•]/);
-		assert.deepEqual(model.tasks, ["generate", "edit"]);
-		assert.deepEqual(model.size.generate.options.map((option) => option.value), generateSizes);
-		assert.deepEqual(sizeForTask(model, "edit").options.map((option) => option.value), ["1K", "2K"]);
-		assert.equal(model.quality, undefined);
-		assert.equal(model.complexity, undefined);
+test("legacy catalog entries are ignored without rewriting the catalog or routing their aliases", () => {
+	const legacy = {
+		...config,
+		providers: [{ id: "old-account", adapter: "ali-wan-images", defaultModel: "old-default" }, ...config.providers],
+		models: [{ provider: "qwen", key: "wan" }, { provider: "old-account", key: "custom-key" }, ...config.models],
+	};
+	const original = structuredClone(legacy);
+	const parsed = validateImageConfig(legacy);
+	assert.deepEqual(legacy, original);
+	assert.deepEqual(parsed.models, config.models);
+	assert.deepEqual(parsed.providers, config.providers);
+	assert.equal(usageText(parsed), usageText(config));
+	for (const key of ["old-default", "custom-key"]) {
+		assert.throws(() => parseImageCommand(`/image ${key} cat`, parsed), /retired/);
 	}
+	assert.equal(parseImageCommand("/image openai cat", parsed).modelKey, "openai");
+	assert.throws(() => validateImageConfig({ ...legacy, models: [...legacy.models, { provider: "unknown" }] }));
+});
+
+test("retired default disables inference without disabling explicit Codex models", () => {
+	const raw = structuredClone(config);
+	getProvider(raw, "openai").defaultModel = "wan-pro";
+	const parsed = validateImageConfig(raw);
+	assert.throws(() => defaultModelKey(parsed.providers), /retired/);
+	assert.equal(parseImageCommand("/image openai cat", parsed).modelKey, "openai");
+	assert.doesNotMatch(usageText(parsed), /wan-pro/);
+});
+
+test("a retired-only catalog does not invent a replacement provider or default", () => {
+	const parsed = parseImageConfig(JSON.stringify({ version: 1,
+		providers: [{ id: "qwen", adapter: "ali-wan-images", defaultModel: "wan" }],
+		models: [{ provider: "qwen", key: "wan" }],
+	}));
+	assert.deepEqual(parsed.providers, []);
+	assert.deepEqual(parsed.models, []);
+	assert.doesNotMatch(usageText(parsed), /默认模型：/);
 });
 
 test("either GPT Image 2.5 model can be configured as the OpenAI default", () => {
@@ -78,15 +99,14 @@ test("either GPT Image 2.5 model can be configured as the OpenAI default", () =>
 });
 
 test("dimension boundaries and edit-specific policies", () => {
-	const [openai, wan, pro] = ["openai", "wan", "wan-pro"].map((key) => getModel(config, key));
+	const openai = structuredClone(getModel(config, "openai"));
 	assert.equal(normalizeModelSize(sizeForTask(openai, "edit"), "1024x1024"), "1024x1024");
 	assert.throws(() => normalizeModelSize(openai.size.generate, "1000x1000"), /constraints/);
 	assert.throws(() => normalizeModelSize(openai.size.generate, "16x16"), /constraints/);
-	assert.equal(normalizeModelSize(wan.size.generate, "1024x1024"), "1024*1024");
-	assert.equal(normalizeModelSize(pro.size.generate, "4k"), "4K");
-	assert.throws(() => normalizeModelSize(sizeForTask(pro, "edit"), "4K"));
-	assert.throws(() => normalizeModelSize(wan.size.generate, "4096*4096"));
-	assert.equal(normalizeModelSize(pro.size.generate, "4096*4096"), "4096*4096");
+	assert.throws(() => normalizeModelSize(openai.size.generate, "1024*1024"));
+	openai.size.edit = { default: "auto", options: [{ value: "auto", label: "自动" }] };
+	assert.throws(() => normalizeModelSize(sizeForTask(openai, "edit"), "1024x1024"));
+	assert.equal(normalizeModelSize(sizeForTask(openai, "generate"), "1024X1024"), "1024x1024");
 });
 
 test("JSONC permits comments/trailing commas, rejects duplicate properties and syntax without echo", () => {
@@ -103,13 +123,16 @@ test("schema rejects unknown fields, duplicate models, bad auth/defaults/referen
 		(c: any) => { c.models.push(getModel(c, "openai")); },
 		(c: any) => { getModel(c, "openai").provider = "missing"; },
 		(c: any) => { getProvider(c, "openai").defaultModel = "missing"; },
-		(c: any) => { getModel(c, getProvider(c, "openai").defaultModel).enabled = false; },
+		(c: any) => { getModel(c, getProvider(c, "openai").defaultModel!).enabled = false; },
 		(c: any) => { getModel(c, "openai").enabled = "false"; },
 		(c: any) => { getProvider(c, "openai").auth.providerId = "other-oauth"; },
 		(c: any) => { getModel(c, "openai").quality.default = "missing"; },
 		(c: any) => { getModel(c, "openai").size.generate.custom.maxPixels = 1; },
 		(c: any) => { getModel(c, "openai").inputImages.mimeTypes = ["image/svg+xml"]; },
-		(c: any) => { getModel(c, "wan").quality = getModel(c, "openai").quality; },
+		(c: any) => { c.providers[0].auth.type = "api-key"; },
+		(c: any) => { c.providers[0].auth.env = "PRIVATE"; },
+		(c: any) => { c.providers[0].adapter = "unsupported"; },
+		(c: any) => { c.models[0].size.generate.custom.separator = "*"; },
 	];
 	for (const mutate of mutations) {
 		const next = structuredClone(config); mutate(next);
@@ -161,7 +184,6 @@ test("optional positioning/complexity schema stays strict and backwards compatib
 		(c: any) => { getModel(c, "openai-flare-26").complexity.default = "missing"; },
 		(c: any) => { getModel(c, "openai-flare-26").complexity.extra = true; },
 		(c: any) => { getModel(c, "openai-flare-26").complexity.options.push({ value: "high", label: "Duplicate" }); },
-		(c: any) => { getModel(c, "wan").complexity = getModel(c, "openai-flare-26").complexity; },
 	]) {
 		const next = structuredClone(config); mutate(next);
 		assert.throws(() => validateImageConfig(next), /complexity/);

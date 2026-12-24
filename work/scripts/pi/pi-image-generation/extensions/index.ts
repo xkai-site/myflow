@@ -4,12 +4,12 @@ import { BorderedLoader, getAgentDir, type ExtensionAPI, type ExtensionContext }
 import { matchesKey } from "@earendil-works/pi-tui";
 import { cancelImageTask, checkImageResult, findImageArtifact, imageStatus, imageTasks, issueImageTaskId, submitImageTask } from "../src/background/client.ts";
 import { active, EXECUTION_TIMEOUT_MS, type TaskStatus } from "../src/background/protocol.ts";
-import { inferModelForSingleAccount, isImageCommand, parseImageCommand, resolveImageCommand, usageText } from "../src/command.ts";
+import { defaultModelKey, isImageCommand, parseImageCommand, resolveImageCommand, usageText } from "../src/command.ts";
 import { parseReferenceImagePaths } from "../src/image-files.ts";
 import { sanitizeError } from "../src/http.ts";
 import { readImageConfig, type ImageConfig, type ImageProviderConfig } from "../src/model-config.ts";
 import { formatImageLink } from "../src/preview-link.ts";
-import { getAccountStatus, resolveRegistryImageAuth } from "../src/credentials.ts";
+import { getAccountStatus, resolveImageAuth } from "../src/credentials.ts";
 import { runAccountSettings } from "../src/account-settings.ts";
 import { selectItem, selectParameters } from "../src/tui-options.ts";
 import { createResultView } from "../src/result-view.ts";
@@ -63,7 +63,7 @@ export async function registerImageCommands(pi: ExtensionAPI, tasks: ImageContro
 
 	async function submit(command: ResolvedImageCommand, images: readonly ImageContent[], ctx: ExtensionContext): Promise<void> {
 		const start = (signal: AbortSignal, cancel?: AbortSignal) => tasks.submit(agentDir, ctx.cwd, command, images,
-			() => resolveRegistryImageAuth(command.providerConfig, ctx.modelRegistry), command.requestId, signal, cancel);
+			() => resolveImageAuth(command.providerConfig, ctx.modelRegistry), command.requestId, signal, cancel);
 		if (ctx.mode !== "tui") {
 			const task = await start(session.signal);
 			ctx.ui.notify(`Image task accepted: ${task.id} (${task.phase})\n/image status ${task.id}`, "info");
@@ -158,8 +158,9 @@ export async function registerImageCommands(pi: ExtensionAPI, tasks: ImageContro
 				if (input === "--settings") { await runAccountSettings(ctx, config, agentDir); return; }
 				if (input === "--preview") { await showHistoryPreview(ctx, config); return; }
 				if (!config) throw new Error(configError ?? "Image config is unavailable; fix models.jsonc and /reload");
+				if (!config.providers.length) throw new Error("No supported image providers remain. Restore models.jsonc and /reload. No request sent.");
 				if (wizard) await runImageWizard(args, ctx, config, agentDir, submit);
-				else await runRawImageRequest(`/image ${args}`.trimEnd(), images, ctx, config, agentDir, submit);
+				else await runRawImageRequest(`/image ${args}`.trimEnd(), images, ctx, config, submit);
 			} finally { busy = false; }
 		} catch (error) {
 			if (!session.signal.aborted) ctx.ui.notify(sanitizeError(error instanceof Error ? error.message : "图片生成失败"), "error");
@@ -213,11 +214,11 @@ async function showHistoryPreview(ctx: ExtensionContext, config?: ImageConfig): 
 type Submit = (command: ResolvedImageCommand, images: readonly ImageContent[], ctx: ExtensionContext) => Promise<void>;
 
 async function runImageWizard(args: string, ctx: ExtensionContext, config: ImageConfig, agentDir: string, submit: Submit): Promise<void> {
-	let available = await getAvailableProviders(ctx, config, agentDir);
+	let available = getAvailableProviders(ctx, config);
 	if (!available.length) {
 		ctx.ui.notify("尚未配置图片账户，请先完成账户设置", "warning");
 		await runAccountSettings(ctx, config, agentDir);
-		available = await getAvailableProviders(ctx, config, agentDir);
+		available = getAvailableProviders(ctx, config);
 		if (!available.length) return;
 	}
 	const task = await selectItem(ctx, "图片任务", [
@@ -248,27 +249,21 @@ async function runImageWizard(args: string, ctx: ExtensionContext, config: Image
 	await submit(command, [], ctx);
 }
 
-async function runRawImageRequest(text: string, images: readonly ImageContent[], ctx: ExtensionContext, config: ImageConfig, agentDir: string, submit: Submit): Promise<void> {
+async function runRawImageRequest(text: string, images: readonly ImageContent[], ctx: ExtensionContext, config: ImageConfig, submit: Submit): Promise<void> {
 	const parsed = parseImageCommand(text, config);
 	if (parsed.help || !parsed.prompt) { ctx.ui.notify(usageText(config), parsed.help ? "info" : "warning"); return; }
-	let model = parsed.modelKey ? config.models.find((m) => m.key === parsed.modelKey) : undefined;
-	// Explicit selectors can fail parameter validation even before account-status lookup.
-	let command = model ? resolveImageCommand(parsed, model, images.length, config) : undefined;
-	if (!command) {
-		const available = await getAvailableProviders(ctx, config, agentDir);
-		model = inferModelForSingleAccount(config, available.map((p) => p.id));
-		if (!model) throw new Error(available.length ? "Multiple image accounts configured; specify a model key from /image --help" : "No image account configured");
-		command = resolveImageCommand(parsed, model, images.length, config);
-	}
-	await submit(command, images, ctx);
+	// Explicit selectors are validated before any account lookup.
+	const key = parsed.modelKey ?? defaultModelKey(getAvailableProviders(ctx, config));
+	const model = config.models.find(m => m.key === key)!;
+	await submit(resolveImageCommand(parsed, model, images.length, config), images, ctx);
 }
 
-async function getAvailableProviders(ctx: ExtensionContext, config: ImageConfig, agentDir: string): Promise<ImageProviderConfig[]> {
-	const statuses = await Promise.all(config.providers.map((provider) => getAccountStatus(provider, agentDir, ctx.modelRegistry)));
-	for (const [index, status] of statuses.entries()) {
-		if (status.error) ctx.ui.notify(`${config.providers[index].name}: ${status.error}`, "warning");
-	}
-	return config.providers.filter((_provider, index) => statuses[index].configured);
+function getAvailableProviders(ctx: ExtensionContext, config: ImageConfig): ImageProviderConfig[] {
+	return config.providers.filter(provider => {
+		const status = getAccountStatus(provider, ctx.modelRegistry);
+		if (status.error) ctx.ui.notify(`${provider.name}: ${status.error}`, "warning");
+		return status.configured;
+	});
 }
 function notifyCancelled(ctx: ExtensionContext): void { ctx.ui.notify("已取消图片生成", "info"); }
 export async function publishOutcome(pi: ExtensionAPI, ctx: ExtensionContext, outcome: GenerationOutcome, append = true): Promise<void> {

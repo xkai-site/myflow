@@ -32,7 +32,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
  const light=themeModule.getThemeByName('light');
  assert.ok(light);
 
- async function harness({modelKey='openai-flare-26',edit=false,providers=['openai'],choose,editor,custom,auth,draft='',confirm,extensionFactory=extension,controller}={}) {
+ async function harness({modelKey='openai-flare-26',edit=false,registered=true,choose,editor,custom,auth,draft='',confirm,extensionFactory=extension,controller}={}) {
   let handler,input,renderer,shutdown;
   const entries=[],notices=[],questions=[],editors=[],prefills=[],submissions=[];
   const records=new Map();
@@ -50,7 +50,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    ...controller,
   });
   const ctx={mode:'tui',cwd:dir,isIdle:()=>true,sessionManager:{getBranch:()=>entries.map(e=>({type:'custom',customType:e.type,data:e.data}))},modelRegistry:{
-   getProvider(id){return id==='openai-codex'&&providers.includes('openai')?{baseUrl:'https://chatgpt.com/backend-api/codex'}:id==='qwen-token-plan-cn'&&providers.includes('qwen')?{baseUrl:'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1'}:undefined},
+   getProvider(id){return id==='openai-codex'&&registered?{baseUrl:'https://chatgpt.com/backend-api/codex'}:undefined},
    getProviderAuthStatus(){return {configured:true}},
    getProviderAuth:auth??(async()=>({auth:{apiKey:token}})),
   },ui:{theme:dark,
@@ -94,9 +94,9 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
  try {
   setCapabilities({images:null,trueColor:true,hyperlinks:true});
   // Use actual host components and keyboard handling, not a string-only mock.
-  const models=config.models.filter(m=>m.provider==='openai');
+  const models=config.models;
   const options=itemOptions(models,config.providers.find(p=>p.id==='openai').defaultModel);
-  await t.test('native model selectors: both accounts, complete positioning, keyboard, widths and themes',async()=>{
+  await t.test('native model selectors: complete positioning, keyboard, widths and themes',async()=>{
    for(const appearance of ['dark','light'])for(const provider of config.providers) {
     initTheme(appearance,false);
     const choices=itemOptions(config.models.filter(m=>m.provider===provider.id),provider.defaultModel);
@@ -224,24 +224,19 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    const calls=[];
    globalThis.fetch=async(url,request)=>{
     calls.push({url:String(url),request});
-    if(request.method==='POST') {
-     const body=JSON.parse(request.body);
-     assert.equal(body.model,model.id);
-     if(model.provider==='openai') {
-      assert.equal(body.complexity,model.complexity?.default);
-      assert.equal(body.quality,model.quality.default);
-      assert.equal(body.background,model.background?.default??'auto');
-      assert.equal(body.output_format,undefined);
-      assert.equal(!!body.images,edit);
-      if(edit)assert.equal(body.images.length,16);
-      return Response.json({data:[{b64_json:bytes.toString('base64')}]});
-     }
-     return Response.json({output:{choices:[{message:{content:[{image:'https://cdn.example.test/offline.png'}]}}]}});
-    }
-    return new Response(bytes,{headers:{'content-type':'image/png'}});
+    assert.equal(request.method,'POST');
+    const body=JSON.parse(request.body);
+    assert.equal(body.model,model.id);
+    assert.equal(body.complexity,model.complexity?.default);
+    assert.equal(body.quality,model.quality.default);
+    assert.equal(body.background,model.background?.default??'auto');
+    assert.equal(body.output_format,undefined);
+    assert.equal(!!body.images,edit);
+    if(edit)assert.equal(body.images.length,16);
+    return Response.json({data:[{b64_json:bytes.toString('base64')}]});
    };
-   const h=await harness({modelKey:model.key,edit,providers:[model.provider],
-    editor:(title,prefill)=>title.startsWith('参考图')?Array(model.provider==='openai'?16:1).fill(reference).join('\n'):prefill});
+   const h=await harness({modelKey:model.key,edit,
+    editor:(title,prefill)=>title.startsWith('参考图')?Array(16).fill(reference).join('\n'):prefill});
    await h.handler('预填中文 prompt',h.ctx);
    assert.equal(h.entries.length,1,JSON.stringify(h.notices));
    assert.equal(h.entries[0].data.model,model.id);
@@ -251,7 +246,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    assert.equal(h.editors[0].prefill,'预填中文 prompt');
    assert.equal(h.questions.some(q=>q.title==='图片账户'),false);
    assert.equal(h.editors.some(q=>q.title.startsWith('参考图')),edit);
-   assert.equal(calls.length,model.provider==='openai'?1:2);
+   assert.equal(calls.length,1);
    assert.equal(h.notices.at(-1).text,'已保存 1 张图片');
    const view=createResultView(h.entries[0].data,dark,model.name);
    for(const width of [24,40,80,120])assert.ok(view.render(width).every(line=>visibleWidth(line)<=width));
@@ -290,7 +285,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
     };
     const h=await harness({modelKey:model.key,edit,choose:(title,labels)=>{
      if(title==='图片任务')return labels[edit?1:0];
-     if(title==='图片模型')return itemOptions(config.models.filter(m=>m.provider==='openai'),'openai-flare-26').find(o=>o.item.key===model.key).label;
+     if(title==='图片模型')return itemOptions(config.models,'openai-flare-26').find(o=>o.item.key===model.key).label;
      if(title.endsWith(' - 参数'))return labels[++menu===1?labels.findIndex(l=>l.startsWith('输出格式：')):menu===2?labels.findIndex(l=>l.startsWith('背景：')):0];
      if(title==='输出格式')return labels.find(l=>l===(format==='png'?'PNG（默认）':format==='jpeg'?'JPEG':'WebP'));
      if(title==='背景')return labels.find(l=>l===(format==='jpeg'?'不透明':'透明'));
@@ -337,7 +332,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    for(const values of [{outputFormat:'jpeg',background:'transparent'},{outputFormat:'gif'},{background:'white'}]) {
     await assert.rejects(generateAndSave(config,{...valid,...values},[],dir,async()=>assert.fail('Invalid output resolved auth'),new AbortController().signal),/--format|--background/);
    }
-   for(const text of ['openai-flare-26 --format jpeg --background transparent cat','wan --format png cat','wan-pro --background auto cat','openai --format jpeg cat']) {
+   for(const text of ['openai-flare-26 --format jpeg --background transparent cat','openai --format jpeg cat']) {
     const h=await harness({auth:async()=>assert.fail('Invalid RPC output resolved auth')});
     h.ctx.modelRegistry.getProvider=()=>assert.fail('Invalid explicit RPC output looked up account');
     await h.handler(text,{...h.ctx,mode:'rpc'});
@@ -374,15 +369,8 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    assert.deepEqual((await readdir(outputDirectory)).sort(),filesBefore);
   });
 
-  // Multi-account selection still maps to the selected provider; cancelling sends nothing.
-  globalThis.fetch=async()=>assert.fail('A cancelled UI sent a request');
-  const multi=await harness({providers:['openai','qwen'],choose:(title,labels)=>title==='图片任务'?labels[0]:title==='图片账户'?labels.find(l=>l===config.providers.find(p=>p.id==='qwen').name):undefined});
-  await multi.handler('',multi.ctx);
-  assert.equal(multi.questions.filter(q=>q.title==='图片账户').length,1);
-  assert.ok(multi.questions.find(q=>q.title==='图片模型').options.every(o=>o.startsWith('Wan')));
-  assert.equal(multi.entries.length,0);
-
   // Every blocking step supports Escape; no credentials or network calls are made.
+  globalThis.fetch=async()=>assert.fail('A cancelled UI sent a request');
   for(const cancelAt of ['task','prompt','model','references','parameters']) {
    const h=await harness({edit:true,auth:async()=>assert.fail('Cancel resolved credentials'),
     choose(title,labels){
@@ -400,15 +388,19 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
   }
   const empty=await harness({editor:()=>''});await empty.handler('',empty.ctx);
   assert.equal(empty.notices.at(-1).type,'error');assert.match(empty.notices.at(-1).text,/不能为空/);
-  const noAccount=await harness({providers:[]});await noAccount.handler('',noAccount.ctx);
+  const noAccount=await harness({registered:false});await noAccount.handler('',noAccount.ctx);
   assert.ok(noAccount.notices.some(n=>n.text.includes('尚未配置')));
   assert.ok(noAccount.questions.some(q=>q.title==='图片账户设置'));
   const settings=await harness();await settings.handler('--settings',settings.ctx);
   assert.equal(settings.questions[0].title,'图片账户设置');
   assert.equal(settings.editors.length,0);
   await t.test('account settings use the native selector and Escape without credentials or network',async()=>{
-   const h=await harness({providers:['openai','qwen'],auth:async()=>assert.fail('Settings resolved credentials'),choose:(title,labels)=>new Promise(resolve=>{
-    assert.equal(title,'图片账户设置');assert.doesNotMatch(labels.join(''),/[·•]/);
+   const h=await harness({auth:async()=>assert.fail('Settings resolved credentials'),choose:(title,labels)=>new Promise(resolve=>{
+    assert.equal(title,'图片账户设置');
+    assert.equal(labels.length,2);
+    assert.match(labels[0],/^OpenAI Codex/);
+    assert.equal(labels[1],'查看配置与凭据路径');
+    assert.doesNotMatch(labels.join(''),/[·•]/);
     for(const appearance of ['dark','light']) {
      initTheme(appearance,false);
      const component=new ExtensionSelectorComponent(title,labels,resolve,()=>resolve(undefined));
@@ -454,7 +446,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
     assert.equal(h.ctx.ui.getEditorText(),allow?'/login openai-codex':'未提交的草稿');
    }
    let steps=0;
-   const missing=await harness({providers:[],choose:(_title,labels)=>++steps<=2?labels[0]:undefined});
+   const missing=await harness({registered:false,choose:(_title,labels)=>++steps<=2?labels[0]:undefined});
    await missing.handler('--settings',missing.ctx);
    assert.deepEqual(missing.prefills,[]);
    assert.match(missing.questions[1].title,/未注册 Pi provider/);
@@ -463,12 +455,12 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
    await cancel.handler('--settings',cancel.ctx);
    assert.deepEqual(cancel.prefills,[]);assert.deepEqual(cancel.notices,[]);
   });
-  await t.test('settings distinguish credential paths and refresh status without reading tokens',async()=>{
+  await t.test('settings show the Pi credential path and refresh status without reading tokens',async()=>{
    const paths=await harness({choose:(_title,labels)=>labels.at(-1)});
    await paths.handler('--settings',paths.ctx);
    const text=paths.notices.at(-1).text;
    assert.ok(text.includes(`Pi provider 登录凭据：${path.join(dir,'auth.json')}`));
-   assert.ok(text.includes(`图片专用 Key（仅千问）：${path.join(dir,'pi-image-generation','auth.json')}`));
+   assert.doesNotMatch(text,/图片专用 Key/);
    assert.match(text,/明文/);assert.doesNotMatch(text,/signature/);
    let configured=false,step=0;
    const h=await harness({auth:async()=>assert.fail('Status resolved credentials'),choose:(title,labels)=>{
@@ -837,7 +829,7 @@ export async function runTuiHostChecks({jiti,sdk,dir,config,token,bytes,t}) {
     }
    } finally {await rm(previewPath);await rm(corruptPath);setCapabilities({images:null,trueColor:true,hyperlinks:true});initTheme('dark',false)}
   });
-  console.log('TUI host checks executed (results above): native keyboard/focus, CJK wrapping at 24/40/80/120 columns, dark/light themes, all models generate/edit, account routing, wizard cancellation, busy/abort/late-result guards, RPC syntax and result refresh.');
+  console.log('TUI host checks executed (results above): native keyboard/focus, CJK wrapping at 24/40/80/120 columns, dark/light themes, all models generate/edit, account settings, wizard cancellation, busy/abort/late-result guards, RPC syntax and result refresh.');
  } finally {
   globalThis.fetch=originalFetch;
   setCapabilities(capabilities);

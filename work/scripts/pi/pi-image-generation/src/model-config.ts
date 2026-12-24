@@ -3,12 +3,11 @@ import { fileURLToPath } from "node:url";
 import { GIF_MAX_PIXELS } from "./gif.ts";
 import { getNodeValue, parseTree, type Node as JsonNode, type ParseError } from "jsonc-parser";
 
-export type ImageAdapter = "openai-codex-images" | "ali-wan-images";
 export type ImageTask = "generate" | "edit";
 export interface Choice { value: string; label: string }
 export interface ChoicePolicy { default: string; options: Choice[] }
 export interface DimensionRules {
-	separator: "x" | "*";
+	separator: "x";
 	minPixels: number;
 	maxPixels: number;
 	maxSide?: number;
@@ -17,11 +16,12 @@ export interface DimensionRules {
 }
 export interface SizePolicy extends ChoicePolicy { custom?: DimensionRules }
 export interface ImageLimits { maximum: number; maxBytes: number; maxDataUrlLength?: number; mimeTypes: string[] }
-export type ImageAuth =
-	| { type: "provider"; providerId: "openai-codex" }
-	| { type: "api-key"; env: string; fallbackProviderId: "qwen-token-plan-cn" };
 export interface ImageProviderConfig {
-	id: string; name: string; adapter: ImageAdapter; auth: ImageAuth; defaultModel: string;
+	id: string;
+	name: string;
+	adapter: "openai-codex-images";
+	auth: { type: "provider"; providerId: "openai-codex" };
+	defaultModel?: string;
 }
 export interface IntegerPolicy { default: number; min: number; max: number }
 /** Local implementation/opt-in is not proof of backend acceptance. Streaming stays closed. */
@@ -44,7 +44,20 @@ export interface ImageModelConfig {
 	size: { generate: SizePolicy; edit?: SizePolicy };
 	quality?: ChoicePolicy;
 }
-export interface ImageConfig { version: 1; providers: ImageProviderConfig[]; models: ImageModelConfig[] }
+export interface ImageConfig {
+	version: 1;
+	providers: ImageProviderConfig[];
+	models: ImageModelConfig[];
+	/** 旧清单中的自定义选择器只用于拒绝误投，不属于可选模型。 */
+	retiredAliases?: string[];
+}
+
+const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const RETIRED_SELECTORS = new Set(["qwen", "wan", "wan-pro", "wan2.7-image", "wan2.7-image-pro"]);
+export function isRetiredSelector(value: string, config: ImageConfig): boolean {
+	return RETIRED_SELECTORS.has(value.toLowerCase()) || config.retiredAliases?.includes(value) === true;
+}
+
 export const MODEL_CONFIG_PATH = fileURLToPath(new URL("../models.jsonc", import.meta.url));
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const INPUT_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/bmp"]);
@@ -104,31 +117,39 @@ function checkTree(node: JsonNode, depth: number): void {
 export function validateImageConfig(raw: unknown): ImageConfig {
 	const root = record(raw, "config", ["version", "providers", "models"]);
 	if (root.version !== 1) fail("config.version", "must be 1");
-	const providers = array(root.providers, "providers").map((item, i): ImageProviderConfig => {
+	// 仅在读取旧版清单时识别已退役的账户，也覆盖改过账户 ID 或只剩模型的清单。
+	const retiredProviders = new Set(["qwen"]);
+	const aliases = new Set<string>();
+	function rememberAlias(value: unknown) {
+		if (typeof value !== "string") return;
+		const key = value.trim();
+		if (IDENTIFIER.test(key) && !RETIRED_SELECTORS.has(key.toLowerCase())) aliases.add(key);
+	}
+	const providers = array(root.providers, "providers").flatMap((item, i): ImageProviderConfig[] => {
 		const p = `providers[${i}]`;
 		const v = record(item, p, ["id", "name", "adapter", "auth", "defaultModel"]);
-		const adapter = string(v.adapter, `${p}.adapter`) as ImageAdapter;
-		if (!["openai-codex-images", "ali-wan-images"].includes(adapter)) fail(`${p}.adapter`, "unsupported adapter");
-		const auth = record(v.auth, `${p}.auth`, ["type", "providerId", "env", "fallbackProviderId"]);
-		let parsedAuth: ImageAuth;
-		if (adapter === "openai-codex-images") {
-			if (auth.type !== "provider" || auth.providerId !== "openai-codex" || auth.env !== undefined || auth.fallbackProviderId !== undefined) {
-				fail(`${p}.auth`, "requires provider authentication via openai-codex");
-			}
-			parsedAuth = { type: "provider", providerId: "openai-codex" };
-		} else {
-			if (auth.type !== "api-key" || auth.fallbackProviderId !== "qwen-token-plan-cn" || auth.providerId !== undefined) {
-				fail(`${p}.auth`, "requires api-key with qwen-token-plan-cn fallback");
-			}
-			const env = string(auth.env, `${p}.auth.env`);
-			if (!/^PI_IMAGE_[A-Z][A-Z0-9_]*$/.test(env)) fail(`${p}.auth.env`, "must be a PI_IMAGE_ environment variable name");
-			parsedAuth = { type: "api-key", env, fallbackProviderId: "qwen-token-plan-cn" };
+		const providerId = id(v.id, `${p}.id`);
+		if (providerId === "qwen" || v.adapter === "ali-wan-images") {
+			retiredProviders.add(providerId);
+			rememberAlias(v.defaultModel);
+			return [];
 		}
-		return { id: id(v.id, `${p}.id`), name: string(v.name, `${p}.name`), adapter, auth: parsedAuth, defaultModel: id(v.defaultModel, `${p}.defaultModel`) };
+		if (v.adapter !== "openai-codex-images") fail(`${p}.adapter`, "unsupported adapter");
+		const auth = record(v.auth, `${p}.auth`, ["type", "providerId"]);
+		if (auth.type !== "provider" || auth.providerId !== "openai-codex") fail(`${p}.auth`, "requires provider authentication via openai-codex");
+		return [{
+			id: providerId, name: string(v.name, `${p}.name`), adapter: v.adapter,
+			auth: { type: auth.type, providerId: auth.providerId }, defaultModel: id(v.defaultModel, `${p}.defaultModel`),
+		}];
 	});
-	const models = array(root.models, "models").map((item, i): ImageModelConfig => {
+	const models = array(root.models, "models").flatMap((item, i): ImageModelConfig[] => {
 		const p = `models[${i}]`;
 		const v = record(item, p, ["key", "id", "name", "provider", "tasks", "prompt", "inputImages", "size", "quality", "enabled", "description", "complexity", "background", "outputFormat", "nativeCapabilities"]);
+		const provider = id(v.provider, `${p}.provider`);
+		if (retiredProviders.has(provider)) {
+			rememberAlias(v.key);
+			return [];
+		}
 		const tasks = array(v.tasks, `${p}.tasks`).map((task): ImageTask => {
 			if (task !== "generate" && task !== "edit") fail(`${p}.tasks`, "only generate and edit are supported");
 			return task;
@@ -145,7 +166,7 @@ export function validateImageConfig(raw: unknown): ImageConfig {
 		unique(mimeTypes, `${p}.inputImages.mimeTypes`);
 		const sizes = record(v.size, `${p}.size`, ["generate", "edit"]);
 		const model: ImageModelConfig = {
-			key: id(v.key, `${p}.key`), id: id(v.id, `${p}.id`), name: string(v.name, `${p}.name`), provider: id(v.provider, `${p}.provider`), tasks,
+			key: id(v.key, `${p}.key`), id: id(v.id, `${p}.id`), name: string(v.name, `${p}.name`), provider, tasks,
 			prompt: { maxChars: integer(prompt.maxChars, `${p}.prompt.maxChars`, 1, 1_000_000) },
 			inputImages: { maximum, maxBytes: integer(input.maxBytes, `${p}.inputImages.maxBytes`, 1, 100 * 1024 * 1024), mimeTypes },
 			size: { generate: sizePolicy(sizes.generate, `${p}.size.generate`) },
@@ -174,25 +195,28 @@ export function validateImageConfig(raw: unknown): ImageConfig {
 			model.description = string(v.description, `${p}.description`);
 			if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029·•]/u.test(model.description)) fail(`${p}.description`, "must be a single line without controls or middle-dot separators");
 		}
-		return model;
+		return [model];
 	});
+	const config: ImageConfig = { version: 1, providers, models };
+	if (aliases.size) config.retiredAliases = [...aliases];
 	unique(providers.map((p) => p.id), "providers.id");
 	unique(models.map((m) => m.key), "models.key");
 	unique(models.map((m) => `${m.provider}/${m.id}`), "models.provider/id");
 	for (const model of models) {
-		const provider = providers.find((p) => p.id === model.provider);
-		if (!provider) fail("models.provider", "unknown provider reference");
-		if (model.nativeCapabilities && provider.adapter !== "openai-codex-images") fail("models.nativeCapabilities", "requires the Codex adapter");
+		if (!providers.some(p => p.id === model.provider)) fail("models.provider", "unknown provider reference");
+		if (isRetiredSelector(model.key, config)) fail("models.key", "conflicts with a retired selector");
 		for (const capability of ["gif", "svg"] as const) if (model.nativeCapabilities?.[capability]?.enabled && (!model.tasks.includes("generate") || !model.outputFormat)) fail(`models.nativeCapabilities.${capability}`, "requires generation and outputFormat");
 		if (model.nativeCapabilities?.markup?.enabled && !model.tasks.includes("edit")) fail("models.nativeCapabilities.markup", "requires editing");
-		if (provider.adapter === "ali-wan-images" && model.quality) fail("models.quality", "this adapter does not send quality");
-		if (provider.adapter === "ali-wan-images" && model.complexity) fail("models.complexity", "this adapter does not send complexity");
-		if (provider.adapter === "ali-wan-images" && (model.background || model.outputFormat)) fail("models.background/outputFormat", "this adapter does not send background or output_format");
 	}
 	for (const provider of providers) {
+		// 残留的默认值不能触发自动选择，也不应阻止显式使用其他模型。
+		if (provider.defaultModel && isRetiredSelector(provider.defaultModel, config)) {
+			delete provider.defaultModel;
+			continue;
+		}
 		if (!models.some((m) => m.key === provider.defaultModel && m.provider === provider.id && m.enabled !== false)) fail("providers.defaultModel", "must reference an enabled model owned by this provider");
 	}
-	return { version: 1, providers, models };
+	return config;
 }
 
 /** Shared by command resolution, native parameter pickers and request/runtime guards. */
@@ -280,16 +304,16 @@ export function normalizeModelSize(policy: SizePolicy, value = policy.default): 
 	const preset = policy.options.find((option) => option.value.toLowerCase() === value.toLowerCase());
 	// Dimension presets must obey the same rules as custom dimensions.
 	const candidate = preset?.value ?? value;
-	if (preset && !/^\d+[xX*]\d+$/.test(candidate)) return candidate;
+	if (preset && !/^\d+[x*]\d+$/i.test(candidate)) return candidate;
 	const rules = policy.custom;
 	if (!rules) {
 		if (preset) return candidate;
 		throw new Error("Size must be one of the configured options");
 	}
-	const match = /^(\d+)([xX*])(\d+)$/.exec(candidate);
-	if (!match || (rules.separator === "x" && match[2].toLowerCase() !== "x")) throw new Error("Size must be a configured option or valid dimensions");
+	const match = /^(\d+)x(\d+)$/i.exec(candidate);
+	if (!match) throw new Error("Size must be a configured option or valid dimensions");
 	const width = Number(match[1]);
-	const height = Number(match[3]);
+	const height = Number(match[2]);
 	const pixels = width * height;
 	if (!Number.isSafeInteger(pixels) || width <= 0 || height <= 0 || width % rules.multipleOf || height % rules.multipleOf ||
 		pixels < rules.minPixels || pixels > rules.maxPixels || Math.max(width, height) / Math.min(width, height) > rules.maxRatio ||
@@ -351,7 +375,7 @@ function sizePolicy(value: unknown, p: string): SizePolicy {
 	const raw = (value as Record<string, unknown>).custom;
 	if (raw !== undefined) {
 		const v = record(raw, `${p}.custom`, ["separator", "minPixels", "maxPixels", "maxSide", "maxRatio", "multipleOf"]);
-		if (v.separator !== "x" && v.separator !== "*") fail(`${p}.custom.separator`, "must be x or *");
+		if (v.separator !== "x") fail(`${p}.custom.separator`, "must be x");
 		const minPixels = integer(v.minPixels, `${p}.custom.minPixels`, 1, 100_000_000);
 		const maxPixels = integer(v.maxPixels, `${p}.custom.maxPixels`, minPixels, 100_000_000);
 		if (typeof v.maxRatio !== "number" || !Number.isFinite(v.maxRatio) || v.maxRatio < 1 || v.maxRatio > 100) fail(`${p}.custom.maxRatio`, "must be from 1 to 100");
@@ -380,7 +404,7 @@ function string(v: unknown, p: string): string {
 }
 function id(v: unknown, p: string): string {
 	const result = string(v, p);
-	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(result) || ["__proto__", "constructor", "prototype"].includes(result)) fail(p, "must be a safe identifier (max 128)");
+	if (!IDENTIFIER.test(result) || ["__proto__", "constructor", "prototype"].includes(result)) fail(p, "must be a safe identifier (max 128)");
 	return result;
 }
 function integer(v: unknown, p: string, min: number, max: number): number {

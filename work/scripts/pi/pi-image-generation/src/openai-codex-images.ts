@@ -55,7 +55,7 @@ export function buildOpenAICodexRequest(options: ImageTransportOptions): OpenAIC
 	const size = options.modelConfig && (imageOutput.outputFormat === "gif" || imageOutput.outputFormat === "svg" || options.markup !== undefined)
 		? normalizeModelSize(sizeForOutput(options.modelConfig, task, imageOutput.outputFormat), options.size) : options.size;
 	const accountId = extractChatGptAccountId(options.apiKey);
-	const baseUrl = requireImageEndpoint(options.baseUrl, "openai-codex-images");
+	const baseUrl = requireImageEndpoint(options.baseUrl);
 	const body: Record<string, unknown> = {
 		prompt: options.prompt,
 		background: imageOutput.background ?? "auto",

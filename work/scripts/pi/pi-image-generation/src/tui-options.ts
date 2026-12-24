@@ -29,7 +29,7 @@ export async function selectItem<T extends NamedItem>(ctx: SelectionContext, tit
 
 export function policyLabel(policy: ChoicePolicy, value: string): string {
 	const label = policy.options.find((option) => option.value === value)?.label ?? value;
-	return `${label}${/^\d+[x*]\d+$/i.test(value) && label !== value ? ` (${value})` : ""}${value === policy.default ? "（默认）" : ""}`;
+	return `${label}${/^\d+x\d+$/i.test(value) && label !== value ? ` (${value})` : ""}${value === policy.default ? "（默认）" : ""}`;
 }
 
 export async function selectPolicy(ctx: SelectionContext, title: string, policy: ChoicePolicy, current = policy.default): Promise<string | undefined> {

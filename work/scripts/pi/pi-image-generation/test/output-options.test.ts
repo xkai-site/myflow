@@ -3,7 +3,6 @@ import test from "node:test";
 import { normalizeImageOutput, validateImageConfig } from "../src/model-config.ts";
 import { parseImageCommand, resolveImageCommand, usageText } from "../src/command.ts";
 import { buildOpenAICodexRequest, generateOpenAICodexImages } from "../src/openai-codex-images.ts";
-import { buildAliWanRequest } from "../src/ali-wan-images.ts";
 import { parameterItems, policyLabel, selectParameters } from "../src/tui-options.ts";
 import { getModel, readTestConfig } from "./config-helpers.ts";
 import { imageFixtures } from "./image-fixtures.ts";
@@ -13,7 +12,7 @@ const model = getModel(config, "openai-flare-26");
 const apiKey = `header.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test-account" } })).toString("base64url")}.signature`;
 const baseUrl = "https://chatgpt.com/backend-api/codex";
 
-test("output policies are optional, strict, independently configured and leave legacy/Wan unchanged", () => {
+test("output policies are optional, strict, independently configured and leave the legacy model unchanged", () => {
  for (const key of ["openai-flare-26", "openai-sunburst-26", "openai-flare", "openai-sunburst"]) {
   const selected = getModel(config, key);
   assert.deepEqual(selected.outputFormat, { default: "png", options: [{value:"png",label:"PNG"},{value:"jpeg",label:"JPEG"},{value:"webp",label:"WebP"}] });
@@ -22,11 +21,10 @@ test("output policies are optional, strict, independently configured and leave l
  const old = structuredClone(config);
  for (const selected of old.models) { delete selected.outputFormat; delete selected.background; }
  assert.doesNotThrow(() => validateImageConfig(old));
- for (const key of ["wan", "wan-pro", "openai"]) {
-  const selected = getModel(config, key);
-  assert.equal(selected.background, undefined); assert.equal(selected.outputFormat, undefined);
-  for (const value of [{outputFormat:"png"}, {background:"auto"}]) assert.throws(() => normalizeImageOutput(selected, value), /not supported/);
- }
+ const legacy = getModel(config, "openai");
+ assert.equal(legacy.background, undefined);
+ assert.equal(legacy.outputFormat, undefined);
+ for (const value of [{outputFormat:"png"}, {background:"auto"}]) assert.throws(() => normalizeImageOutput(legacy, value), /not supported/);
  const independent = structuredClone(config);
  const restricted = getModel(independent, "openai-flare-26");
  restricted.outputFormat!.options = restricted.outputFormat!.options.filter(o => o.value === "png");
@@ -48,10 +46,6 @@ test("output schema rejects unknown fields, values, invalid defaults and incompa
  for (const mutate of mutations) {
   const next = structuredClone(config); mutate(getModel(next,"openai-flare-26"));
   assert.throws(() => validateImageConfig(next), /background|outputFormat/);
- }
- for (const key of ["background", "outputFormat"] as const) {
-  const next = structuredClone(config); getModel(next,"wan")[key] = structuredClone(model[key]);
-  assert.throws(() => validateImageConfig(next), /adapter/);
  }
  const next = structuredClone(config);
  getModel(next,"openai-flare-26").background!.default = "transparent";
@@ -127,10 +121,6 @@ test("unsupported options and incompatible pairs cannot start HTTP; old bodies r
  }
  const request = buildOpenAICodexRequest({apiKey,baseUrl,images:[],model:legacy.id,prompt:"cat",size:"auto"});
  assert.deepEqual(request.body,{prompt:"cat",background:"auto",model:legacy.id,n:1,quality:"auto",size:"auto"});
- const wan = getModel(config,"wan");
- const command = resolveImageCommand({prompt:"cat",help:false},wan,0,config);
- const wanRequest = buildAliWanRequest({...command,apiKey,baseUrl:"https://token-plan.cn-beijing.maas.aliyuncs.com",images:[]});
- assert.deepEqual(wanRequest.body.parameters,{size:"2K",n:1,watermark:false,enable_sequential:false});
 });
 
 test("TUI filters invalid combinations in both selection orders and preserves other values", async () => {

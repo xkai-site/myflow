@@ -3,7 +3,8 @@ import {
 	type AssistantImages, type ImageContent, type ImageApi, type ImagesContext,
 	type ImageModel, type ImagesOptions, type TextContent,
 } from "@earendil-works/pi-ai";
-import { executeImage, TRANSPORTS, type Transport } from "./execution.ts";
+import { executeImage } from "./execution.ts";
+import { generateOpenAICodexImages } from "./openai-codex-images.ts";
 import { sanitizeError } from "./http.ts";
 import type { DiagnosticWriter } from "./diagnostics.ts";
 import { assertNoUnimplementedNativeOptions, normalizeImageOutput, type ImageConfig, type ImageModelConfig, type ImageProviderConfig } from "./model-config.ts";
@@ -25,7 +26,7 @@ export function createRuntimeImagesModels(config: ImageConfig, provider: ImagePr
 		})),
 		images: {
 			[provider.adapter]: {
-				generateImages: (model, context, options) => generateWithTransport(TRANSPORTS[provider.adapter], model, context, options, config.models.find((item) => item.provider === model.provider && item.id === model.id)!, onDiagnostic),
+				generateImages: (model, context, options) => generateRuntimeImages(model, context, options, config.models.find((item) => item.provider === model.provider && item.id === model.id)!, onDiagnostic),
 			},
 		},
 	}));
@@ -59,8 +60,8 @@ async function resolveAuthUnlessAborted(resolve: () => Promise<ResolvedImageAuth
 	}
 }
 
-async function generateWithTransport(
-	transport: Transport, model: ImageModel<ImageApi>, context: ImagesContext, options: ImagesOptions | undefined, modelConfig: ImageModelConfig, onDiagnostic?: DiagnosticWriter,
+async function generateRuntimeImages(
+	model: ImageModel<ImageApi>, context: ImagesContext, options: ImagesOptions | undefined, modelConfig: ImageModelConfig, onDiagnostic?: DiagnosticWriter,
 ): Promise<AssistantImages> {
 	const output: AssistantImages = { api: model.api, provider: model.provider, model: model.id, output: [], stopReason: "stop", timestamp: Date.now() };
 	try {
@@ -76,7 +77,7 @@ async function generateWithTransport(
 			background: metadataString(options.metadata?.background, "--background"),
 			outputFormat: metadataString(options.metadata?.outputFormat, "--format"),
 		});
-		const result = await transport({
+		const result = await generateOpenAICodexImages({
 			apiKey: options.apiKey, baseUrl: model.baseUrl, model: model.id,
 			prompt: context.input.filter((block): block is TextContent => block.type === "text").map((block) => block.text).join("\n").trim(),
 			images: context.input.filter((block): block is ImageContent => block.type === "image"),

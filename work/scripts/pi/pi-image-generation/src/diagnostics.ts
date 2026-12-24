@@ -15,7 +15,7 @@ export interface ImageRequestDiagnostic {
 	version: 1;
 	id: string;
 	timestamp: string;
-	operation: "generate" | "edit" | "download";
+	operation: "generate" | "edit";
 	phase: "connect" | "response";
 	host: string;
 	method: string;
@@ -68,7 +68,7 @@ export function diagnosticHint(causes: readonly ErrorCauseDetail[], status?: num
 	if (/TIMEOUT|ETIMEDOUT/.test(codes) || causes.some((cause) => cause.name === "TimeoutError")) return "请求超时：检查代理和网络；服务端可能已处理请求，请先确认额度或结果再重试。";
 	if (/UND_ERR_SOCKET/.test(codes)) return "连接被对端关闭：服务端、代理或模型/请求兼容性均可能导致；检查本次模型和参数，并先确认服务端结果再重试。";
 	if (/ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH/.test(codes)) return "连接失败或中断：检查代理是否运行、防火墙和网络连通性；请先确认服务端结果再重试。";
-	if (status === 401) return "认证被拒绝：检查所选账户并更新登录或 Key。";
+	if (status === 401) return "认证被拒绝：请在 Pi TUI 中执行 /login openai-codex 重新认证。";
 	if (status === 403) return "访问被拒绝：检查账户权限、模型可用性及代理/网关限制。";
 	if (status === 429) return "请求受限：检查额度和限流状态，稍后再试。";
 	if (status && status >= 500) return "服务端或网关异常：请先确认服务端结果，稍后再试。";
@@ -77,7 +77,7 @@ export function diagnosticHint(causes: readonly ErrorCauseDetail[], status?: num
 }
 
 export function formatRequestDiagnostic(diagnostic: ImageRequestDiagnostic): string {
-	const operation = { generate: "生成请求", edit: "编辑请求", download: "图片下载" }[diagnostic.operation];
+	const operation = { generate: "生成请求", edit: "编辑请求" }[diagnostic.operation];
 	const codes = [...new Set(diagnostic.causes.map((cause) => cause.code).filter(Boolean))].slice(0, 3).join(", ");
 	const reason = diagnostic.causes.at(-1)?.message || diagnostic.causes[0]?.name || "Unknown error";
 	return `${operation}失败 - ${diagnostic.host} - ${diagnostic.phase === "connect" ? "等待响应头（连接/发送/服务端处理）" : "响应读取"}\n${diagnostic.status === undefined ? "未收到 HTTP 响应" : `HTTP ${diagnostic.status}`}${codes ? ` - ${codes}` : ""}\n${reason.slice(0, 180)}\n${diagnostic.hint}`;
