@@ -63,7 +63,12 @@ The draft starts after the first standalone "Refine this prompt:" line. Any prec
 Return only the revised prompt in the original language, without a preamble or explanation. Preserve the author's intent. Leave missing details unspecified instead of inventing facts or asking for clarification. If no edit is needed, return the draft unchanged.`;
 }
 
-export async function optimize(ctx: ExtensionContext, original: string, signal: AbortSignal): Promise<string> {
+export async function optimize(
+  ctx: ExtensionContext,
+  original: string,
+  signal: AbortSignal,
+  onRequestStarted: () => void,
+): Promise<string> {
   const session = { model: ctx.model, thinkingLevel: ctx.thinkingLevel };
   // 在异步读取配置前固定草稿对应的分支上下文，避免混入随后提交的消息。
   const content = refinementPrompt(ctx.sessionManager.buildSessionProjection(), original);
@@ -71,7 +76,7 @@ export async function optimize(ctx: ExtensionContext, original: string, signal: 
   signal.throwIfAborted();
   const { model, thinking } = await resolveOptimizerModel(ctx, config, session, signal);
   signal.throwIfAborted();
-  const response = await ctx.modelRegistry.streamSimple(model, {
+  const stream = ctx.modelRegistry.streamSimple(model, {
     systemPrompt: systemPrompt(config.instruction),
     messages: [{ role: "user", content, timestamp: Date.now() }],
   }, {
@@ -79,7 +84,9 @@ export async function optimize(ctx: ExtensionContext, original: string, signal: 
     reasoning: thinking === "off" ? undefined : thinking,
     cacheRetention: "none",
     maxRetries: 0,
-  }).result();
+  });
+  onRequestStarted();
+  const response = await stream.result();
   signal.throwIfAborted();
   if (response.stopReason !== "stop") {
     throw new OptimizationError(`Refinement stopped (${response.stopReason}).`);
