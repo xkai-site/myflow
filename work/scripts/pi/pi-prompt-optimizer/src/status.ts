@@ -29,7 +29,8 @@ export class StatusLine extends Loader {
     let line = this.theme.fg("accent", frame ? `${frame} ${this.label}` : this.label);
     // 窄窗口先隐藏次要快捷键，不换行、不截断键名。
     for (const hint of this.hints) {
-      if (!hint || visibleWidth(line) + 2 + visibleWidth(hint) > width) break;
+      if (!hint) continue;
+      if (visibleWidth(line) + 2 + visibleWidth(hint) > width) break;
       line += this.theme.fg("dim", `  ${hint}`);
     }
     return [truncateToWidth(line, width)];

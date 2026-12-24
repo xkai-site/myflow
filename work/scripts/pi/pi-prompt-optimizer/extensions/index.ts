@@ -15,10 +15,6 @@ export default function (pi: ExtensionAPI) {
       await draft.command(args);
     },
   });
-  pi.registerCommand("optimize-cancel", {
-    description: "Cancel prompt refinement",
-    handler: async () => draft?.cancel(),
-  });
   pi.registerCommand("optimizer-settings", {
     description: "Configure the prompt optimizer",
     handler: async (_args, ctx) => {
