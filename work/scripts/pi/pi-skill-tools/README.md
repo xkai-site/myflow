@@ -19,7 +19,7 @@ pi install ./work/scripts/pi/pi-skill-tools
 ```json
 {
   "source": "/path/to/pi-skill-tools",
-  "extensions": ["extensions/visibility.ts", "extensions/retrieval.ts"]
+  "extensions": ["extensions/retrieval.ts", "extensions/visibility.ts"]
 }
 ```
 
@@ -42,7 +42,13 @@ pi install ./work/scripts/pi/pi-skill-tools
 
 ## Retrieval
 
-`skill_select({ query, limit })` 直接查询 `pi.getCommands()` 中的 Skill。每次调用都读取当前注册表，不依赖 Visibility、目录联接、额外模型或索引。Pi 未加载的资源（例如在包配置里排除的 Skill）不能被它找到。要保留检索和手动调用，请在 Visibility 里隐藏，而不是在 Pi Settings 里排除。
+`skill_select({ query, limit })` 每次从 `pi.getCommands()` 获取完整的已注册 Skill，在匹配和截断前排除 `disable-model-invocation: true` 的条目。关键词、精确名称和空查询浏览共用这一范围。
+
+- Visibility 黑名单只隐藏提示词条目。未声明 `disable-model-invocation` 或显式设为 `false` 的 Skill 仍可检索。
+- 声明为 `true` 的 Skill 即使也在黑名单中，仍只能通过 `/skill:name` 手动调用，不会被检索到。此设置不限制文件读取。
+- Pi 未加载的资源（例如在包配置里排除的 Skill）既不能检索，也不能手动调用。
+
+Pi 的命令列表不带调用标记。默认由 Retrieval 先于 Visibility 在 `before_agent_start` 从 `systemPromptOptions.skills` 读取 `disableModelInvocation`，只按入口路径保存标记，不以当轮提示词为候选集。首轮前直接调用工具或前置扩展移除条目时，使用 Pi 的 `loadSkills` 仅补载缺少标记的注册入口，不扫描默认目录。此时以磁盘文件为准，无法补载的入口不参与检索。修改 Skill 后请执行 `/reload`。
 
 - `query`：准确名称或简短任务关键词，如 `React rendering performance`。省略或留空时按名称浏览。
 - `limit`：返回条数，声明为 1–20 的整数，默认 5。参数由 Pi 在执行工具前转换和校验。
@@ -53,7 +59,7 @@ pi install ./work/scripts/pi/pi-skill-tools
 
 排序逻辑改编自 [Matt Riley 的 pi-skill-select](https://github.com/matt-riley/pi-extensions/blob/ffd72f72a92a4d71951e38f9a32f532fd6c98d4e/packages/skill-select/library.mjs)（MIT，见 [LICENSE](LICENSE)）。
 
-无论 Feedback 是否启用，工具结果的 `details` 都包含 `total`（注册总数）、`matched`（实际返回条数）、`candidates`（按返回顺序排列的名称）、`limit`（生效上限）和 `algorithmVersion`。当前算法标识为 `myflow:skill-select:v1`，只在检索语义改变时更新，与包版本无关。模型看到的工具文本不包含这些元数据。
+无论 Feedback 是否启用，工具结果的 `details` 都包含 `total`（过滤后参与检索的总数，未应用查询和上限）、`matched`（实际返回条数）、`candidates`（按返回顺序排列的名称）、`limit`（生效上限）和 `algorithmVersion`。当前算法标识为 `myflow:skill-select:v2`，只在检索语义改变时更新，与包版本无关。模型看到的工具文本不包含这些元数据。
 
 ## Feedback
 
@@ -62,7 +68,7 @@ Feedback 只监听 `tool_result`，通过 `pi.appendEntry()` 将成功调用写�
 | `customType` | `data` 中的业务字段 |
 | --- | --- |
 | `myflow:skill-retrieval` | `query: string`（工具收到的查询，省略时为 `""`）、`limit: number`、`candidates: string[]`、`total: number`、`algorithmVersion: string`。浏览和零结果也记录，未命中时 `candidates` 为 `[]`。 |
-| `myflow:skill-read` | `name: string`，取 Pi 注册名。原生 `read` 对注册入口的每次成功读取各记一条，包括分段读取；不统计普通文件、未注册入口、同名替代工具、命令行读文件或 `/skill:name` 展开。 |
+| `myflow:skill-read` | `name: string`，取 Pi 注册名。原生 `read` 对注册入口的每次成功读取各记一条，包括仅供手动调用的 Skill 和分段读取；不统计普通文件、未注册入口、同名替代工具、命令行读文件或 `/skill:name` 展开。 |
 
 两类 `data` 都有 `toolCallId: string`；只有嵌套调用才有 `parentToolCallId: string`。后者标识父工具，不是 Session 树上的 `parentId`。读取不表示采纳或检索有效，两个事件之间没有自动归因。
 
@@ -70,12 +76,12 @@ Feedback 只监听 `tool_result`，通过 `pi.appendEntry()` 将成功调用写�
 - **存储**：仅使用 Pi Session，无独立日志或网络请求。`--no-session` 时条目仅在内存中。Feedback 不复制正文、文件路径或原始用户消息，但查询和 Skill 名称可能敏感；分享 Session 前请检查。关闭 Feedback 不会删除旧条目或原生工具记录。
 - **顺序与恢复**：Pi 分配 `id`、`parentId` 和 `timestamp`。事件先于最终工具消息写入，并发时按完成顺序记录，不能依靠记录相邻性配对。压缩不会删除原始条目；查看当前分支用 `getBranch()`，`getEntries()` 还包含其他分支。Custom Entry 不进入模型上下文。回调异常由 Pi 隔离并报告，失败的记录不重试。
 
-以下为 Pi 1.11.0 隔离测试的 Session JSONL 节选，使用虚构的 Skill 和查询。前两条是普通调用，后两条来自同一个 CodeMode 调用 `batch`。脚本检索 `beta` 却读取 `alpha`，两者分别照实记录。
+以下为 Pi 1.11.0 隔离测试场景的 Session JSONL 示例。注册的三个 Skill 中，`alpha` 仅供手动调用，`beta` 和 `gamma` 可检索。前两条是普通调用，后两条来自同一个 CodeMode 调用 `batch`。脚本检索 `beta` 却读取 `alpha`，两者分别照实记录。
 
 ```jsonl
-{"type":"custom","customType":"myflow:skill-retrieval","data":{"query":"Demo","limit":1,"candidates":["alpha"],"total":2,"algorithmVersion":"myflow:skill-select:v1","toolCallId":"select"},"id":"59fbe0db","parentId":"656bb0b4","timestamp":"2026-12-24T04:21:56.895Z"}
+{"type":"custom","customType":"myflow:skill-retrieval","data":{"query":"Demo","limit":1,"candidates":["beta"],"total":2,"algorithmVersion":"myflow:skill-select:v2","toolCallId":"select"},"id":"59fbe0db","parentId":"656bb0b4","timestamp":"2026-12-24T04:21:56.895Z"}
 {"type":"custom","customType":"myflow:skill-read","data":{"name":"alpha","toolCallId":"read-0"},"id":"dd628a7c","parentId":"59fbe0db","timestamp":"2026-12-24T04:21:56.908Z"}
-{"type":"custom","customType":"myflow:skill-retrieval","data":{"query":"beta","limit":5,"candidates":["beta"],"total":2,"algorithmVersion":"myflow:skill-select:v1","toolCallId":"batch/1","parentToolCallId":"batch"},"id":"432bbdea","parentId":"dd628a7c","timestamp":"2026-12-24T04:21:57.002Z"}
+{"type":"custom","customType":"myflow:skill-retrieval","data":{"query":"beta","limit":5,"candidates":["beta"],"total":2,"algorithmVersion":"myflow:skill-select:v2","toolCallId":"batch/1","parentToolCallId":"batch"},"id":"432bbdea","parentId":"dd628a7c","timestamp":"2026-12-24T04:21:57.002Z"}
 {"type":"custom","customType":"myflow:skill-read","data":{"name":"alpha","toolCallId":"batch/2","parentToolCallId":"batch"},"id":"d28e3345","parentId":"432bbdea","timestamp":"2026-12-24T04:21:57.005Z"}
 ```
 

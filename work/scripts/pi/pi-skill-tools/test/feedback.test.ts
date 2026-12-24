@@ -14,7 +14,7 @@ function feedback(entries: SessionEntry[]) {
   return entries.filter((entry): entry is CustomEntry => entry.type === "custom" && entry.customType.startsWith("myflow:"));
 }
 
-const algorithmVersion = "myflow:skill-select:v1";
+const algorithmVersion = "myflow:skill-select:v2";
 
 test("Pi: Feedback through the agent loop", hostOptions, async t => {
   const { sdk, home, agentDir, cwd, respond } = await setupHost(t);
@@ -24,6 +24,8 @@ test("Pi: Feedback through the agent loop", hostOptions, async t => {
   const beta = join(cwd, "beta skill.md");
   write(alpha, "---\nname: alpha\ndescription: Demo alpha\ndisable-model-invocation: true\n---\nPrivate alpha body");
   write(beta, "---\nname: beta\ndescription: Demo beta\n---\nPrivate beta body");
+  write(join(agentDir, "skills", "gamma", "SKILL.md"), "---\nname: gamma\ndescription: Demo gamma\n---\nPrivate gamma body");
+  write(join(agentDir, "config", "skill-visibility.json"), JSON.stringify({ denylist: ["alpha", "gamma"] }));
   write(join(cwd, "not-the-name", "SKILL.md"), "Not registered");
   write(join(dirname(alpha), "notes.md"), "Ordinary file");
   const modelRuntime = await sdk.ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false });
@@ -73,14 +75,20 @@ test("Pi: Feedback through the agent loop", hostOptions, async t => {
       call("invalid", "skill_select", { limit: 0 }),
     );
     assert.deepEqual(results.map(result => result.isError), [false, false, false, true]);
-    assert.deepEqual(results[0].content, [{ type: "text", text: `alpha — Demo alpha\n${alpha}` }]);
+    assert.deepEqual(results[0].content, [{ type: "text", text: `beta — Demo beta\n${beta}` }]);
     assert.deepEqual(results[2].content, [{ type: "text", text: "No matching registered skills." }]);
     // 并发时自定义记录按完成顺序追加，只有最终工具消息保证按调用顺序排列。
-    assert.deepEqual(new Set(events), new Set([
-      { toolCallId: "select", query: "Demo", limit: 1, candidates: ["alpha"] },
-      { toolCallId: "browse", query: "", limit: 5, candidates: ["alpha", "beta"] },
+    const expected = [
+      { toolCallId: "select", query: "Demo", limit: 1, candidates: ["beta"] },
+      { toolCallId: "browse", query: "", limit: 5, candidates: ["beta", "gamma"] },
       { toolCallId: "miss", query: "quasar", limit: 5, candidates: [] },
-    ].map(data => ({ customType: "myflow:skill-retrieval", data: { ...data, total: 2, algorithmVersion } }))));
+    ];
+    assert.deepEqual(new Set(events), new Set(expected.map(data => ({
+      customType: "myflow:skill-retrieval", data: { ...data, total: 2, algorithmVersion },
+    }))));
+    for (const [i, { limit, candidates }] of expected.entries()) {
+      assert.deepEqual(results[i].details, { total: 2, matched: candidates.length, candidates, limit, algorithmVersion });
+    }
     const first = entries.findIndex(entry => entry.type === "custom");
     assert.deepEqual(entries.slice(first - 1).map(entry => entry.type === "message" ? entry.message.role : entry.type), [
       "assistant", "custom", "custom", "custom", "toolResult", "toolResult", "toolResult", "toolResult", "assistant",
@@ -186,7 +194,7 @@ test("Pi: Feedback through the agent loop", hostOptions, async t => {
     const browse = await run(select);
     assert.deepEqual(browse.events, [{
       customType: "myflow:skill-retrieval",
-      data: { query: "", limit: 5, candidates: ["alpha", "beta"], total: 2, algorithmVersion, toolCallId: "search" },
+      data: { query: "", limit: 5, candidates: ["beta", "gamma"], total: 2, algorithmVersion, toolCallId: "search" },
     }]);
     const failed = t.mock.method(session.getToolDefinition("skill_select")!, "execute", async () => {
       throw new Error("Fixture search failure");
@@ -213,7 +221,7 @@ test("Pi: Feedback through the agent loop", hostOptions, async t => {
     const alone = await run(select, read);
     assert.deepEqual(alone.events, []);
     assert.deepEqual(alone.results.map(r => r.content), results.map(r => r.content));
-    assert.deepEqual(alone.results[0].details, { total: 2, matched: 2, candidates: ["alpha", "beta"], limit: 5, algorithmVersion });
+    assert.deepEqual(alone.results[0].details, { total: 2, matched: 2, candidates: ["beta", "gamma"], limit: 5, algorithmVersion });
 
     await only("feedback");
     assert.equal(session.getToolDefinition("skill_select"), undefined);

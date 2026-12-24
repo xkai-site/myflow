@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { loadSkills, type ExtensionAPI, type Skill } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { DEFAULT_LIMIT, searchSkills, type SkillEntry } from "../src/search.ts";
 import { ALGORITHM_VERSION, registeredSkills, type RetrievalDetails } from "../src/skills.ts";
@@ -9,10 +9,32 @@ function formatMatch({ name, description, path }: SkillEntry): string {
 }
 
 export default function retrieval(pi: ExtensionAPI) {
+  // getCommands() 不含调用标记。默认先于 Visibility 读取 Pi 的结构化元数据，不以提示词列表限定检索范围。
+  const disabledByPath = new Map<string, boolean>();
+  function rememberFlags(skills: Skill[]) {
+    for (const skill of skills) {
+      disabledByPath.set(skill.sourceInfo.path, skill.disableModelInvocation);
+    }
+  }
+
+  pi.on("before_agent_start", ({ systemPromptOptions }) => {
+    rememberFlags(systemPromptOptions.skills);
+  });
+
+  function retrievableSkills() {
+    const registered = registeredSkills(pi);
+    // 首轮前直接调用工具，或前置扩展移除了部分条目时，只让 Pi 补载缺失的注册入口。
+    const missing = registered.filter(skill => !disabledByPath.has(skill.path)).map(skill => skill.path);
+    if (missing.length) {
+      rememberFlags(loadSkills({ cwd: process.cwd(), skillPaths: missing, includeDefaults: false }).skills);
+    }
+    return registered.filter(skill => disabledByPath.get(skill.path) === false);
+  }
+
   pi.registerTool({
     name: "skill_select",
     label: "Skill search",
-    description: "Search all registered Pi skills by name or task, including skills absent from the system prompt. Returns matching names, descriptions and file paths.",
+    description: "Search registered Pi skills by name or task, including skills absent from the system prompt but excluding manual-only skills. Returns matching names, descriptions and file paths.",
     promptSnippet: "skill_select(query?, limit?): find registered skills by task or name",
     promptGuidelines: [
       "When no currently listed skill is an obvious fit, or the available skills do not adequately cover the task, use skill_select with concise English keywords describing the task. If results are weak, try a synonym or broader category. Read the relevant skill file before applying it.",
@@ -23,7 +45,7 @@ export default function retrieval(pi: ExtensionAPI) {
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: `Maximum results (default ${DEFAULT_LIMIT}).` })),
     }),
     async execute(_id, { query, limit = DEFAULT_LIMIT }) {
-      const skills = registeredSkills(pi);
+      const skills = retrievableSkills();
       const matches = searchSkills(skills, query, limit);
       const text = matches.map(formatMatch).join("\n\n");
       return {

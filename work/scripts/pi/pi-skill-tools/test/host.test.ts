@@ -26,11 +26,15 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
   const description = "Fixture package " + "detail ".repeat(35) + "end-of-description";
   const hidden = addSkill(fixture, "package-demo", description);
   addSkill(agentDir, "default-demo");
+  addSkill(agentDir, "enabled-demo", "Fixture enabled", "disable-model-invocation: false\n");
   addSkill(agentDir, "local-demo");
-  addSkill(agentDir, "native-hidden", "Fixture native", "disable-model-invocation: true\n");
+  const manual = ["dual-blocked", "native-hidden"];
+  for (const name of manual) {
+    addSkill(agentDir, name, "Fixture quartz", "disable-model-invocation: true\n");
+  }
   addSkill(join(cwd, ".agents"), "project-demo");
   const temporary = addSkill(join(home, "cli"), "temporary-demo");
-  write(config, JSON.stringify({ denylist: ["local-demo", "package-demo", "project-demo", "temporary-demo"] }));
+  write(config, JSON.stringify({ denylist: ["dual-blocked", "local-demo", "package-demo", "project-demo", "temporary-demo"] }));
 
   const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: true });
   const loader = new sdk.DefaultResourceLoader({
@@ -41,8 +45,8 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
     loader.reload(),
   ]);
   assert.deepEqual(loader.getExtensions().errors, []);
-  const catalog = ["default-demo", "local-demo", "native-hidden", "package-demo", "project-demo", "temporary-demo"];
-  assert.deepEqual(loader.getSkills().skills.map((skill: { name: string }) => skill.name).sort(), catalog);
+  const catalog = ["default-demo", "enabled-demo", "local-demo", "package-demo", "project-demo", "temporary-demo"];
+  assert.deepEqual(loader.getSkills().skills.map((skill: { name: string }) => skill.name).sort(), [...catalog, ...manual].sort());
   assert.ok(loader.getPrompts().prompts.some((prompt: { name: string }) => prompt.name === "not-a-skill"));
 
   const sessionManager = sdk.SessionManager.inMemory(cwd);
@@ -62,14 +66,21 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
     const names = [...text.matchAll(/^([\w-]+) — /gm)].map(match => match[1]);
     assert.deepEqual(result.details, {
       total: catalog.length, matched: names.length, candidates: names,
-      limit: args.limit ?? 5, algorithmVersion: "myflow:skill-select:v1",
+      limit: args.limit ?? 5, algorithmVersion: "myflow:skill-select:v2",
     });
     return { text, names };
   }
 
-  await t.test("before the first prompt, browse only registered skills and honor query and limit", async () => {
-    assert.deepEqual((await search({})).names, catalog.slice(0, 5));
+  async function checkRetrievalScope() {
     assert.deepEqual((await search({ limit: 20 })).names, catalog);
+    for (const query of [...manual, "quartz"]) {
+      assert.deepEqual((await search({ query })).names, []);
+    }
+  }
+
+  await t.test("before the first prompt, exclude manual skills and honor query and limit", async () => {
+    await checkRetrievalScope();
+    assert.deepEqual((await search({})).names, catalog.slice(0, 5));
     assert.deepEqual((await search({ query: "fixture", limit: 1 })).names, ["default-demo"]);
     for (const name of catalog) {
       assert.deepEqual((await search({ query: name })).names, [name]);
@@ -106,21 +117,43 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
 
   await t.test("filter user skills in both the model prompt and the stored system message", async () => {
     await session.prompt("Hello");
-    const visible = ["default-demo", "project-demo", "temporary-demo"];
+    const visible = ["default-demo", "enabled-demo", "project-demo", "temporary-demo"];
     assert.deepEqual(listedSkills(prompt), visible);
     const saved = sessionManager.getBranch()
       .filter((entry: { type: string }) => entry.type === "message")
       .map((entry: { message: unknown }) => entry.message);
     assert.deepEqual(listedSkills(ai.getCurrentSystemPrompt(saved)), visible);
     for (const text of [prompt, JSON.stringify(saved)]) {
-      assert.doesNotMatch(text, /package-demo|local-demo|native-hidden/);
+      assert.doesNotMatch(text, /package-demo|local-demo|native-hidden|dual-blocked/);
     }
   });
 
-  await t.test("native invocation expands a hidden skill without making it resident", async () => {
-    await session.prompt("/skill:package-demo example");
-    assert.match(messages, /Body of package-demo/);
-    assert.doesNotMatch(prompt, /package-demo/);
+  await t.test("native invocation expands hidden and manual skills without changing retrieval", async () => {
+    for (const name of ["package-demo", ...manual]) {
+      await session.prompt(`/skill:${name} example`);
+      assert.ok(messages.includes(`Body of ${name}`));
+      assert.ok(!prompt.includes(name));
+    }
+    await checkRetrievalScope();
+  });
+
+  await t.test("use Pi's loaded metadata even for denylisted skills until reload", async t => {
+    t.after(() => {
+      addSkill(agentDir, "dual-blocked", "Fixture quartz", "disable-model-invocation: true\n");
+      addSkill(agentDir, "local-demo");
+    });
+    await session.reload();
+    addSkill(agentDir, "dual-blocked");
+    addSkill(agentDir, "local-demo", "Fixture local", "disable-model-invocation: true\n");
+    await session.prompt("Before reload");
+    await checkRetrievalScope();
+    await session.reload();
+    await session.prompt("After reload");
+    assert.deepEqual((await search({ query: "dual-blocked" })).names, ["dual-blocked"]);
+    // 排除精确名称后，其他名称仍可命中 demo 关键词。
+    const matches = await search({ query: "local-demo" });
+    assert.ok(matches.names.includes("default-demo"));
+    assert.ok(!matches.names.includes("local-demo"));
   });
 
   await t.test("missing or empty policies leave the native visibility rules intact", async () => {
@@ -130,7 +163,7 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
       await session.reload();
       assert.deepEqual(loader.getExtensions().errors, []);
       await session.prompt("No extra filtering");
-      assert.deepEqual(listedSkills(prompt), ["default-demo", "local-demo", "package-demo", "project-demo", "temporary-demo"]);
+      assert.deepEqual(listedSkills(prompt), catalog);
     }
   });
 
@@ -141,7 +174,8 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
       const loadErrors = loader.getExtensions().errors;
       assert.equal(loadErrors.length, 1);
       assert.match(loadErrors[0].error, /skill-visibility\.json/);
-      assert.deepEqual((await search({ query: "native-hidden" })).names, ["native-hidden"]);
+      assert.deepEqual((await search({ query: "native-hidden" })).names, []);
+      assert.deepEqual((await search({ query: "local-demo" })).names, ["local-demo"]);
       await session.prompt("Invalid policy");
       assert.match(prompt, /<name>default-demo<\/name>/);
       assert.doesNotMatch(prompt, /native-hidden/);
@@ -158,7 +192,7 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
     assert.doesNotMatch((await search({ limit: 20 })).text, /package-demo/);
     assert.deepEqual((await search({ query: "handbook" })).names, ["local-demo"]);
     await session.prompt("After reload");
-    assert.deepEqual(listedSkills(prompt), ["local-demo", "new-demo", "project-demo", "temporary-demo"]);
+    assert.deepEqual(listedSkills(prompt), ["enabled-demo", "local-demo", "new-demo", "project-demo", "temporary-demo"]);
     assert.deepEqual(errors, []);
   });
 
@@ -176,6 +210,7 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
       } else {
         assert.match(prompt, /<name>default-demo<\/name>/);
         assert.deepEqual((await search({ query: "default-demo" })).names, ["default-demo"]);
+        assert.deepEqual((await search({ query: "native-hidden" })).names, []);
       }
     }
   });

@@ -7,6 +7,10 @@
 - 新增默认启用的 Feedback 扩展，在本地 Pi Session 中记录成功的 Skill 检索和入口文件读取，包括 CodeMode 嵌套调用。可用 `pi config` 单独关闭。
 - `skill_select` 的 `details` 新增有序候选名称、实际返回上限和算法版本，检索排序与返回文本不变。
 
+### Fixed
+
+- `skill_select` 不再检索声明 `disable-model-invocation: true` 的 Skill，`total` 只统计可检索项。Visibility 黑名单本身不影响检索，原生手动调用和入口读取记录不变。
+
 ## [0.1.1]
 
 ### Changed

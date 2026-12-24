@@ -16,6 +16,6 @@
   },
   "keywords": ["pi-package", "pi", "extension", "skills"],
   "pi": {
-    "extensions": ["./extensions/visibility.ts", "./extensions/retrieval.ts", "./extensions/feedback.ts"]
+    "extensions": ["./extensions/retrieval.ts", "./extensions/visibility.ts", "./extensions/feedback.ts"]
   }
 }

@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SkillEntry } from "./search.ts";
 
 // 仅在检索语义变化时更新，不跟随插件发布版本。
-export const ALGORITHM_VERSION = "myflow:skill-select:v1";
+export const ALGORITHM_VERSION = "myflow:skill-select:v2";
 
 export interface RetrievalDetails {
   total: number;
