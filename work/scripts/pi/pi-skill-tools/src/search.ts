@@ -63,7 +63,9 @@ function byName(a: SkillEntry, b: SkillEntry): number {
   return a.name.localeCompare(b.name);
 }
 
-export function searchSkills(skills: readonly SkillEntry[], query = "", limit = 5): SkillEntry[] {
+export const DEFAULT_LIMIT = 5;
+
+export function searchSkills(skills: readonly SkillEntry[], query = "", limit = DEFAULT_LIMIT): SkillEntry[] {
   const text = query.trim().toLowerCase();
   if (!text) return [...skills].sort(byName).slice(0, limit);
 

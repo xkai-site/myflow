@@ -1,7 +1,7 @@
 {
   "name": "pi-skill-tools",
   "version": "0.1.1",
-  "description": "Filter global skills in Pi's prompt and search registered skills locally",
+  "description": "Filter, search and record skill retrievals and reads in local Pi sessions",
   "type": "module",
   "private": true,
   "license": "MIT",
@@ -16,6 +16,6 @@
   },
   "keywords": ["pi-package", "pi", "extension", "skills"],
   "pi": {
-    "extensions": ["./extensions/visibility.ts", "./extensions/retrieval.ts"]
+    "extensions": ["./extensions/visibility.ts", "./extensions/retrieval.ts", "./extensions/feedback.ts"]
   }
 }

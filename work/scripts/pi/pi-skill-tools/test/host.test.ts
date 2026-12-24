@@ -1,17 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
-
-const sdkPath = process.env.PI_SDK;
-const packageRoot = fileURLToPath(new URL("../", import.meta.url));
-
-function write(file: string, text: string) {
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, text);
-}
+import { hostOptions, packageRoot, setupHost, write } from "./host.ts";
 
 function addSkill(root: string, name: string, description = `Fixture ${name}`, extra = "") {
   const file = join(root, "skills", name, "SKILL.md");
@@ -24,27 +15,8 @@ function listedSkills(prompt: string) {
 }
 
 // 这些场景依次修改同一个 Profile 和 Session；只与其他文件并行，不并发执行 reload 或 prompt。
-test("Pi: registered skills, prompt visibility and native invocation", {
-  skip: sdkPath ? false : "set PI_SDK to Pi's dist/index.js",
-}, async t => {
-  const home = mkdtempSync(join(tmpdir(), "pi-skill-tools-"));
-  const agentDir = join(home, ".pi", "agent");
-  const cwd = join(home, "project");
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  Object.assign(process.env, {
-    HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1",
-    OPENAI_API_KEY: "offline-fixture",
-  });
-  t.mock.method(globalThis, "fetch", async () => { throw new Error("Network disabled"); });
-  const aiPath = resolve(dirname(sdkPath!), "../../pi-ai/dist/compat.js");
-  const [sdk, ai] = await Promise.all([
-    import(pathToFileURL(sdkPath!).href),
-    import(pathToFileURL(aiPath).href),
-  ]);
-  assert.equal(sdk.getAgentDir(), agentDir);
-
-  // 仅改 HOME 不能阻止 Pi 向上查找真实用户目录下的 .agents/skills。
-  mkdirSync(join(cwd, ".git"), { recursive: true });
+test("Pi: registered skills, prompt visibility and native invocation", hostOptions, async t => {
+  const { sdk, ai, home, agentDir, cwd, respond } = await setupHost(t);
   const fixture = join(home, "package");
   const config = join(agentDir, "config", "skill-visibility.json");
   write(join(fixture, "package.json"), JSON.stringify({ name: "fixture", pi: { skills: ["skills"] } }));
@@ -88,8 +60,10 @@ test("Pi: registered skills, prompt visibility and native invocation", {
     const result = await tool.execute("check", params);
     const text: string = result.content[0].text;
     const names = [...text.matchAll(/^([\w-]+) — /gm)].map(match => match[1]);
-    assert.equal(result.details.total, catalog.length);
-    assert.equal(result.details.matched, names.length);
+    assert.deepEqual(result.details, {
+      total: catalog.length, matched: names.length, candidates: names,
+      limit: args.limit ?? 5, algorithmVersion: "myflow:skill-select:v1",
+    });
     return { text, names };
   }
 
@@ -127,16 +101,7 @@ test("Pi: registered skills, prompt visibility and native invocation", {
   session.agent.streamFunction = (model: { api: string; provider: string; id: string }, context: { messages: unknown[] }) => {
     prompt = ai.getCurrentSystemPrompt(context.messages);
     messages = JSON.stringify(context.messages);
-    const stream = ai.createAssistantMessageEventStream();
-    const message = {
-      role: "assistant", content: [{ type: "text", text: "OK" }], stopReason: "stop",
-      api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
-      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-    };
-    stream.push({ type: "done", reason: "stop", message });
-    stream.end();
-    return stream;
+    return respond(model);
   };
 
   await t.test("filter user skills in both the model prompt and the stored system message", async () => {
@@ -197,7 +162,7 @@ test("Pi: registered skills, prompt visibility and native invocation", {
     assert.deepEqual(errors, []);
   });
 
-  await t.test("each extension also works as the only enabled entry", async () => {
+  await t.test("Visibility and Retrieval each work as the only enabled entry", async () => {
     write(config, JSON.stringify({ denylist: ["default-demo"] }));
     for (const entry of ["visibility", "retrieval"]) {
       const plugin = { source: packageRoot, extensions: [`extensions/${entry}.ts`] };
