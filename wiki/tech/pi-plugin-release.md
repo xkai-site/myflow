@@ -7,7 +7,7 @@
 - PR 测试合并结果，推送到 MyFlow `main` 测试本次推送涉及的插件。插件目录外的普通文档不触发插件测试；工作流、共用检查脚本（`.github/scripts/`）变动或无法确定比较基线时测试全部。删除整个插件不会执行已不存在的测试，也不会删除分发仓库。
 - [共享检查](../../.github/scripts/plugin-index.test.mjs)核对插件目录、包名、[首页索引](../../README.md#插件)和[发布选项](../../.github/workflows/release-plugin.yml)。新增或下架插件时同步更新这三处。在仓库根目录运行 `node --test .github/scripts/*.test.mjs`。
 - CI 和手动发布调用同一个[测试工作流](../../.github/workflows/test-plugin.yml)，在 Windows、Ubuntu 和 macOS 使用 Node 24.22.1、Pi 1.10.0 和 TypeScript 5.9.3。每个插件均做[类型检查](pi-extension-development.md#测试与验证)，并将 Git 子目录单独导出，仅安装生产依赖，由 Pi 按包清单加载全部入口。
-- 编辑插件用 `test:offline` 覆盖单测、宿主和类型检查。其他插件执行 `npm test`，图片和 OpenAI 用量插件另跑 `test:host`。用量插件的宿主检查覆盖独立 Worker、Git 更新和合成 OAuth 并发场景。Linux 额外用 Python 3 分配控制终端以验证终端关闭后 Worker 仍能运行，并在 Node 24.5.0 上复跑单测。测试无需账号、付费模型或发布 Token。
+- 所有插件执行 `npm test`，图片和 OpenAI 用量插件另跑 `test:host`。用量插件的宿主检查覆盖独立 Worker、Git 更新和合成 OAuth 并发场景。Linux 额外用 Python 3 分配控制终端以验证终端关闭后 Worker 仍能运行，并在 Node 24.5.0 上复跑单测。测试无需账号、付费模型或发布 Token。
 - [Usage 最新稳定版兼容性工作流](../../.github/workflows/usage-pi-compatibility.yml) 独立于普通 PR CI 和发布门禁，每周及手动在 Ubuntu 上安装 npm `@earendil-works/pi-coding-agent@latest`，运行 Usage 的 `npm test`、`npm run test:host` 和 `npm run typecheck`。摘要记录实际 SDK 版本及结果；不更新锁定的 Pi 宿主。Pi 1.10.0 是普通 CI 基线，不是 Usage 后台预热的精确版本门禁。
 - 安装依赖前检查 Manifest / Lockfile。本地从 MyFlow 根目录运行 `node .github/scripts/check-plugin-lock.mjs work/scripts/pi/<插件名>`。有运行、开发或可选依赖时必须提交 `package-lock.json`；只有宿主 peer 依赖时可不带锁。有锁时，其顶层及 `packages[""]` 的 `name`、`version` 均须与清单一致；通过后仍由 `npm ci` 校验依赖树。
 - 安装依赖前也执行 `node .github/scripts/check-plugin-changelog.mjs work/scripts/pi/<插件名>`。普通 CI 允许 `[Unreleased]` 保留待发布变更，也允许当前版本尚无条目。准备发布时按[开发规范](pi-extension-development.md#维护-changelog)归档，并为同一命令加 `--release`；手动发布作业会额外执行此严格检查，要求当前版本有实际说明、`[Unreleased]` 为空。
@@ -25,7 +25,7 @@
 
 MyFlow 的普通 `GITHUB_TOKEN` 只读本仓库，不能用于跨仓库推送。复用现有的 **fine-grained personal access token**；首次配置时选择资源所有者 `xkai-site` 并设置有效期：
 
-- Repository access 选 **Only select repositories**。只授权受管理的插件分发仓库，不选 MyFlow。接入新插件时，把对应的分发仓库加入现有 Token 的选定范围。
+- Repository access 选 **Only select repositories**。只授权受管理的插件分发仓库，不选 MyFlow。接入时将对应分发仓库加入现有 Token 的授权范围；下架时移除该仓库的授权，避免旧工作流重跑时仍能写入。
 - Repository permissions 只需 **Contents: Read and write**；**Metadata: Read-only** 随附。无需 Actions、Workflows、Administration、Packages 或账号级权限。
 - 在 **MyFlow → Settings → Secrets and variables → Actions** 设置 Repository secret **`MYFLOW_RELEASE_TOKEN`**。也可在自己的终端运行以下命令，按提示粘贴，不要把 Token 写在命令行或聊天中：
 

@@ -81,7 +81,7 @@ jobs:
         run: npm ci --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund
 
       - name: Typecheck plugins without a package-specific check
-        if: inputs.plugin != 'pi-edit-fallback' && inputs.plugin != 'pi-usage-openai'
+        if: inputs.plugin != 'pi-usage-openai'
         run: node ../../../../.github/scripts/typecheck-plugin.mjs .
 
       - name: Load the standalone plugin package with only production dependencies
@@ -102,7 +102,6 @@ jobs:
           node ../../../../.github/scripts/check-plugin-load.mjs "$package_arg"
 
       - name: Run plugin tests
-        if: inputs.plugin != 'pi-edit-fallback'
         run: npm test
 
       - name: Run extension host tests
@@ -122,7 +121,3 @@ jobs:
       - name: Run usage plugin tests on minimum Node.js 24.5.0
         if: inputs.plugin == 'pi-usage-openai' && runner.os == 'Linux'
         run: npm test
-
-      - name: Run edit tests, host regression and typecheck offline
-        if: inputs.plugin == 'pi-edit-fallback'
-        run: npm run test:offline

@@ -31,13 +31,13 @@
 
 下表按五条原则分别记录，路径相对于对应包。标注共用检查的事项由仓库 CI 承担，其余判断针对包本身。历史回归用来确认哪些错误值得预防，不能据此推断具体错误是否由 Agent 引入。
 
-### [pi-edit-fallback 0.1.3](../../scripts/pi/pi-edit-fallback/)
+### [pi-edit-fallback 0.1.3](https://github.com/xkai-site/myflow/tree/163a4610a4228b32dd6480026259ad968b7c3534/work/scripts/pi/pi-edit-fallback)
 
 | 原则 | 代码证据与判断 |
 | --- | --- |
-| 源头防错 | **部分适用。** [enhanceEditFailure](../../scripts/pi/pi-edit-fallback/extensions/index.ts)限定 `edit`、错误标记和非唯一诊断，有恢复标记就不重复追加。它只能看到工具执行后的结果，无法事先保证文本唯一。保留提示的职责，避免自动改文件或替 Agent 执行补丁。 |
+| 源头防错 | **部分适用。** [enhanceEditFailure](https://github.com/xkai-site/myflow/blob/163a4610a4228b32dd6480026259ad968b7c3534/work/scripts/pi/pi-edit-fallback/extensions/index.ts)限定 `edit`、错误标记和非唯一诊断，有恢复标记就不重复追加。它只能看到工具执行后的结果，无法事先保证文本唯一。保留提示的职责，避免自动改文件或替 Agent 执行补丁。 |
 | Agent 开发 | **已有。** `test/offline.ts` 复制独立源码，清空个人配置和缓存，先自检网络拦截，再跑单元、真实工具、安装与重载、类型检查。Windows 还需能启动原生 Git Bash。 |
-| 类型与 Lint | **已有并加强。** 入口使用宿主的 `ToolResultEvent` 和渲染器类型。[类型驱动](../../scripts/pi/pi-edit-fallback/test/typecheck.ts)保留精确 SDK 版本检查，增加包边界与未使用局部变量检查。 |
+| 类型与 Lint | **已有并加强。** 入口使用宿主的 `ToolResultEvent` 和渲染器类型。[类型驱动](https://github.com/xkai-site/myflow/blob/163a4610a4228b32dd6480026259ad968b7c3534/work/scripts/pi/pi-edit-fallback/test/typecheck.ts)保留精确 SDK 版本检查，增加包边界与未使用局部变量检查。 |
 | 注释 | **保留。** 原始错误外壳为何会重复显示、为何显式回传 `structuredContent` 和精确识别旧提示，均涉及宿主行为，不能从函数名看出。 |
 | 结构 | **适合单文件。** 唯一入口同时支持手动复制。验证辅助留在 `test/`，没有为它创建额外的 `src/` 或共享包。 |
 
