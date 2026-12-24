@@ -23,6 +23,7 @@ const tui: typeof import("@earendil-works/pi-tui") = await import(pathToFileURL(
 const optimizerDir = join(agentDir, "prompt-optimizer");
 mkdirSync(optimizerDir);
 const config = join(optimizerDir, "settings.json");
+const savedSettings = () => JSON.parse(readFileSync(config, "utf8"));
 const settings = sdk.SettingsManager.inMemory({
   retry: { enabled: false }, compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 124_000 },
   terminal: { showTerminalProgress: false },
@@ -1052,6 +1053,105 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     }
   });
 
+  const reasoningModel = faux.getModel("custom/optimizer")!;
+  const mainModel = faux.getModel("main")!;
+
+  async function checkOptimizer(model: string, thinking: string) {
+    editor.setText("check settings");
+    const pending = request();
+    press(start);
+    const call = await pending.started;
+    pending.finish(message("checked"));
+    await until(() => text() === "checked");
+    assert.equal(call.model, model);
+    assert.equal(call.options?.reasoning, thinking === "off" ? undefined : thinking);
+    assert.deepEqual(savedSettings(), { model: `fixture/${model}`, thinking });
+  }
+
+  await t.test("initialize once from the session, then ignore changes to both session settings", async () => {
+    rmSync(config, { force: true });
+    await session.setModel(reasoningModel);
+    session.setThinkingLevel("medium");
+    await checkOptimizer("custom/optimizer", "medium");
+    session.setThinkingLevel("low");
+    await checkOptimizer("custom/optimizer", "medium");
+    await session.setModel(mainModel);
+    await checkOptimizer("custom/optimizer", "medium");
+  });
+
+  await t.test("opening settings fills only missing values and preserves explicit off", async () => {
+    await session.setModel(reasoningModel);
+    session.setThinkingLevel("medium");
+    for (const [partial, expected] of [
+      [{}, { model: "fixture/custom/optimizer", thinking: "medium" }],
+      [{ thinking: "off" }, { model: "fixture/custom/optimizer", thinking: "off" }],
+      [{ model: "fixture/custom/optimizer" }, { model: "fixture/custom/optimizer", thinking: "medium" }],
+      [{ model: "fixture/main" }, { model: "fixture/main", thinking: "off" }],
+    ]) {
+      writeFileSync(config, JSON.stringify(partial));
+      const open = session.prompt("/optimizer-settings");
+      await dialog(sdk.ExtensionSelectorComponent, "\x1b");
+      await open;
+      assert.deepEqual(savedSettings(), expected);
+    }
+    await session.setModel(mainModel);
+  });
+
+  await t.test("replace both fields for an unavailable model but only clamp unsupported thinking", async () => {
+    await session.setModel(reasoningModel);
+    session.setThinkingLevel("medium");
+    writeFileSync(config, '{"model":"fixture/removed","thinking":"low"}');
+    const before = notices.length;
+    await checkOptimizer("custom/optimizer", "medium");
+    assert.match(notices[before], /fixture\/removed → fixture\/custom\/optimizer.*low → medium/);
+    await session.setModel(mainModel);
+    writeFileSync(config, '{"model":"fixture/custom/optimizer","thinking":"max"}');
+    await checkOptimizer("custom/optimizer", ai.clampThinkingLevel(reasoningModel, "max"));
+    assert.match(notices[before + 1], /fixture\/custom\/optimizer.*max → high/);
+    await checkOptimizer("custom/optimizer", "high");
+    assert.equal(notices.length, before + 2);
+  });
+
+  await t.test("no replacement or a failed availability check stops before sending or saving", async t => {
+    const raw = '{"model":"fixture/removed","thinking":"low"}';
+    writeFileSync(config, raw);
+    const registry = session.extensionRunner.getModelRegistry();
+    const available = t.mock.method(registry, "getAvailableOfType");
+    const calls = faux.state.callCount;
+    for (const [lookup, error] of [
+      [async () => [], /No available session model/],
+      [async () => { throw new Error("timeout"); }, /Cannot verify availability/],
+    ] as const) {
+      available.mock.mockImplementation(lookup);
+      editor.setText("no replacement");
+      const before = notices.length;
+      press(start);
+      await until(() => notices.length > before);
+      assert.match(notices.at(-1)!, error);
+      assert.equal(readFileSync(config, "utf8"), raw);
+      assert.equal(faux.state.callCount, calls);
+    }
+  });
+
+  await t.test("request timeouts and rate limits never rewrite settings or retry on the session model", async () => {
+    const raw = '{"model":"fixture/custom/optimizer","thinking":"high"}';
+    writeFileSync(config, raw);
+    for (const errorMessage of ["Request timed out", "429 Too Many Requests"]) {
+      const count = faux.state.callCount;
+      editor.setText("original");
+      const pending = request();
+      press(start);
+      assert.equal((await pending.started).model, "custom/optimizer");
+      const before = notices.length;
+      pending.finish(message("", { stopReason: "error", errorMessage }));
+      await until(() => notices.length > before);
+      assert.match(notices.at(-1)!, /Refinement stopped \(error\)/);
+      assert.equal(text(), "original");
+      assert.equal(faux.state.callCount, count + 1);
+      assert.equal(readFileSync(config, "utf8"), raw);
+    }
+  });
+
   await t.test("settings repair empty guidelines and invalid JSON without replacing files on cancel", async () => {
     const guidelines = join(optimizerDir, "Optimization.md");
     writeFileSync(guidelines, "");
@@ -1074,7 +1174,8 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     await dialog(sdk.ExtensionEditorComponent, "}", submit);
     await dialog(sdk.ExtensionSelectorComponent, "\x1b");
     await repair;
-    assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { thinking: "high" });
+    assert.deepEqual(savedSettings(), { model: "fixture/main", thinking: "off" });
+    assert.match(notices.at(-1)!, /fixture\/main.*high → off/);
     rmSync(config);
   });
 
@@ -1082,16 +1183,16 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     const open = session.prompt("/optimizer-settings");
     await dialog(sdk.ExtensionSelectorComponent, down, down, down, submit);
     await dialog(sdk.ExtensionInputComponent);
-    writeFileSync(config, '{"thinking":"low"}');
+    writeFileSync(config, '{"model":"fixture/custom/optimizer","thinking":"low"}');
     await dialog(sdk.ExtensionInputComponent, ..."Alt+U", submit);
     await dialog(sdk.ExtensionSelectorComponent, down, down, down, submit);
     await dialog(sdk.ExtensionInputComponent);
-    assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { thinking: "low", refineKey: "alt+u" });
-    writeFileSync(config, '{"thinking":"low","refineKey":"f8"}');
+    assert.deepEqual(savedSettings(), { model: "fixture/custom/optimizer", thinking: "low", refineKey: "alt+u" });
+    writeFileSync(config, '{"model":"fixture/custom/optimizer","thinking":"low","refineKey":"f8"}');
     await dialog(sdk.ExtensionInputComponent, ..."F9", submit);
     await dialog(sdk.ExtensionSelectorComponent);
     assert.match(notices.at(-1)!, /changed elsewhere/);
-    assert.equal(JSON.parse(readFileSync(config, "utf8")).refineKey, "f8");
+    assert.equal(savedSettings().refineKey, "f8");
     await dialog(sdk.ExtensionSelectorComponent, down, down, down, submit);
     await dialog(sdk.ExtensionInputComponent, submit);
     await dialog(sdk.ExtensionSelectorComponent, "\x1b");
@@ -1130,7 +1231,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     await dialog(sdk.ExtensionEditorComponent, "\x1b[13;2u", "追加指令", submit);
     await dialog(sdk.ExtensionSelectorComponent, "\x1b");
     await open;
-    assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { model: "fixture/custom/optimizer", thinking: "high" });
+    assert.deepEqual(savedSettings(), { model: "fixture/custom/optimizer", thinking: "high" });
     assert.equal(session.model?.id, "main");
     const pending = request();
     editor.setText("configured");
@@ -1143,11 +1244,13 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     await until(() => text() === "configured result");
     press(cancel);
     assert.equal(text(), "configured");
-    const reset = session.prompt("/optimizer-settings");
-    await dialog(sdk.ExtensionSelectorComponent, down, down, down, down, down, submit);
+    const changeModel = session.prompt("/optimizer-settings");
+    await dialog(sdk.ExtensionSelectorComponent, submit);
+    await dialog(sdk.ModelSelectorComponent, ..."main", submit);
     await dialog(sdk.ExtensionSelectorComponent, "\x1b");
-    await reset;
-    assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { thinking: "high" });
+    await changeModel;
+    assert.deepEqual(savedSettings(), { model: "fixture/main", thinking: "off" });
+    assert.match(notices.at(-1)!, /fixture\/main.*high → off/);
   });
 
   await t.test("settings change both shortcuts immediately, reject conflicts, cancel and restore defaults", async () => {
@@ -1170,7 +1273,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     await change(3, "\x1b");
     await dialog(sdk.ExtensionSelectorComponent, "\x1b");
     await open;
-    assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { thinking: "high", refineKey: "alt+u", undoKey: "ctrl+r" });
+    assert.deepEqual(savedSettings(), { model: "fixture/main", thinking: "off", refineKey: "alt+u", undoKey: "ctrl+r" });
     editor.setText("original");
     press(start);
     assert.doesNotMatch(widget(), /Preparing|Refining/);
@@ -1192,12 +1295,12 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     await change(4, "");
     await dialog(sdk.ExtensionSelectorComponent, "\x1b");
     await reset;
-    assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { thinking: "high" });
+    assert.deepEqual(savedSettings(), { model: "fixture/main", thinking: "off" });
   });
 
   await t.test("/reload applies newly added and removed Pi key conflicts without changing optimizer settings", async () => {
     const keybindings = join(agentDir, "keybindings.json");
-    const saved = '{"thinking":"high","refineKey":"alt+u","undoKey":"ctrl+r"}';
+    const saved = '{"model":"fixture/custom/optimizer","thinking":"high","refineKey":"alt+u","undoKey":"ctrl+r"}';
     writeFileSync(config, saved);
     async function reload(keys: Record<string, string>, checkSettings = true) {
       writeFileSync(keybindings, JSON.stringify(keys));
