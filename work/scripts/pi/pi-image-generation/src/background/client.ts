@@ -37,7 +37,7 @@ export async function submitImageTask(agent: string, cwd: string, command: Resol
 	handoff?.throwIfAborted();
 	const id = requestId ?? newImageTaskId();
 	if (!isImageTaskId(id)) throw new Error("Invalid --request-id; use /image request-id to obtain one");
-	const { modelConfig, providerConfig, provider: _provider, model: _model, markup, requestId: _requestId, ...parameters } = command;
+	const { modelConfig, providerConfig: _providerConfig, provider: _provider, model: _model, markup, requestId: _requestId, ...parameters } = command;
 	if (markup !== undefined) throw new Error("Submit an overlay by path, not in the control message");
 	const attachments = images.map(image => {
 		const chars = image.data.length;
@@ -68,9 +68,8 @@ export async function submitImageTask(agent: string, cwd: string, command: Resol
 	// An atomic rename need not survive power loss. Only a fresh, single-use reservation
 	// from this process can start an explicit ID without a receipt, even across restarts.
 	if (requestId !== undefined && !issued.delete(id)) throw missingReceipt(id);
-	const credentialEnv = providerConfig.auth.type === "api-key" ? providerConfig.auth.env : undefined;
 	const env = {
-		...Object.fromEntries(Object.entries(process.env).filter(([key]) => ENV.test(key) || key === credentialEnv)),
+		...Object.fromEntries(Object.entries(process.env).filter(([key]) => ENV.test(key))),
 		...proxyAddresses,
 		NO_PROXY: process.env.no_proxy ?? process.env.NO_PROXY,
 	};

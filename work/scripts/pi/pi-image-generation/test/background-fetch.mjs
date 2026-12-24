@@ -10,11 +10,11 @@ const server = process.env.IMAGE_FIXTURE_ORIGIN;
 assert.match(server, /^http:\/\/127\.0\.0\.1:\d+$/u);
 globalThis.fetch = async (url, init) => {
 	const provider = new URL(url);
-	assert.ok(["chatgpt.com", "token-plan.cn-beijing.maas.aliyuncs.com", "image.example.test"].includes(provider.hostname), provider.hostname);
+	assert.equal(provider.origin, "https://chatgpt.com");
 	const headers = new Headers(init?.headers);
 	headers.set("x-fixture-original", provider.href);
 	headers.set("x-fixture-pid", String(process.pid));
-	const holdBody = provider.pathname === "/held-download" || typeof init?.body === "string" && init.body.includes("fixture-body");
+	const holdBody = typeof init?.body === "string" && init.body.includes("fixture-body");
 	const ignoreAbort = holdBody || typeof init?.body === "string" && init.body.includes("fixture-ignore-abort");
 	const response = await original(`${server}${provider.pathname}`, { ...init, headers, ...(ignoreAbort ? { signal: undefined } : {}) });
 	if (holdBody) {

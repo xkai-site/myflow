@@ -15,7 +15,6 @@ const jiti = createJiti(import.meta.url, { moduleCache:false, fsCache:false, ali
  '@earendil-works/pi-tui':siblingEntry(sdk,'@earendil-works/pi-tui'),
 }});
 await test('installed Pi SDK offline integration and acceptance checks', async (t) => {
-// The test profile must pass the credential path guard even if tmpdir() uses a system alias.
 const dir=await mkdtemp(path.join(await realpath(tmpdir()),'image-host-'));
 process.env.PI_CODING_AGENT_DIR=dir;
 const originalFetch=globalThis.fetch;
@@ -26,21 +25,6 @@ try {
  const {itemOptions}=await jiti.import('../src/tui-options.ts');
  const {generateAndSave,createRuntimeImagesModels}=await jiti.import('../src/runtime.ts');
  const config=await readTestConfig();
- await t.test('Pi Token Plan Team CN registry auth works with the new chat gateway without changing the image endpoint', async()=>{
-  const {ModelRegistry,ModelRuntime}=await import(sdk);
-  const {getAccountStatus,resolveImageAuth}=await jiti.import('../src/credentials.ts');
-  const runtime=await ModelRuntime.create({authPath:path.join(dir,'pi-auth.json'),modelsPath:null,
-   modelsStorePath:path.join(dir,'models-store.json'),allowModelNetwork:false,refreshOnCreate:false});
-  const registry=new ModelRegistry(runtime);
-  const provider=config.providers.find(provider=>provider.id==='qwen');
-  const id=provider.auth.fallbackProviderId;
-  await runtime.setRuntimeApiKey(id,'offline-qwen-key');
-  assert.equal(registry.getProvider(id).baseUrl,'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1');
-  assert.equal((await getAccountStatus(provider,dir,registry,{})).configured,true);
-  const auth=await resolveImageAuth(provider,dir,registry,{});
-  assert.equal(auth.apiKey,'offline-qwen-key');
-  assert.equal(auth.baseUrl,'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1');
- });
  await t.test('native Codex registry refreshes expired auth and projects only request credentials', async () => {
   const {ModelRegistry,ModelRuntime}=await import(sdk);
   const {resolveImageAuth}=await jiti.import('../src/credentials.ts');
@@ -64,7 +48,7 @@ try {
    const registry=new ModelRegistry(runtime);
    const provider=config.providers.find(provider=>provider.id==='openai');
    for(let i=0;i<2;i++){
-    const requestAuth=await resolveImageAuth(provider,dir,registry,{});
+    const requestAuth=await resolveImageAuth(provider,registry);
     assert.equal(requestAuth.apiKey,access);
     assert.equal(requestAuth.baseUrl,'https://chatgpt.com/backend-api/codex');
     assert.doesNotMatch(JSON.stringify(requestAuth),/fixture-.*refresh/);
@@ -72,7 +56,7 @@ try {
    assert.equal(refreshes,1);
    assert.equal(JSON.parse(await readFile(authPath,'utf8'))[id].refresh,'fixture-rotated-refresh');
    await runtime.logout(id);
-   await assert.rejects(resolveImageAuth(provider,dir,registry,{}),/No credential/);
+   await assert.rejects(resolveImageAuth(provider,registry),/No credential/);
    assert.equal(refreshes,1);
   } finally {globalThis.fetch=blockedFetch;}
  });
@@ -81,9 +65,9 @@ try {
  const bytes=Buffer.from([137,80,78,71,13,10,26,10]);
  const generatedEntries=[];
  const token=`header.${Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'test-account'}})).toString('base64url')}.signature`;
+ const baseUrl='https://chatgpt.com/backend-api/codex';
  for(const selected of enabledModels){
   const provider=config.providers.find(p=>p.id===selected.provider);
-  const baseUrl=provider.adapter==='openai-codex-images'?'https://chatgpt.com/backend-api/codex':'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1';
   const runtime=createRuntimeImagesModels(config,provider,baseUrl);
   const imageModel=runtime.getModelOfType('image',provider.id,selected.id);
   assert.equal(imageModel.id,selected.id);
@@ -100,19 +84,15 @@ try {
    const calls=[];
    const mockFetch=async(url,options)=>{
     calls.push(String(url));assert.equal(options.redirect,'error');
-    if(options.method==='POST'){
-     assert.equal(JSON.parse(options.body).model,selected.id);
-     assert.equal(JSON.parse(options.body).complexity,selected.complexity?.default);
-     if(provider.adapter==='openai-codex-images')return Response.json({data:[{b64_json:bytes.toString('base64')}]});
-     return Response.json({output:{choices:[{message:{content:[{image:'https://cdn.example.test/result.png'}]}}]}});
-    }
-    assert.equal(options.headers,undefined);
-    return new Response(bytes,{headers:{'content-type':'image/png'}});
+    assert.equal(options.method,'POST');
+    assert.equal(JSON.parse(options.body).model,selected.id);
+    assert.equal(JSON.parse(options.body).complexity,selected.complexity?.default);
+    return Response.json({data:[{b64_json:bytes.toString('base64')}]});
    };
    const result=await generateAndSave(config,command,images,dir,async()=>({apiKey:token,baseUrl}),new AbortController().signal,mockFetch);
    assert.equal(result.entries.length,1);assert.deepEqual(await readFile(result.entries[0].path),bytes);
    generatedEntries.push(...result.entries);
-   assert.equal(calls.length,provider.adapter==='openai-codex-images'?1:2);
+   assert.deepEqual(calls,[`${baseUrl}/images/${edit?'edits':'generations'}`]);
   }
  }
  // Generic disabled behavior uses a synthetic fixture, never a real model's availability.
@@ -130,7 +110,6 @@ try {
  for(const provider of config.providers){
   const selected=config.models.find(model=>model.provider===provider.id);
   const command=resolveImageCommand({prompt:'PRIVATE_DIAGNOSTIC_PROMPT',help:false},selected,0,config);
-  const baseUrl=provider.adapter==='openai-codex-images'?'https://chatgpt.com/backend-api/codex':'https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1';
   let calls=0;
   await assert.rejects(generateAndSave(config,command,[],dir,async()=>({apiKey:token,baseUrl}),new AbortController().signal,async()=>{
    calls++;throw new TypeError('fetch failed',{cause:Object.assign(new Error('connect timed out'),{code:'UND_ERR_CONNECT_TIMEOUT'})});
@@ -170,14 +149,14 @@ try {
    select:async(title,options)=>{
     questions.push({title,options});
     if(title==='图片任务')return options[0];
-    if(title==='图片模型')return itemOptions(enabledModels.filter(m=>m.provider==='openai'),config.providers.find(p=>p.id==='openai').defaultModel).find(o=>o.item.key===key).label;
+    if(title==='图片模型')return itemOptions(enabledModels,config.providers.find(p=>p.id==='openai').defaultModel).find(o=>o.item.key===key).label;
     return undefined;
    },
    custom:async()=>assert.fail('Cancelled before generation'),
   }});
   const modelQuestion=questions.find(q=>q.title==='图片模型');
   assert.ok(modelQuestion);
-  for(const model of enabledModels.filter(m=>m.provider==='openai')){
+  for(const model of enabledModels){
    assert.ok(modelQuestion.options.some(option=>option.startsWith(`${model.name} - ${model.description}`)));
   }
   assert.ok(questions.some(q=>q.title===`${config.models.find(m=>m.key===key).name} - 参数`),`${key} must be selectable`);

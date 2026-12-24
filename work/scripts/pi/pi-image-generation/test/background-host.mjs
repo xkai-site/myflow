@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { connect } from "node:net";
-import { access, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -14,7 +14,6 @@ import { cancelImageTask, findImageArtifact, imageStatus, issueImageTaskId, subm
 import { newImageTaskId, RETENTION_MS } from "../src/background/protocol.ts";
 import { privateDir, readEndpoint, stateDir, taskIds, tryLock, writeTask } from "../src/background/state.ts";
 import { resolveImageCommand } from "../src/command.ts";
-import { getCredentialPath, saveImageKey } from "../src/credentials.ts";
 import { saveGeneratedImages } from "../src/image-files.ts";
 import { readImageConfig } from "../src/model-config.ts";
 import { interceptWorker } from "./worker-fixture.mjs";
@@ -53,20 +52,15 @@ async function fixture(t) {
 		const chunks = [];
 		for await (const chunk of req) chunks.push(chunk);
 		const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
-		const prompt = body?.prompt ?? body?.input?.messages[0].content.at(-1).text;
+		const prompt = body?.prompt;
 		const call = { method: req.method, prompt, body, pid: Number(req.headers["x-fixture-pid"]), url: req.headers["x-fixture-original"], auth: req.headers.authorization };
 		calls.push(call);
 		if (prompt?.startsWith("fixture-held") || prompt?.startsWith("fixture-ignore-abort")) await new Promise(resolve => { held.set(prompt, resolve); res.once("close", resolve); });
-		const download = req.method === "GET";
-		const wan = new URL(call.url).hostname.endsWith("aliyuncs.com");
-		const downloadPath = prompt?.startsWith("fixture-download") ? "held-download" : "output";
-		const payload = download ? png : Buffer.from(JSON.stringify(wan
-			? { output: { choices: [{ message: { content: [{ image: `https://image.example.test/${downloadPath}` }] } }] } }
-			: { data: [{ b64_json: png.toString("base64") }] }));
-		res.writeHead(200, { "content-type": download ? "image/png" : "application/json" });
-		if (prompt?.startsWith("fixture-body") || req.url === "/held-download") {
+		const payload = Buffer.from(JSON.stringify({ data: [{ b64_json: png.toString("base64") }] }));
+		res.writeHead(200, { "content-type": "application/json" });
+		if (prompt?.startsWith("fixture-body")) {
 			res.write(payload.subarray(0, 1));
-			held.set(download ? "download" : "body", fail => {
+			held.set("body", fail => {
 				if (res.writableEnded || res.destroyed) return;
 				if (fail) res.destroy();
 				else res.end(payload.subarray(1));
@@ -253,77 +247,60 @@ await test("Escape racing acceptance can cancel the worker without releasing its
 	assert.equal(f.calls.length, 0);
 });
 
-for (const stage of ["body", "download"]) for (const lateError of [false, true]) {
-	await test(`cancel holds the lock during ${stage}; late ${lateError ? "error" : "data"} publishes nothing`, { timeout: 25_000 }, async t => {
+for (const lateError of [false, true]) {
+	await test(`cancel holds the lock during response body; late ${lateError ? "error" : "data"} publishes nothing`, { timeout: 25_000 }, async t => {
 		const f = await fixture(t);
 		t.after(interceptWorker(f.origin, f.children));
-		await saveImageKey(f.profile, "qwen", "fixture-wan");
-		const submit = (prompt, model) => submitImageTask(f.profile, f.cwd, f.command(prompt, model), [], openaiAuth);
-		const task = await submit(`fixture-${stage}`, stage === "download" ? "wan" : "openai-flare-26");
-		await until(() => f.held.has(stage) && exists(path.join(f.profile, "fixture-reading-body")));
+		const task = await submitImageTask(f.profile, f.cwd, f.command("fixture-body"), [], openaiAuth);
+		await until(() => f.held.has("body") && exists(path.join(f.profile, "fixture-reading-body")));
 		await cancelImageTask(f.profile, f.cwd, task.id);
 		assert.equal((await f.status(task.id)).phase, "cancel_requested");
 		const busy = await f.pi("rpc", "/image openai-flare-26 must not run while the body is held");
 		assert.match(busy.notices[0], /已有图片任务/u);
 		assert.deepEqual(busy.entries, []);
-		f.held.get(stage)(lateError);
+		f.held.get("body")(lateError);
 		assert.equal((await f.phase(task.id, "submission_unknown")).output, undefined);
 		await f.idle();
-		assert.deepEqual(f.calls.map(call => call.method), stage === "download" ? ["POST", "GET"] : ["POST"]);
+		assert.deepEqual(f.calls.map(call => call.method), ["POST"]);
 		assert.equal(await exists(path.join(f.cwd, ".pi", "generated-images")), false);
 	});
 }
 
-await test("a credential FIFO is rejected before acceptance and the worker releases its lock", { timeout: 15_000, skip: process.platform === "win32" }, async t => {
+await test("retired selectors never start a task; stale credentials cannot affect Codex", { timeout: 30_000 }, async t => {
+	const f = await fixture(t);
+	const legacy = path.join(f.profile, "pi-image-generation", "auth.json");
+	await mkdir(path.dirname(legacy), { recursive: true });
+	await writeFile(legacy, "{broken legacy credentials");
+	const rpc = await f.runPi(f.origin, { ...process.env, PI_IMAGE_QWEN_API_KEY: "unused" }, "rpc",
+		"/image wan cat", "/image wan-pro -- cat", "/image -- wan cat");
+	assert.match(rpc.notices[0], /retired/u);
+	assert.match(rpc.notices[1], /retired/u);
+	const id = accepted(rpc.notices[2]);
+	await f.phase(id, "succeeded");
+	await f.idle();
+	assert.deepEqual(await taskIds(stateDir(f.profile)), [id]);
+	assert.deepEqual(f.calls.map(call => call.prompt), ["wan cat"]);
+	assert.equal(f.calls[0].auth, `Bearer ${codex}`);
+	assert.equal(await readFile(legacy, "utf8"), "{broken legacy credentials");
+});
+
+await test("attachment is handed off by file for a single authorized edit", { timeout: 30_000 }, async t => {
 	const f = await fixture(t);
 	t.after(interceptWorker(f.origin, f.children));
-	const credentials = getCredentialPath(f.profile);
-	await mkdir(path.dirname(credentials), { mode: 0o700 });
-	await exec("mkfifo", ["-m", "600", credentials], { timeout: 3000 });
-	let authorizations = 0;
-	await assert.rejects(submitImageTask(f.profile, f.cwd, f.command("invalid local credentials", "wan"), [], async () => {
-		authorizations++;
-		return { apiKey: "fixture-fallback", baseUrl: "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1" };
-	}, undefined, AbortSignal.timeout(5000)), /Cannot read image credential file.*no fallback or overwrite/u);
-	const release = await until(() => tryLock(stateDir(f.profile)));
-	await release();
-	assert.ok((await lstat(credentials)).isFIFO());
-	assert.deepEqual(await taskIds(stateDir(f.profile)), []);
-	assert.equal(authorizations, 0);
-	assert.deepEqual(f.calls, []);
+	const images = [{ mimeType: "image/png", data: png.toString("base64") }];
+	const task = await submitImageTask(f.profile, f.cwd, f.command("edit", "openai", 1), images, openaiAuth);
+	await f.phase(task.id, "succeeded");
+	await f.idle();
+	assert.equal(f.calls.length, 1);
+	const [post] = f.calls;
+	assert.equal(post.auth, `Bearer ${codex}`);
+	assert.equal(post.url, "https://chatgpt.com/backend-api/codex/images/edits");
+	assert.equal(post.body.images[0].image_url, `data:image/png;base64,${images[0].data}`);
+	assert.ok(!(await readdir(stateDir(f.profile))).includes("references"));
 });
 
-await test("file > environment > registry; attachment is handed off by file with a bounded receipt", { timeout: 30_000 }, async t => {
+await test("detached Codex POST follows Pi's loopback CONNECT policy", { timeout: 45_000 }, async t => {
 	const f = await fixture(t);
-	const restore = interceptWorker(f.origin, f.children);
-	t.after(restore);
-	const envName = "PI_IMAGE_QWEN_API_KEY";
-	const old = process.env[envName];
-	t.after(() => { if (old === undefined) delete process.env[envName]; else process.env[envName] = old; });
-	process.env[envName] = "fixture-env";
-	await saveImageKey(f.profile, "qwen", "fixture-file");
-	let registry = 0;
-	const authorize = async () => { registry++; return { apiKey: "fixture-registry", baseUrl: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1" }; };
-	for (const source of ["file", "env", "registry"]) {
-		const images = [{ mimeType: "image/png", data: png.toString("base64") }];
-		const task = await submitImageTask(f.profile, f.cwd, f.command(source, "wan", 1), images, authorize);
-		await f.phase(task.id, "succeeded");
-		await f.idle();
-		const post = f.calls.find(call => call.prompt === source);
-		assert.equal(post.auth, `Bearer fixture-${source}`);
-		assert.match(post.url, /^https:\/\/token-plan\.cn-beijing\.maas\.aliyuncs\.com\/api\/v1\//u);
-		assert.equal(post.body.input.messages[0].content[0].image, `data:image/png;base64,${images[0].data}`);
-		assert.equal(registry, source === "registry" ? 1 : 0);
-		assert.ok(!(await readdir(stateDir(f.profile))).includes("references"));
-		if (source === "file") await rm(getCredentialPath(f.profile));
-		if (source === "env") delete process.env[envName];
-	}
-	assert.ok(f.calls.filter(call => call.method === "GET").every(call => call.auth === undefined));
-});
-
-await test("detached Wan POST and HTTPS download follow Pi's loopback CONNECT policy", { timeout: 45_000 }, async t => {
-	const f = await fixture(t);
-	await saveImageKey(f.profile, "qwen", "fixture-proxy-key");
 	const certPath = fileURLToPath(new URL("./fixtures/loopback-cert.pem", import.meta.url));
 	// Public test-only key and certificate. Neither fixture accepts non-loopback peers.
 	const [cert, key] = await Promise.all([readFile(certPath), readFile(new URL("./fixtures/loopback-key.pem", import.meta.url))]);
@@ -351,18 +328,13 @@ await test("detached Wan POST and HTTPS download follow Pi's loopback CONNECT po
 	const originPort = await listen(createHttpsServer({ cert, key }, async (req, res) => {
 		for await (const _ of req) { /* Consume the actual request. */ }
 		calls.push({ method: req.method, auth: req.headers.authorization });
-		if (req.method === "POST") {
-			res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-				output: { choices: [{ message: { content: [{ image: `https://127.0.0.1:${originPort}/output` }] } }] },
-			}));
-		} else res.writeHead(200, { "content-type": "image/png" }).end(png);
+		res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ b64_json: png.toString("base64") }] }));
 	}));
-	const provider = "token-plan.cn-beijing.maas.aliyuncs.com:443";
-	const download = `127.0.0.1:${originPort}`;
+	const provider = "chatgpt.com:443";
 	const proxy = createServer((_req, res) => res.writeHead(405).end());
 	proxy.on("connect", (req, client, head) => {
 		tunnels.push(req.url);
-		if (![provider, download].includes(req.url)) return client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+		if (req.url !== provider) return client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
 		const upstream = connect(originPort, "127.0.0.1");
 		track(upstream);
 		client.on("close", () => upstream.destroy());
@@ -382,21 +354,21 @@ await test("detached Wan POST and HTTPS download follow Pi's loopback CONNECT po
 	const unavailable = `http://127.0.0.1:${await listen(rejectProxy)}`;
 	const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(https?_proxy|no_proxy|node_use_env_proxy|node_extra_ca_certs)$/iu.test(name)));
 	const cases = [
-		{ name: "HTTPS_PROXY only", proxyEnv: { HTTPS_PROXY: good }, expected: [provider, download] },
-		{ name: "Pi httpProxy setting", proxyEnv: { IMAGE_FIXTURE_HTTP_PROXY_SETTING: good }, expected: [provider, download] },
+		{ name: "HTTPS_PROXY only", proxyEnv: { HTTPS_PROXY: good }, expected: [provider] },
+		{ name: "Pi httpProxy setting", proxyEnv: { IMAGE_FIXTURE_HTTP_PROXY_SETTING: good }, expected: [provider] },
 		{ name: "HTTP fallback and live NO_PROXY", proxyEnv: {
 			...(process.platform === "win32" ? { HTTP_PROXY: good } : { HTTP_PROXY: unavailable, http_proxy: good, HTTPS_PROXY: unavailable, https_proxy: "" }),
-			NO_PROXY: "*", IMAGE_FIXTURE_NO_PROXY_AFTER_LOAD: download,
+			NO_PROXY: "*", IMAGE_FIXTURE_NO_PROXY_AFTER_LOAD: "localhost",
 		}, expected: [provider] },
 		{ name: "unavailable route", proxyEnv: { HTTPS_PROXY: unavailable }, expected: null },
 	];
 	if (process.platform !== "win32") {
-		cases.push({ name: "lowercase HTTPS proxy wins", proxyEnv: { HTTPS_PROXY: unavailable, https_proxy: good }, expected: [provider, download] });
+		cases.push({ name: "lowercase HTTPS proxy wins", proxyEnv: { HTTPS_PROXY: unavailable, https_proxy: good }, expected: [provider] });
 	}
 	for (const { name, proxyEnv, expected } of cases) {
 		calls.length = tunnels.length = rejected.length = 0;
 		const rpc = await f.runPi("loopback-only", { ...env, ...proxyEnv, NODE_EXTRA_CA_CERTS: certPath }, "rpc",
-			"/image request-id", "/image wan --request-id {issued-id} -- loopback proxy test");
+			"/image request-id", "/image openai --request-id {issued-id} -- loopback proxy test");
 		const id = accepted(rpc.notices[1]);
 		const record = await f.finished(id);
 		await f.idle();
@@ -410,7 +382,7 @@ await test("detached Wan POST and HTTPS download follow Pi's loopback CONNECT po
 			assert.equal(record.phase, "succeeded", `${name}: ${record.detail}`);
 			assert.deepEqual(rejected, []);
 			assert.deepEqual(tunnels, expected, name);
-			assert.deepEqual(calls, [{ method: "POST", auth: "Bearer fixture-proxy-key" }, { method: "GET", auth: undefined }], name);
+			assert.deepEqual(calls, [{ method: "POST", auth: `Bearer ${codex}` }], name);
 			assert.deepEqual(await readFile(record.output.path), png);
 		}
 	}

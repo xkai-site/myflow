@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { inferModelForSingleAccount, parseImageCommand, resolveImageCommand, usageText } from "../src/command.ts";
+import { defaultModelKey, parseImageCommand, resolveImageCommand, usageText } from "../src/command.ts";
 import { validateImageConfig } from "../src/model-config.ts";
 import { validateInputImages } from "../src/image-files.ts";
 import { buildOpenAICodexRequest } from "../src/openai-codex-images.ts";
-import { buildAliWanRequest } from "../src/ali-wan-images.ts";
 
 import { getModel, getProvider, readTestConfig } from "./config-helpers.ts";
 
@@ -17,15 +16,23 @@ test("legacy command selectors and current request defaults", () => {
 		const parsed = parseImageCommand(`/image ${model.key} "a cat"`, config);
 		assert.equal(parsed.modelKey, model.key);
 		const command = resolveImageCommand(parsed, model, 0, config);
-		const options = { ...command, apiKey: key, images: [], baseUrl: model.provider === "openai" ? "https://chatgpt.com/backend-api/codex" : "https://token-plan.cn-beijing.maas.aliyuncs.com" };
-		const request = model.provider === "openai" ? buildOpenAICodexRequest(options) : buildAliWanRequest(options);
+		const options = { ...command, apiKey: key, images: [], baseUrl: "https://chatgpt.com/backend-api/codex" };
+		const request = buildOpenAICodexRequest(options);
 		assert.equal(request.body.model, model.id);
 		assert.equal(command.size, model.size.generate.default);
 	}
-	assert.equal(inferModelForSingleAccount(config, ["openai"])?.key, "openai-flare-26");
-	assert.equal(inferModelForSingleAccount(config, ["qwen"])?.key, "wan");
-	assert.equal(inferModelForSingleAccount(config, ["openai", "qwen"]), undefined);
-	assert.equal(parseImageCommand("/image -- wan is a word", config).modelKey, undefined);
+	assert.equal(defaultModelKey(config.providers), "openai-flare-26");
+	assert.throws(() => defaultModelKey([]), /No image account/);
+	assert.throws(() => defaultModelKey([...config.providers, { ...config.providers[0], id: "another" }]), /Multiple image accounts/);
+});
+
+test("retired selectors are not prompts, even when the original catalog is gone", () => {
+	for (const key of ["wan", "wan-pro", "qwen", "wan2.7-image", "wan2.7-image-pro"]) {
+		assert.throws(() => parseImageCommand(`/image ${key} --request-id abc -- cat`, config), /retired/);
+		assert.equal(parseImageCommand(`/image -- ${key} cat`, config).prompt, `${key} cat`);
+	}
+	assert.equal(parseImageCommand("/image openai wan cat", config).prompt, "wan cat");
+	assert.doesNotMatch(usageText(config), /qwen|\bwan\b|Token Plan/i);
 });
 
 test("GPT Image 2.5 commands serialize generation/edit parameters from the actual config", () => {
@@ -90,10 +97,8 @@ test("GPT Image 2.6 complexity defaults and explicit values reach both request e
 	}
 	for (const model of config.models.filter((m) => !m.complexity)) {
 		assert.throws(() => resolveImageCommand({ prompt: "cat", help: false, complexity: "low" }, model, 0, config), /not supported/);
-		if (model.provider === "openai") {
-			const command = resolveImageCommand({ prompt: "cat", help: false }, model, 0, config);
-			assert.equal("complexity" in buildOpenAICodexRequest({ ...command, apiKey: key, baseUrl: "https://chatgpt.com/backend-api/codex", images: [] }).body, false);
-		}
+		const command = resolveImageCommand({ prompt: "cat", help: false }, model, 0, config);
+		assert.equal("complexity" in buildOpenAICodexRequest({ ...command, apiKey: key, baseUrl: "https://chatgpt.com/backend-api/codex", images: [] }).body, false);
 	}
 	for (const option of ["--complexity", "--complexity="]) assert.throws(() => parseImageCommand(`/image ${option}`, config), /requires/);
 	assert.equal(parseImageCommand("/image -- --complexity=low", config).prompt, "--complexity=low");
@@ -169,12 +174,12 @@ test("config-only model upgrade/addition changes parsing, request and validation
 });
 
 test("task, quality, prompt, reference and CLI validation", () => {
-	const wan = getModel(config, "wan");
-	const parsed = parseImageCommand("/image wan --size=2K cat", config);
-	assert.throws(() => resolveImageCommand({ ...parsed, quality: "high" }, wan, 0, config), /not supported/);
-	assert.throws(() => resolveImageCommand(parsed, wan, 10, config), /at most 9/);
-	assert.throws(() => resolveImageCommand(parsed, { ...wan, tasks: ["generate"] }, 1, config), /does not support edit/);
-	assert.throws(() => resolveImageCommand({ ...parsed, size: "4K" }, getModel(config, "wan-pro"), 1, config));
+	const model = getModel(config, "openai");
+	const parsed = parseImageCommand("/image openai --size=auto cat", config);
+	assert.throws(() => resolveImageCommand({ ...parsed, quality: "high" }, { ...model, quality: undefined }, 0, config), /not supported/);
+	assert.throws(() => resolveImageCommand(parsed, model, 17, config), /at most 16/);
+	assert.throws(() => resolveImageCommand(parsed, { ...model, tasks: ["generate"] }, 1, config), /does not support edit/);
+	assert.throws(() => resolveImageCommand({ ...parsed, size: "4096x4096" }, model, 1, config), /constraints/);
 	assert.throws(() => parseImageCommand("/image --quality", config), /requires/);
 	assert.throws(() => parseImageCommand("/image --api-key=never-echo", config), (error: Error) => !error.message.includes("never-echo"));
 	assert.throws(() => parseImageCommand('/image "unclosed', config), /unterminated/);

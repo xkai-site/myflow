@@ -5,11 +5,6 @@
       "id": "openai", "name": "OpenAI Codex", "adapter": "openai-codex-images",
       "auth": { "type": "provider", "providerId": "openai-codex" },
       "defaultModel": "openai-flare-26"
-    },
-    {
-      "id": "qwen", "name": "Qwen Token Plan CN", "adapter": "ali-wan-images",
-      "auth": { "type": "api-key", "env": "PI_IMAGE_QWEN_API_KEY", "fallbackProviderId": "qwen-token-plan-cn" },
-      "defaultModel": "wan"
     }
   ],
   // Platform JSON /images/edits: up to 16 images; each image_url <= 20,971,520 characters.
@@ -43,40 +38,6 @@
           { "value": "medium", "label": "中" },
           { "value": "high", "label": "高" }
         ]
-      }
-    },
-    {
-      "key": "wan", "id": "wan2.7-image", "name": "Wan 2.7 Image", "provider": "qwen",
-      "description": "基础生图与参考图编辑",
-      "tasks": ["generate", "edit"],
-      "prompt": { "maxChars": 5000 },
-      "inputImages": { "maximum": 9, "maxBytes": 20971520, "mimeTypes": ["image/png", "image/jpeg", "image/webp", "image/bmp"] },
-      "size": {
-        "generate": {
-          "default": "2K",
-          "options": [{ "value": "1K", "label": "1K" }, { "value": "2K", "label": "2K" }],
-          "custom": { "separator": "*", "minPixels": 589824, "maxPixels": 4194304, "maxRatio": 8, "multipleOf": 1 }
-        }
-      }
-    },
-    {
-      "key": "wan-pro", "id": "wan2.7-image-pro", "name": "Wan 2.7 Image Pro", "provider": "qwen",
-      "description": "4K 生图，编辑最高 2K",
-      "tasks": ["generate", "edit"],
-      "prompt": { "maxChars": 5000 },
-      "inputImages": { "maximum": 9, "maxBytes": 20971520, "mimeTypes": ["image/png", "image/jpeg", "image/webp", "image/bmp"] },
-      "size": {
-        "generate": {
-          "default": "2K",
-          "options": [{ "value": "1K", "label": "1K" }, { "value": "2K", "label": "2K" }, { "value": "4K", "label": "4K" }],
-          "custom": { "separator": "*", "minPixels": 589824, "maxPixels": 16777216, "maxRatio": 8, "multipleOf": 1 }
-        },
-        // Editing has a lower size limit.
-        "edit": {
-          "default": "2K",
-          "options": [{ "value": "1K", "label": "1K" }, { "value": "2K", "label": "2K" }],
-          "custom": { "separator": "*", "minPixels": 589824, "maxPixels": 4194304, "maxRatio": 8, "multipleOf": 1 }
-        }
       }
     },
     {

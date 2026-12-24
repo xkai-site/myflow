@@ -11,7 +11,7 @@ import { buildOpenAICodexRequest } from "../src/openai-codex-images.ts";
 import { getModel, readTestConfig } from "./config-helpers.ts";
 
 const config = await readTestConfig();
-const models = config.models.filter((model) => config.providers.find((provider) => provider.id === model.provider)?.adapter === "openai-codex-images");
+const models = config.models;
 const limits = getModel(config, "openai").inputImages;
 const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const png = { data: pngBytes.toString("base64"), mimeType: "image/png" };
@@ -80,7 +80,7 @@ test("file loading applies count, byte and encoded limits before returning input
 	} finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test("encoded-length configuration is optional, validated strictly, and leaves Wan unchanged", () => {
+test("encoded-length configuration is optional and validated strictly", () => {
 	const legacy = structuredClone(config);
 	for (const model of legacy.models) delete model.inputImages.maxDataUrlLength;
 	assert.doesNotThrow(() => validateImageConfig(legacy));
@@ -88,11 +88,5 @@ test("encoded-length configuration is optional, validated strictly, and leaves W
 		const next: any = structuredClone(config);
 		getModel(next, "openai").inputImages.maxDataUrlLength = value;
 		assert.throws(() => validateImageConfig(next), /maxDataUrlLength/);
-	}
-	for (const key of ["wan", "wan-pro"]) {
-		const model = config.models.find((model) => model.key === key)!;
-		assert.equal(model.inputImages.maximum, 9);
-		assert.equal(model.inputImages.maxBytes, 20 * 1024 * 1024);
-		assert.equal(model.inputImages.maxDataUrlLength, undefined);
 	}
 });

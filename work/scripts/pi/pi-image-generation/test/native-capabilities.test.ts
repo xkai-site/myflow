@@ -8,7 +8,6 @@ import { decodeGeneratedArtifact, decodeGeneratedImage, saveGeneratedImages, val
 import { normalizeNativeOutput, outputFormatForTask, validateImageConfig } from "../src/model-config.ts";
 import { parseImageCommand, resolveImageCommand } from "../src/command.ts";
 import { buildOpenAICodexRequest, generateOpenAICodexImages } from "../src/openai-codex-images.ts";
-import { buildAliWanRequest } from "../src/ali-wan-images.ts";
 import { parameterItems, selectParameters } from "../src/tui-options.ts";
 import { getModel, readTestConfig } from "./config-helpers.ts";
 import { imageFixtures } from "./image-fixtures.ts";
@@ -58,8 +57,6 @@ test("native catalog is per-model, strictly validated, backward compatible and d
   (m:any)=>{m.nativeCapabilities.gif.enabled="true"},
  ];
  for (const mutate of mutations) { const c=structuredClone(config); mutate(getModel(c,"openai-flare-26")); assert.throws(()=>validateImageConfig(c)); }
- const wan=structuredClone(config); getModel(wan,"wan").nativeCapabilities=structuredClone(model.nativeCapabilities);
- assert.throws(()=>validateImageConfig(wan),/Codex adapter/);
 });
 
 test("GIF command syntax, ranges, generation-only policy and mutually exclusive parameters", () => {
@@ -98,13 +95,11 @@ test("native GIF body uses original Codex endpoint, sibling controls and n=1, wi
 });
 
 test("unsupported native options fail before JWT parsing, network or request construction", () => {
- for(const model of config.models.filter(m=>m.provider==="openai")) assert.throws(()=>buildOpenAICodexRequest(options({model:model.id,modelConfig:model,apiKey:"invalid"})),/disabled/);
+ for(const model of config.models) assert.throws(()=>buildOpenAICodexRequest(options({model:model.id,modelConfig:model,apiKey:"invalid"})),/disabled/);
  for(const extra of [{stream:true},{stream:false},{partial_images:1},{partialImages:3},{markup:imageFixtures.png},{mask:imageFixtures.png},{svg:{model:"invented"}},{output_compression:90},{prompt_rewriter:false}]) {
   assert.throws(()=>buildOpenAICodexRequest(options({apiKey:"invalid",...extra})),/not enabled/);
-  assert.throws(()=>buildAliWanRequest(options(extra)),/not enabled/);
  }
  assert.throws(()=>buildOpenAICodexRequest(options({images:[imageFixtures.png]})),/editing/);
- assert.throws(()=>buildAliWanRequest(options()),/not supported/);
 });
 
 test("Codex rejection, ignored format, MIME, count, delay and size fail without retries", async () => {

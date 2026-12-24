@@ -16,7 +16,6 @@ test("model labels show configuration positioning and map actual choices to stab
 		assert.ok(item.description, `${item.key} needs positioning`);
 		assert.ok(options.find((option) => option.item.key === item.key)!.label.startsWith(`${item.name} - ${item.description}`));
 	}
-	assert.equal(itemOptions(models.filter((item) => item.provider === "qwen"), "wan")[0].label, "Wan 2.7 Image - 基础生图与参考图编辑（默认）");
 	for (const target of models) {
 		for (const description of [target.description, "修改后的定位说明"]) {
 			const items = models.map((item) => item.key === target.key ? { ...item, description } : item);
@@ -96,12 +95,11 @@ test("parameter changes persist, Escape returns from picker and main Escape canc
 test("single-value policies skip pickers and editing uses task-specific size", async () => {
 	const policy = { default: "fixed", options: [{ value: "fixed", label: "固定" }] };
 	assert.equal(await selectPolicy({ ui: { select: async () => assert.fail() } }, "single", policy), "fixed");
-	const pro = config.models.find((m) => m.key === "wan-pro")!;
+	const editable = { ...model, size: { ...model.size, edit: policy } };
 	const result = await selectParameters({ ui: { select: async (_title, labels) => {
 		assert.equal(labels[0], "开始编辑");
 		return labels[0];
-	} } }, pro, "edit");
-	assert.deepEqual(result, { size: "2K" });
-	assert.equal(parameterItems(pro, "edit", result!)[1].name, "尺寸：2K（默认）");
-	assert.ok(!pro.size.edit!.options.some((o) => o.value === "4K"));
+	} } }, editable, "edit");
+	assert.equal(result?.size, "fixed");
+	assert.equal(parameterItems(editable, "edit", result!)[1].name, "尺寸：固定（默认）");
 });

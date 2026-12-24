@@ -1,19 +1,12 @@
 import { MAX_TASK_REFERENCE_BYTES } from "./background/protocol.ts";
-import { generateAliWanImages } from "./ali-wan-images.ts";
 import { generateOpenAICodexImages } from "./openai-codex-images.ts";
 import { loadInputImages, saveGeneratedImages, validateInputImages } from "./image-files.ts";
 import { loadMarkupImage, prepareMarkupEdit } from "./markup.ts";
 import { sanitizeError } from "./http.ts";
 import { createDiagnosticWriter } from "./diagnostics.ts";
-import { assertModelEnabled, normalizeModelSize, normalizeNativeOutput, sizeForOutput, type ImageProviderConfig } from "./model-config.ts";
+import { assertModelEnabled, normalizeModelSize, normalizeNativeOutput, sizeForOutput } from "./model-config.ts";
 import type { ResolvedImageAuth } from "./credentials.ts";
-import type { GenerationOutcome, ImageTransportOptions, ImageTransportResult, InputImage, ResolvedImageCommand } from "./types.ts";
-
-export type Transport = (options: ImageTransportOptions) => Promise<ImageTransportResult>;
-export const TRANSPORTS: Record<ImageProviderConfig["adapter"], Transport> = {
-	"openai-codex-images": generateOpenAICodexImages,
-	"ali-wan-images": generateAliWanImages,
-};
+import type { GenerationOutcome, InputImage, ResolvedImageCommand } from "./types.ts";
 
 /** The executor does not load Pi, the model registry, or the user's Pi OAuth store. */
 export async function executeImage(
@@ -45,7 +38,7 @@ export async function executeImage(
 	const auth = await resolveAuth();
 	signal.throwIfAborted();
 	try {
-		const result = await TRANSPORTS[command.providerConfig.adapter]({ ...transportCommand, ...imageOutput, ...auth,
+		const result = await generateOpenAICodexImages({ ...transportCommand, ...imageOutput, ...auth,
 			size, images, markup, signal, fetch, onDiagnostic: createDiagnosticWriter(cwd) });
 		signal.throwIfAborted();
 		if (taskId && result.images.length !== 1) throw new Error("Provider returned an unexpected image count; no automatic retry");

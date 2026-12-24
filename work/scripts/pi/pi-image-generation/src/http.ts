@@ -30,10 +30,7 @@ export interface ImageHttpOptions {
 }
 
 /** Covers both fetch() rejection and failures while consuming its response body. Never retries. */
-async function imageHttpRequest<T>(
-	url: string | URL, init: RequestInit, options: ImageHttpOptions,
-	consume: (response: Response) => Promise<T>,
-): Promise<T> {
+export async function requestImageJson(url: string, init: RequestInit, maxBytes: number, options: ImageHttpOptions): Promise<unknown> {
 	const started = performance.now();
 	const id = newDiagnosticId();
 	const timestamp = new Date().toISOString();
@@ -52,7 +49,8 @@ async function imageHttpRequest<T>(
 		init.signal?.throwIfAborted();
 		response = await network.run(() => (options.fetch ?? globalThis.fetch)(url, init));
 		network.mark("fetch-response-headers");
-		const result = await consume(response);
+		const result = await readJsonResponse(response, maxBytes);
+		if (!response.ok) throw providerError(response, result, secrets);
 		// Do not report a late, abort-ignoring response as successful or continue to saving.
 		init.signal?.throwIfAborted();
 		network.mark("response-consumed");
@@ -110,18 +108,6 @@ function responseIds(response: Response | undefined, secrets: readonly string[])
 	};
 }
 
-export async function requestImageJson(url: string, init: RequestInit, maxBytes: number, options: ImageHttpOptions): Promise<unknown> {
-	return imageHttpRequest(url, init, options, async (response) => {
-		const payload = await readJsonResponse(response, maxBytes);
-		if (!response.ok) {
-			const secrets = [...(options.secrets ?? [])];
-			new Headers(init.headers).forEach((value) => secrets.push(value));
-			throw providerError(response, payload, secrets);
-		}
-		return payload;
-	});
-}
-
 export function mergeHeaders(
 	base: Record<string, string | null> | undefined,
 	required: Record<string, string>,
@@ -145,8 +131,8 @@ export function mergeHeaders(
 	}
 }
 
-async function readBoundedBody(response: Response, maxBytes: number, sizeError: string): Promise<Uint8Array> {
-	if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid response byte limit");
+async function readBoundedBody(response: Response, maxBytes: number): Promise<Uint8Array> {
+	const sizeError = "Provider response is too large";
 	const contentLength = response.headers.get("content-length");
 	if (contentLength !== null) {
 		const declared = Number(contentLength);
@@ -188,7 +174,7 @@ async function readBoundedBody(response: Response, maxBytes: number, sizeError: 
 
 export async function readJsonResponse(response: Response, maxBytes: number): Promise<unknown> {
 	if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid JSON response byte limit");
-	const bytes = await readBoundedBody(response, maxBytes, "Provider response is too large");
+	const bytes = await readBoundedBody(response, maxBytes);
 	try {
 		return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 	} catch {
@@ -196,36 +182,13 @@ export async function readJsonResponse(response: Response, maxBytes: number): Pr
 	}
 }
 
-export function providerError(response: Response, payload: unknown, secrets: readonly string[] = []): Error {
+function providerError(response: Response, payload: unknown, secrets: readonly string[]): Error {
 	const message = findErrorMessage(payload) ?? `HTTP ${response.status}`;
 	const error: Error & { requestId?: string } = new Error(`Provider request failed (HTTP ${response.status}): ${sanitizeError(message, secrets)}`);
 	if (payload && typeof payload === "object" && "request_id" in payload && typeof payload.request_id === "string") {
 		error.requestId = sanitizeDiagnosticText(payload.request_id, secrets, 120);
 	}
 	return error;
-}
-
-export async function downloadImage(
-	url: string,
-	options: { signal?: AbortSignal; fetch?: typeof globalThis.fetch; maxBytes: number; secrets?: readonly string[]; onDiagnostic?: DiagnosticWriter; model?: string },
-): Promise<{ bytes: Uint8Array; contentType: string }> {
-	let parsed: URL;
-	try {
-		parsed = new URL(url);
-	} catch {
-		throw new Error("Provider returned an invalid image URL");
-	}
-	if (parsed.protocol !== "https:") throw new Error("Provider returned a non-HTTPS image URL");
-	if (parsed.username || parsed.password) throw new Error("Provider returned an image URL with embedded credentials");
-	return imageHttpRequest(parsed, { signal: options.signal, redirect: "error" }, { ...options, operation: "download" }, async (response) => {
-		if (!response.ok) {
-			void response.body?.cancel().catch(() => {});
-			throw new Error(`Generated image download failed: HTTP ${response.status}`);
-		}
-		const bytes = await readBoundedBody(response, options.maxBytes, "Generated image download exceeds the size limit");
-		if (bytes.length === 0) throw new Error("Generated image download is empty");
-		return { bytes, contentType: response.headers.get("content-type")?.split(";", 1)[0].trim() ?? "" };
-	});
 }
 
 function findErrorMessage(payload: unknown): string | undefined {

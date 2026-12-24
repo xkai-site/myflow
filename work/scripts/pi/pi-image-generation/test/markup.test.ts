@@ -10,7 +10,6 @@ import { parseImageCommand, resolveImageCommand } from "../src/command.ts";
 import { normalizeNativeOutput, validateImageConfig } from "../src/model-config.ts";
 import { loadMarkupImage, prepareMarkupEdit, MARKUP_MAX_JSON_BYTES, MARKUP_MAX_DATA_URL_LENGTH } from "../src/markup.ts";
 import { buildOpenAICodexRequest, generateOpenAICodexImages } from "../src/openai-codex-images.ts";
-import { buildAliWanRequest } from "../src/ali-wan-images.ts";
 import { parameterItems, selectParameters } from "../src/tui-options.ts";
 
 const config = await readTestConfig();
@@ -24,7 +23,7 @@ function enabled(key="openai-flare-26") {
 }
 function options(model:any, extra:object={}) { return {apiKey:token,baseUrl,model:model.id,modelConfig:model,prompt:"offline edit",size:"auto",images:[original],markup,...extra}; }
 
-test("Markup is independently default closed for 2.5/2.6, hidden for generate/Wan, and old config remains valid",()=>{
+test("Markup is independently default closed for 2.5/2.6, hidden for generate, and old config remains valid",()=>{
  for (const key of ["openai-flare","openai-sunburst","openai-flare-26","openai-sunburst-26"]) {
   const model = getModel(config,key);
   assert.equal(model.nativeCapabilities!.markup!.enabled,false);
@@ -39,7 +38,6 @@ test("Markup is independently default closed for 2.5/2.6, hidden for generate/Wa
  const model=enabled().model;
  assert.throws(()=>normalizeNativeOutput(model,{markup},"generate"),/editing/);
  for(const extra of [{mask:{}},{prompt_rewriter:false},{promptRewriter:true},{stream:true}]) assert.throws(()=>normalizeNativeOutput(model,{markup,...extra},"edit"),/not enabled/);
- assert.throws(()=>buildAliWanRequest(options(model)),/not enabled/);
 });
 
 test("Markup RPC paths are separate from references, validate duplicate/missing paths and -- termination",()=>{
