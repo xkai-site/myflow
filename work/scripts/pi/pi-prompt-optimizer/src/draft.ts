@@ -87,7 +87,7 @@ export class Draft {
 
   private render(job: Job) {
     const { undoKey, recallKey } = this.shortcuts;
-    const cancel = undoKey ? `${keyLabel(undoKey)} cancel` : "/optimize-cancel";
+    const cancel = undoKey ? `${keyLabel(undoKey)} cancel` : "";
     const { target, phase } = job;
     if (target.kind === "pending") {
       const mode = target.delivery === "steer" ? "Steering" : "Follow-up";

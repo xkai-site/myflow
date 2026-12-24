@@ -753,7 +753,11 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     assert.deepEqual(errors, []);
   });
 
-  await t.test("Alt+Z cancels pending delivery, preserves a newer draft and ignores late completion", async () => {
+  await t.test("Alt+Z cancels only pending optimization, preserving the main run and newer draft", async () => {
+    const main = request();
+    const running = session.prompt("keep running");
+    const { options: mainOptions } = await main.started;
+    const inputsBefore = extensionInputs.length;
     const old = request();
     editor.setText("first");
     press(start);
@@ -771,9 +775,15 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     press(start);
     await current.started;
     old.finish(message("late"));
+    assert.equal(mainOptions?.signal?.aborted, false);
+    main.finish(message("done"));
+    await running;
+    assert.equal(text(), "first");
     current.finish(message("updated"));
     await until(() => text() === "updated");
     assert.ok(session.isIdle);
+    assert.equal(session.pendingMessageCount, 0);
+    assert.equal(extensionInputs.length, inputsBefore);
     press(cancel);
     assert.equal(text(), "first");
   });
@@ -1326,12 +1336,16 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     const command = request();
     await session.prompt("/optimize original");
     const { options } = await command.started;
+    assert.match(widget(), /^[╭╰]π[╮╯] Refining$/);
+    press(submit);
+    assert.match(widget(), /^[╭╰]π[╮╯] Refining · Steering  Ctrl\+R recall$/);
     press("\x12");
     assert.deepEqual(handled, ["follow-up", "dequeue"]);
     assert.equal(options?.signal?.aborted, false);
-    assert.match(widget(), /\/optimize-cancel/);
+    assert.equal(text(), "original");
     command.finish(message("replacement"));
     await until(() => text() === "replacement");
+    assert.equal(widget(), "\\π/ Refined");
 
     await reload({});
     const pending = request();
