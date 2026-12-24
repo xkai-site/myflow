@@ -163,11 +163,14 @@ export async function repairSettings(dir: string, original: string, text: string
   return settings;
 }
 
-export async function updateSetting<K extends keyof Settings>(dir: string, base: Settings, field: K, value: Settings[K]) {
+export async function updateSettings(dir: string, base: Settings, changes: Settings) {
   const saved = await updateFile(dir, settingsFile, raw => {
     const current = parseSettings(raw);
-    if (current[field] !== base[field] && current[field] !== value) throw changed(field);
-    const next = validateSettings({ ...current, [field]: value });
+    // 模型和思考强度一起校验、写入，避免把旧模型的调整应用到另一会话刚选的模型。
+    for (const field of Object.keys(changes) as (keyof Settings)[]) {
+      if (current[field] !== base[field] && current[field] !== changes[field]) throw changed(field);
+    }
+    const next = validateSettings({ ...current, ...changes });
     return `${JSON.stringify(next, null, 2)}\n`;
   });
   return parseSettings(saved);
