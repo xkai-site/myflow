@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0]
+
+### Added
+
+- 新增独立 Codex 认证入口，支持设备码登录、状态查询和凭据检查。凭据保存在 `~/.image/auth.json`，与 Pi 扩展的会话认证隔离。
+
 ### Removed
 
 - 退役 Qwen 图像生成和编辑接口，移除专用 Key 设置。旧账户和模型配置会被忽略，原凭据保留。RPC 使用旧模型 key 时会报错，不会改用 Codex；请用 `/image --help` 查看可选模型。

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
 - 新增默认启用的 Feedback 扩展，在本地 Pi Session 中记录成功的 Skill 检索和入口文件读取，包括 CodeMode 嵌套调用。可用 `pi config` 单独关闭。

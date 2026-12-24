@@ -1,6 +1,6 @@
 # pi-notification
 
-Pi 通知扩展，以 **Pi 1.10.0** 为兼容基线。
+Pi 通知扩展，以 **Pi 1.11.0** 为兼容基线。
 
 - **人类通知**：运行结束、工具失败、压缩失败或等待输入时，发送本机、Webhook 或邮件提醒。
 - **消息 API**：独立的只读 HTTP 推送，供 Dashboard 和自动化接收结构化事件与状态快照，默认关闭。
@@ -57,7 +57,7 @@ pi -e ./extensions/index.ts
 
 非 TUI 下 `/notify` 只打印状态，不打开设置或写盘；print/json 模式通过 stderr 回显，保持 stdout 干净。`--no-notify` 或 `PI_NOTIFY_DISABLE=1` 强制停止通知和消息 API 的所有外发，不改配置文件。
 
-**终端自动恢复（OSC 7577）**：Pi 1.10.0 生成的恢复命令会保留会话、非默认 Profile 路径及 `-e` 等内置资源和限制参数，但不会保留插件自定义的 `--no-notify`。恢复命令不记录原 Pi 进程的环境变量，不能依赖 `PI_NOTIFY_DISABLE=1` 续用。恢复后的通知和消息 API 可能按配置重新外发。需要静默时，请手动恢复并显式传入 `--no-notify`，或确认恢复使用的专用 Profile 与对话覆盖均不会开启通知或消息 API。
+**终端自动恢复（OSC 7577）**：Pi 1.11.0 生成的恢复命令会保留会话、非默认 Profile 路径及 `-e` 等内置资源和限制参数，但不会保留插件自定义的 `--no-notify`。恢复命令不记录原 Pi 进程的环境变量，不能依赖 `PI_NOTIFY_DISABLE=1` 续用。恢复后的通知和消息 API 可能按配置重新外发。需要静默时，请手动恢复并显式传入 `--no-notify`，或确认恢复使用的专用 Profile 与对话覆盖均不会开启通知或消息 API。
 
 ## 配置
 
@@ -247,7 +247,7 @@ pi -e ./extensions/index.ts
 
 Webhook 保留 v1 字段与投递契约，发送经过规则筛选的简要标题与正文；即使选择 `full`，也不附上下文使用率或回复原文。`title` / `body` 是展示文案，自动化请使用 `event`、`level` 等结构化字段。Webhook 与下方消息 API 是不同契约。
 
-人类 Webhook 子进程使用与 Pi 1.10.0 相同的 Undici 环境代理，不依赖 Node 的 `--use-env-proxy`，兼容 Node.js 22.19.0。使用 Pi 已生效的 HTTP(S) 代理地址（包括 `httpProxy` 或 `HTTP_PROXY` / `HTTPS_PROXY`）；Pi 安装代理后修改这些环境变量，不会改变已生效的地址。`NO_PROXY` 按投递时的值及 Undici 规则处理，包括主机名、IP、可选端口和 `*`，同时支持小写变量。子进程沿用 Node CA 来源、TLS 版本及 cipher list 启动选项。`NODE_EXTRA_CA_CERTS` 须为绝对路径且能成功加载。如果代理、启动选项或额外 CA 无法继承，则不发送，不回退直连。不执行 `--require`、`--import` 或自定义 loader；使用这些启动选项的宿主须改用受支持的 Node 设置才能发送人类 Webhook。自定义进程内 `fetch` / dispatcher 不属于子进程传输配置。机器 API 仍使用 Pi 会话自身的 HTTP 设置。
+人类 Webhook 子进程使用与 Pi 1.11.0 相同的 Undici 环境代理，不依赖 Node 的 `--use-env-proxy`，兼容 Node.js 22.19.0。使用 Pi 已生效的 HTTP(S) 代理地址（包括 `httpProxy` 或 `HTTP_PROXY` / `HTTPS_PROXY`）；Pi 安装代理后修改这些环境变量，不会改变已生效的地址。`NO_PROXY` 按投递时的值及 Undici 规则处理，包括主机名、IP、可选端口和 `*`，同时支持小写变量。子进程沿用 Node CA 来源、TLS 版本及 cipher list 启动选项。`NODE_EXTRA_CA_CERTS` 须为绝对路径且能成功加载。如果代理、启动选项或额外 CA 无法继承，则不发送，不回退直连。不执行 `--require`、`--import` 或自定义 loader；使用这些启动选项的宿主须改用受支持的 Node 设置才能发送人类 Webhook。自定义进程内 `fetch` / dispatcher 不属于子进程传输配置。机器 API 仍使用 Pi 会话自身的 HTTP 设置。
 
 ```json
 {
@@ -409,7 +409,7 @@ npm run test:unit:serial  # 原 15 个专项逐个直跑，首错即停；不含
 npm test                  # 完整回归；提交、CI 和发布前仍跑全套
 ```
 
-测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.2 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.10.0 宽度工具；UI 与宿主测试使用本机 Pi 1.10.0 SDK/CLI 及其依赖。
+测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.2 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.11.0 宽度工具；UI 与宿主测试使用本机 Pi 1.11.0 SDK/CLI 及其依赖。
 
 `npm test` 先运行轻量组（含 SDK 定位，原生 `node --test`，最多 4 个文件进程），全部通过后再调度 UI、真实 SDK 生命周期和真实 CLI（最多 2 个文件进程）。SDK 定位也可以单独用 `npm run test:sdk-path` 验证。文件内的用例、Session 和 CLI 启停仍保序。不必为局部修改反复跑全套：例如改设置界面先跑 `test:ui`，改会话钩子先跑 `test:host`，涉及真实启动/退出再跑 `test:cli`。完整验证不要设置 `PI_SKIP_CLI`、专项筛选或快照更新变量。需要排查资源竞争时，可按旧顺序完整串跑：
 

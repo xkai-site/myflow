@@ -1,6 +1,6 @@
 {
   "name": "pi-image-generation",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Pi /image extension for generating and editing images with OpenAI Codex",
   "type": "module",
   "license": "MIT",

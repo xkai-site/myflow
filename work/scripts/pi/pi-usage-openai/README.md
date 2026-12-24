@@ -4,7 +4,7 @@
 
 ## 安装
 
-要求 **Node.js 24.5.0 或更高版本**。**Pi 1.10.0 是兼容性回归基线，不是生产环境的精确版本要求。** 后台预热需要可定位 SDK 的 Pi npm 宿主，并通过下述运行时检查。只读的 `/usage-openai` 不经过后台兼容性门禁。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
+要求 **Node.js 24.5.0 或更高版本**。**Pi 1.11.0 是兼容性回归基线，不是生产环境的精确版本要求。** 后台预热需要可定位 SDK 的 Pi npm 宿主，并通过下述运行时检查。只读的 `/usage-openai` 不经过后台兼容性门禁。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
 
 ```sh
 pi install git:github.com/xkai-site/pi-usage-openai
@@ -62,7 +62,7 @@ Pi 本地安装引用该源码目录，后续加载仍需保留此路径。本�
 
 宿主验证需 Git、实际安装的 Pi npm 宿主和已缓存的 npm 依赖（Linux 终端测试还需 `python3`）。可用 `npm ci --cache <夹具缓存绝对路径> --legacy-peer-deps --ignore-scripts` 显式准备依赖，再以同一 `npm_config_cache` 运行 `npm run test:host`；`PI_SDK` 指向实际 Pi 安装的 `dist/index.js`。测试报告实际 SDK 版本，从本地 Git 来源安装和更新插件，覆盖宿主/Worker 版本不一致、错误的存储或账号被拒绝且不发请求，以及真实子进程的 OAuth 并发锁、凭据轮换、停机写入结算、崩溃恢复和原生 SSE 的单次请求策略。使用合成凭据和模拟响应，不使用真实账号、不产生费用。
 
-执行 `npm run typecheck` 做严格静态检查，覆盖入口、源码及 `test/`，不生成文件。复用 `PI_SDK` 对应的宿主声明和 `@types/node@24`，并使用宿主安装中的 TypeScript 5.9.3（或通过 `PI_TSC` 指向已有的 `typescript/bin/tsc`）。如需重现基线，可运行 `npm install --prefix <宿主目录> @earendil-works/pi-coding-agent@1.10.0 typescript@5.9.3 @types/node@24`；要测试另一版本，在另一个目录安装对应版本并重设 `PI_SDK` / `PI_TSC`。
+执行 `npm run typecheck` 做严格静态检查，覆盖入口、源码及 `test/`，不生成文件。复用 `PI_SDK` 对应的宿主声明和 `@types/node@24`，并使用宿主安装中的 TypeScript 5.9.3（或通过 `PI_TSC` 指向已有的 `typescript/bin/tsc`）。如需重现基线，可运行 `npm install --prefix <宿主目录> @earendil-works/pi-coding-agent@1.11.0 typescript@5.9.3 @types/node@24`；要测试另一版本，在另一个目录安装对应版本并重设 `PI_SDK` / `PI_TSC`。
 
 普通 CI 使用锁定的 Pi 宿主，在 Windows、Linux、macOS 运行插件测试及类型检查，在 Linux 额外用 Node.js 24.5.0 跑单元测试。独立的 [Usage 最新稳定版兼容性检查](https://github.com/xkai-site/myflow/actions/workflows/usage-pi-compatibility.yml) 每周在 Ubuntu 上测试 npm `latest`，也可手动运行；结果摘要记录实际版本和各项结果，不改普通 CI 宿主锁。通过启动检查不代表已完成兼容性实测；其他版本或环境不能仅凭版本一致宣称兼容。
 

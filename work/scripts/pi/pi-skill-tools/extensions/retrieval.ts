@@ -1,4 +1,4 @@
-import { loadSkills, type ExtensionAPI, type Skill } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, loadSkills, type ExtensionAPI, type Skill } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { DEFAULT_LIMIT, searchSkills, type SkillEntry } from "../src/search.ts";
 import { ALGORITHM_VERSION, registeredSkills, type RetrievalDetails } from "../src/skills.ts";
@@ -26,7 +26,7 @@ export default function retrieval(pi: ExtensionAPI) {
     // 首轮前直接调用工具，或前置扩展移除了部分条目时，只让 Pi 补载缺失的注册入口。
     const missing = registered.filter(skill => !disabledByPath.has(skill.path)).map(skill => skill.path);
     if (missing.length) {
-      rememberFlags(loadSkills({ cwd: process.cwd(), skillPaths: missing, includeDefaults: false }).skills);
+      rememberFlags(loadSkills({ cwd: process.cwd(), agentDir: getAgentDir(), skillPaths: missing, includeDefaults: false }).skills);
     }
     return registered.filter(skill => disabledByPath.get(skill.path) === false);
   }

@@ -54,7 +54,7 @@ jobs:
         if: inputs.release
         run: node ../../../../.github/scripts/check-plugin-changelog.mjs . --release
 
-      - name: Prepare isolated Pi 1.10.0 host
+      - name: Prepare isolated Pi 1.11.0 host
         run: |
           host="$RUNNER_TEMP/pi-host"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
