@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test, type TestContext } from "node:test";
-import { loadConfig, loadSettings, readInstruction, repairSettings, saveInstruction, settingsForEdit, updateSetting } from "../src/config.ts";
+import { loadConfig, loadSettings, readInstruction, repairSettings, saveInstruction, settingsForEdit, updateSettings } from "../src/config.ts";
 import { shortcuts } from "../src/shortcuts.ts";
 
 async function profile(t: TestContext) {
@@ -64,13 +64,12 @@ describe("profile settings", { concurrency: true }, () => {
   test("persist settings and instructions separately and reject invalid edits before replacing files", async t => {
     const dir = await profile(t);
     const settings = { model: "local/org/model", thinking: "medium" } as const;
-    await updateSetting(dir, {}, "model", settings.model);
-    await updateSetting(dir, {}, "thinking", settings.thinking);
+    await updateSettings(dir, {}, settings);
     await saveInstruction(dir, await readInstruction(dir), "第一行\n第二行");
-    await assert.rejects(updateSetting(dir, settings, "model", "invalid"), /provider/);
+    await assert.rejects(updateSettings(dir, settings, { model: "invalid" }), /provider/);
     await assert.rejects(saveInstruction(dir, await readInstruction(dir), " \n"), /cannot be empty/);
     assert.deepEqual(await loadConfig(dir), { ...settings, instruction: "第一行\n第二行" });
-    await updateSetting(dir, settings, "model", undefined);
+    await updateSettings(dir, settings, { model: undefined });
     assert.deepEqual(await loadConfig(dir), { thinking: "medium", instruction: "第一行\n第二行" });
   });
 
@@ -81,7 +80,7 @@ describe("profile settings", { concurrency: true }, () => {
     await assert.rejects(readFile(join(dir, "prompt-optimizer", "Optimization.md")), { code: "ENOENT" });
     await writeFile(file, '{"refineKey":" Alt+U ","undoKey":"F12"}');
     assert.deepEqual(await loadSettings(dir), { refineKey: "alt+u", undoKey: "f12" });
-    await assert.rejects(updateSetting(dir, await loadSettings(dir), "refineKey", "f12"), /different shortcuts/);
+    await assert.rejects(updateSettings(dir, await loadSettings(dir), { refineKey: "f12" }), /different shortcuts/);
     assert.deepEqual(await loadSettings(dir), { refineKey: "alt+u", undoKey: "f12" });
     for (const key of [null, 1, "", "a", "enter", "tab+enter", "ctrl+m", "ctrl+i", "f13", "Alt+O"]) {
       await writeFile(file, JSON.stringify({ undoKey: key }));
@@ -94,19 +93,29 @@ describe("profile settings", { concurrency: true }, () => {
     const first = await loadSettings(dir);
     const second = await loadSettings(dir);
     await Promise.all([
-      updateSetting(dir, first, "model", "local/optimizer"),
-      updateSetting(dir, second, "undoKey", "alt+u"),
+      updateSettings(dir, first, { model: "local/optimizer" }),
+      updateSettings(dir, second, { undoKey: "alt+u" }),
     ]);
     assert.deepEqual(await loadSettings(dir), { model: "local/optimizer", undoKey: "alt+u" });
-    await assert.rejects(updateSetting(dir, second, "model", "local/other"), /changed elsewhere/);
+    await assert.rejects(updateSettings(dir, second, { model: "local/other" }), /changed elsewhere/);
     const current = await loadSettings(dir);
     const attempts = await Promise.allSettled([
-      updateSetting(dir, current, "thinking", "off"),
-      updateSetting(dir, current, "thinking", "high"),
+      updateSettings(dir, current, { thinking: "off" }),
+      updateSettings(dir, current, { thinking: "high" }),
     ]);
     assert.equal(attempts.filter(result => result.status === "fulfilled").length, 1);
     assert.ok(attempts.some(result => result.status === "rejected" && /changed elsewhere/.test(result.reason.message)));
     assert.equal((await loadSettings(dir)).model, "local/optimizer");
+  });
+
+  test("a stale repair never mixes two model and thinking pairs or loses a shortcut edit", async t => {
+    const dir = await profile(t);
+    const initial = await updateSettings(dir, {}, { model: "local/old", thinking: "high" });
+    await updateSettings(dir, initial, { refineKey: "f8" });
+    const saved = await updateSettings(dir, initial, { model: "local/new", thinking: "high" });
+    assert.deepEqual(saved, { model: "local/new", thinking: "high", refineKey: "f8" });
+    await assert.rejects(updateSettings(dir, initial, { model: "local/old", thinking: "off" }), /model changed elsewhere/);
+    assert.deepEqual(await loadSettings(dir), saved);
   });
 
   test("repair malformed settings only from the latest snapshot, without falling back at runtime", async t => {
@@ -117,7 +126,7 @@ describe("profile settings", { concurrency: true }, () => {
     assert.equal(broken.raw, "{");
     assert.match(broken.error!, /Invalid JSON/);
     await assert.rejects(loadConfig(dir), /Invalid JSON/);
-    await assert.rejects(updateSetting(dir, {}, "thinking", "off"), /Invalid JSON/);
+    await assert.rejects(updateSettings(dir, {}, { thinking: "off" }), /Invalid JSON/);
     await assert.rejects(repairSettings(dir, "{", '{"model":"bad"}'), /provider/);
     assert.equal(await readFile(file, "utf8"), "{");
     await writeFile(file, '{"thinking":"high"}');
@@ -131,7 +140,7 @@ describe("profile settings", { concurrency: true }, () => {
     const original = await readInstruction(dir);
     assert.equal(original, "");
     await assert.rejects(loadConfig(dir), /cannot be empty/);
-    await updateSetting(dir, {}, "thinking", "low");
+    await updateSettings(dir, {}, { thinking: "low" });
     await saveInstruction(dir, original, "new text");
     await assert.rejects(saveInstruction(dir, original, "stale"), /changed elsewhere/);
     assert.deepEqual(await loadConfig(dir), { thinking: "low", instruction: "new text" });

@@ -1,11 +1,11 @@
-import { clampThinkingLevel, getSupportedThinkingLevels, type ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   type ExtensionContext, getAgentDir, ModelRegistry, ModelRuntime, ModelSelectorComponent, ThinkingSelectorComponent,
 } from "@earendil-works/pi-coding-agent";
-import { readInstruction, repairSettings, saveInstruction, settingsForEdit, updateSetting } from "./config.ts";
+import { readInstruction, repairSettings, saveInstruction, settingsForEdit, updateSettings } from "./config.ts";
 import type { Draft } from "./draft.ts";
 import { OptimizationError } from "./errors.ts";
-import { resolveModel } from "./optimize.ts";
+import { resolveOptimizerModel, saveModel } from "./model.ts";
 import { defaultShortcuts, keyLabel, parseShortcut, shortcuts } from "./shortcuts.ts";
 
 function selectModel(ctx: ExtensionContext, current: ExtensionContext["model"]) {
@@ -16,9 +16,8 @@ function selectModel(ctx: ExtensionContext, current: ExtensionContext["model"]) 
   if (!(registry instanceof ModelRegistry) || !(runtime instanceof ModelRuntime)) {
     throw new OptimizationError("Model picker unavailable in this Pi version. Set model in prompt-optimizer/settings.json.");
   }
-  return ctx.ui.custom<string | undefined>((tui, _theme, _keys, done) =>
-    new ModelSelectorComponent(tui, current, runtime, ctx.scopedModels,
-      model => done(`${model.provider}/${model.id}`), () => done(undefined)),
+  return ctx.ui.custom<ExtensionContext["model"]>((tui, _theme, _keys, done) =>
+    new ModelSelectorComponent(tui, current, runtime, ctx.scopedModels, done, () => done(undefined)),
     { overlay: true },
   );
 }
@@ -52,40 +51,43 @@ export async function optimizerSettings(ctx: ExtensionContext, draft: Pick<Draft
         continue;
       }
 
-      const config = snapshot.settings;
-      const model = resolveModel(ctx, config.model);
-      const requested = config.thinking ?? "off";
-      const effective = model ? clampThinkingLevel(model, requested) : requested;
-      const modelLabel = config.model ?? `Session${model ? ` (${model.id})` : ""}`;
+      let config = snapshot.settings;
+      let title = "Prompt optimizer";
+      let model: ExtensionContext["model"];
+      try {
+        const resolved = await resolveOptimizerModel(ctx, config);
+        config = resolved.settings;
+        model = resolved.model;
+      } catch (error) {
+        // 主会话也没有可用模型时，仍允许用户手动选择模型或编辑其他设置。
+        if (!(error instanceof OptimizationError)) throw error;
+        title = error.message;
+      }
       const { refineKey, undoKey } = shortcuts(config);
       const items = {
-        model: `Model       ${modelLabel}${model ? "" : " (unavailable)"}`,
-        thinking: `Thinking    ${requested}${requested === effective ? "" : ` (using ${effective})`}`,
+        model: `Model       ${config.model ?? "unset"}`,
+        thinking: `Thinking    ${config.thinking ?? "unset"}`,
         guidelines,
         refineKey: `Refine      ${keyLabel(refineKey)}`,
         undoKey: `Undo        ${keyLabel(undoKey)}`,
       };
-      const resetModel = "Use session model";
-      const choices = Object.values(items);
-      if (config.model) choices.push(resetModel);
-      const choice = await ui.select("Prompt optimizer", choices);
+      const choice = await ui.select(title, Object.values(items));
       if (choice === undefined) return;
       if (choice === items.model) {
         const selected = await selectModel(ctx, model);
-        if (selected !== undefined) await updateSetting(dir, config, "model", selected);
-      } else if (choice === resetModel) {
-        await updateSetting(dir, config, "model", undefined);
+        if (selected) await saveModel(ctx, config, selected, config.thinking ?? ctx.thinkingLevel);
       } else if (choice === items.thinking) {
-        if (!model) {
+        const current = config.thinking;
+        if (!model || !current) {
           ui.notify("Select an available model first.", "warning");
           continue;
         }
         const levels = getSupportedThinkingLevels(model);
         const thinking = await ui.custom<ModelThinkingLevel | undefined>((_tui, _theme, _keys, done) =>
-          new ThinkingSelectorComponent(effective, levels, done, () => done(undefined), done),
+          new ThinkingSelectorComponent(current, levels, done, () => done(undefined), done),
           { overlay: true },
         );
-        if (thinking !== undefined) await updateSetting(dir, config, "thinking", thinking);
+        if (thinking !== undefined) await updateSettings(dir, config, { model: config.model, thinking });
       } else if (choice === guidelines) {
         await editGuidelines(ctx, dir);
       } else if (choice === items.refineKey || choice === items.undoKey) {
@@ -96,7 +98,7 @@ export async function optimizerSettings(ctx: ExtensionContext, draft: Pick<Draft
         const key = input.trim() ? parseShortcut(input) : fallback;
         const conflict = draft.shortcuts.conflict(field, key);
         if (conflict) throw new OptimizationError(conflict);
-        draft.setShortcuts(await updateSetting(dir, config, field, key === fallback ? undefined : key));
+        draft.setShortcuts(await updateSettings(dir, config, { [field]: key === fallback ? undefined : key }));
       }
     } catch (error) {
       ui.notify(error instanceof OptimizationError ? error.message : "Cannot load or save optimizer settings.", "error");

@@ -1,7 +1,8 @@
-import { type AssistantMessage, clampThinkingLevel, contentText } from "@earendil-works/pi-ai";
+import { type AssistantMessage, contentText } from "@earendil-works/pi-ai";
 import { getAgentDir, type ExtensionContext, type SessionProjection } from "@earendil-works/pi-coding-agent";
 import { loadConfig } from "./config.ts";
 import { OptimizationError } from "./errors.ts";
+import { resolveOptimizerModel } from "./model.ts";
 
 const MAX_HISTORY_MESSAGES = 8;
 const MAX_HISTORY_CHARS = 8_000;
@@ -62,27 +63,20 @@ The draft starts after the first standalone "Refine this prompt:" line. Any prec
 Return only the revised prompt in the original language, without a preamble or explanation. Preserve the author's intent. Leave missing details unspecified instead of inventing facts or asking for clarification. If no edit is needed, return the draft unchanged.`;
 }
 
-export function resolveModel(ctx: ExtensionContext, id: string | undefined, current = ctx.model) {
-  if (!id) return current;
-  const slash = id.indexOf("/");
-  return ctx.modelRegistry.find(id.slice(0, slash), id.slice(slash + 1));
-}
-
 export async function optimize(ctx: ExtensionContext, original: string, signal: AbortSignal): Promise<string> {
-  const current = ctx.model;
+  const session = { model: ctx.model, thinkingLevel: ctx.thinkingLevel };
   // 在异步读取配置前固定草稿对应的分支上下文，避免混入随后提交的消息。
   const content = refinementPrompt(ctx.sessionManager.buildSessionProjection(), original);
   const config = await loadConfig(getAgentDir());
   signal.throwIfAborted();
-  const model = resolveModel(ctx, config.model, current);
-  if (!model) throw new OptimizationError("Select a model in /optimizer-settings or /model.");
-  const level = clampThinkingLevel(model, config.thinking ?? "off");
+  const { model, thinking } = await resolveOptimizerModel(ctx, config, session, signal);
+  signal.throwIfAborted();
   const response = await ctx.modelRegistry.streamSimple(model, {
     systemPrompt: systemPrompt(config.instruction),
     messages: [{ role: "user", content, timestamp: Date.now() }],
   }, {
     signal,
-    reasoning: level === "off" ? undefined : level,
+    reasoning: thinking === "off" ? undefined : thinking,
     cacheRetention: "none",
     maxRetries: 0,
   }).result();
