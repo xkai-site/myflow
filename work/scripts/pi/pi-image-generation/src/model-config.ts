@@ -1,5 +1,6 @@
 import { open } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import type { ImageAccount } from "./credentials.ts";
 import { GIF_MAX_PIXELS } from "./gif.ts";
 import { getNodeValue, parseTree, type Node as JsonNode, type ParseError } from "jsonc-parser";
 
@@ -16,11 +17,10 @@ export interface DimensionRules {
 }
 export interface SizePolicy extends ChoicePolicy { custom?: DimensionRules }
 export interface ImageLimits { maximum: number; maxBytes: number; maxDataUrlLength?: number; mimeTypes: string[] }
-export interface ImageProviderConfig {
+export interface ImageProviderConfig extends ImageAccount {
 	id: string;
 	name: string;
 	adapter: "openai-codex-images";
-	auth: { type: "provider"; providerId: "openai-codex" };
 	defaultModel?: string;
 }
 export interface IntegerPolicy { default: number; min: number; max: number }

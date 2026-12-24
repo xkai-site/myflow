@@ -1,0 +1,21 @@
+{
+  "name": "image-standalone-auth",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit --strict --skipLibCheck --target es2024 --module nodenext --allowImportingTsExtensions --erasableSyntaxOnly auth.ts cli.ts test/auth.test.ts test/cli.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "proper-lockfile": "4.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/proper-lockfile": "4.1.4",
+    "typescript": "5.9.3"
+  }
+}

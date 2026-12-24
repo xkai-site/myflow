@@ -32,8 +32,16 @@ test("missing or broken Pi authentication fails without disclosing registry erro
 	assert.equal(status.configured, false);
 	assert.doesNotMatch(status.error!, /secret/);
 	await assert.rejects(resolveImageAuth(provider, registry), /Cannot resolve openai-codex credentials/);
+	await assert.rejects(resolveImageAuth(provider, { ...registry, getProvider: () => { throw new Error("secret"); } }), /Cannot resolve openai-codex credentials/);
 	await assert.rejects(resolveImageAuth(provider, { ...registry, getProvider: () => undefined }), /required Pi provider/);
 	await assert.rejects(resolveImageAuth(provider, { ...registry, getProviderAuth: async () => undefined }), /No credential/);
+});
+
+test("an authorization override cannot send the account token to another endpoint", async () => {
+	await assert.rejects(resolveImageAuth(provider, {
+		getProvider: () => ({ baseUrl }),
+		getProviderAuth: async () => ({ auth: { apiKey: "secret", baseUrl: "https://other.test/backend-api" } }),
+	}), /official HTTPS service endpoint/);
 });
 
 test("official endpoint boundary and explicit secret redaction", () => {

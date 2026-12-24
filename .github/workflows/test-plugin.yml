@@ -104,6 +104,13 @@ jobs:
       - name: Run plugin tests
         run: npm test
 
+      - name: Test standalone image authentication with its own SDK
+        if: inputs.plugin == 'pi-image-generation'
+        run: |
+          npm ci --prefix standalone --ignore-scripts --allow-remote=none --no-audit --no-fund
+          npm run --prefix standalone typecheck
+          npm test --prefix standalone
+
       - name: Run extension host tests
         if: inputs.plugin == 'pi-image-generation' || inputs.plugin == 'pi-usage-openai'
         run: npm run test:host

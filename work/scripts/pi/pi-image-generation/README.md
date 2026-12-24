@@ -28,7 +28,42 @@ pi install .
 
 ## 认证
 
-### OpenAI Codex：复用 Pi 登录
+**认证来源由入口决定**，不按文件存在与否切换。Extension 只使用当前 Pi 的 `modelRegistry`；独立客户端只使用 `~/.image/auth.json`。两者都按 `openai-codex` 解析每次请求的授权，缺失或刷新失败时不向另一方回退，不复制或迁移登录状态。
+
+### 独立客户端：无需安装或启动 Pi CLI
+
+在源码目录使用 Node.js ≥ 22.19.0。只做认证时仅需安装 `standalone/` 的依赖：
+
+```sh
+npm ci --prefix standalone --omit=dev --ignore-scripts
+node standalone/cli.ts status
+node standalone/cli.ts login
+node standalone/cli.ts check
+```
+
+- `login` 在交互终端显示一次性设备代码，按提示在浏览器完成授权，Ctrl+C 取消。仅支持允许设备代码登录的 ChatGPT 账户。已有账户需显式 `login --replace`；取消或登录失败不会先删除旧凭据。如果提示已保存但同步失败，请先重新查询。
+- `status` 只查询本地 OAuth 配置，不判断服务端是否撤销授权。`check` 解析请求凭据，临近过期时由 SDK 刷新并保存；不打印令牌、不请求图片，也不证明订阅有图片权限。若服务端拒绝刷新或图片请求返回 401，请重新登录。
+- SDK 会创建明文凭据文件。请保护用户目录，勿分享或提交设备代码和凭据。POSIX 要求目录和文件归当前用户且仅本人可访问；Windows 请检查 ACL。不使用 Pi 的 `models.json`、Codex CLI 登录或 Platform API Key。
+
+程序入口 [standalone/auth.ts](standalone/auth.ts) 的 `createImageAuth()` 提供 `status()`、`login({ onDeviceCode, signal, replace })`、`resolve(signal)` 和 `dispose()`。`onDeviceCode` 仅用于向用户展示 `{ verificationUri, userCode }`。下面的调用假定已登录、准备好命令和图像执行依赖：
+
+```ts
+import { createImageAuth } from "./standalone/auth.ts";
+import { executeImage } from "./src/execution.ts";
+
+const client = await createImageAuth();
+try {
+    await executeImage(command, images, cwd, () => client.resolve(signal), signal);
+} finally {
+    await client.dispose();
+}
+```
+
+`resolve` 的返回值含短期访问令牌，只交给本次请求，不要打印或持久化。释放时取消等待中的登录和解析；已发出的刷新可能轮换令牌，须等待 `dispose()` 完成再退出。
+
+独立包锁定 `@earendil-works/pi-coding-agent@1.11.0`（含同版 `pi-ai` 和 CLI 文件）。只调用公开 `ModelRuntime`，由 SDK 内部的 `AuthStorage` 和 Codex provider 处理存储、跨进程刷新锁与 OAuth；不启动 CLI、创建 AgentSession 或加载 Extension。`proper-lockfile@4.1.2` 仅互斥独立登录的检查和交互，防止并行首次登录互相覆盖。Extension 安装不需要这份独立依赖。
+
+### Extension：复用 Pi 登录
 
 需要 Pi 中已配置并认证的 **`openai-codex` provider**。宿主若没有此 provider，须先安装相应 provider 扩展。
 在 Pi TUI 执行 `/login openai-codex`，由 Pi 完成原生 OAuth 登录；插件不自行登录、保存或刷新 token，每次请求重新向 provider 取凭据。
@@ -177,7 +212,7 @@ npm test
 npm run test:host
 ```
 
-`npm test` 只运行单元测试；宿主回归另跑 `npm run test:host`。两者按 Node 测试运行器的实测汇总分别统计，重跑（含下文的倒序兼容检查）不累计为新增用例。
+`npm test` 只运行单元测试；宿主回归另跑 `npm run test:host`。独立认证另用 `npm ci --prefix standalone --ignore-scripts` 安装含开发工具的依赖，再运行 `npm run --prefix standalone typecheck` 和 `npm test --prefix standalone`。独立测试使用真实 SDK 与临时用户目录，模拟 OAuth HTTP 响应，验证首次登录、跨进程复用和刷新、取消、释放和来源隔离，不验证真实账户。
 
 测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE，以及原生 TUI、历史链接与预览降级。TUI 回归包含任务失败、提交结果不明、执行端暂不可达及查询或取消失败时的提示。独立进程测试覆盖 Pi 退出后继续、同 ID 重传、IPC 或磁盘回执丢失、控制端探测超时、读取响应体挂起时取消、迟到授权、同长度文件替换与发布失败；另用真实回环 CONNECT 检查代理路由，并验证非法授权头和 POSIX Markup FIFO 不发送生成请求。
 宿主测试使用完整的已安装 Pi 1.10.0 SDK 及依赖；`test/sdk.ts` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。

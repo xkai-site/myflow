@@ -1,14 +1,19 @@
-import type { ImageProviderConfig } from "./model-config.ts";
+export interface ImageAccount {
+	auth: { type: "provider"; providerId: "openai-codex" };
+}
 
-export interface AuthRegistry {
-	getProvider(id: string): { baseUrl?: string } | undefined;
+export interface AuthRegistry extends ImageAuthSource {
 	getProviderAuthStatus(id: string): { configured: boolean };
+}
+
+export interface ImageAuthSource {
+	getProvider(id: string): { baseUrl?: string } | undefined;
 	getProviderAuth(id: string): Promise<{ auth: { apiKey?: string; baseUrl?: string; headers?: Record<string, string | null> } } | undefined>;
 }
 export interface ImageAccountStatus { configured: boolean; source: string; error?: string }
 export interface ResolvedImageAuth { apiKey: string; baseUrl: string; headers?: Record<string, string | null> }
 
-export function getAccountStatus(provider: ImageProviderConfig, registry: AuthRegistry): ImageAccountStatus {
+export function getAccountStatus(provider: ImageAccount, registry: AuthRegistry): ImageAccountStatus {
 	const id = provider.auth.providerId;
 	try {
 		const configured = registry.getProvider(id) !== undefined && registry.getProviderAuthStatus(id).configured;
@@ -18,13 +23,17 @@ export function getAccountStatus(provider: ImageProviderConfig, registry: AuthRe
 	}
 }
 
-export async function resolveImageAuth(provider: ImageProviderConfig, registry: AuthRegistry): Promise<ResolvedImageAuth> {
+export async function resolveImageAuth(provider: ImageAccount, source: ImageAuthSource): Promise<ResolvedImageAuth> {
 	const id = provider.auth.providerId;
-	const registered = registry.getProvider(id);
+	let registered: ReturnType<ImageAuthSource["getProvider"]>;
+	let resolution: Awaited<ReturnType<ImageAuthSource["getProviderAuth"]>>;
+	try {
+		registered = source.getProvider(id);
+		if (registered) resolution = await source.getProviderAuth(id);
+	} catch {
+		throw new Error(`Cannot resolve ${id} credentials. Update its login/configuration and retry.`);
+	}
 	if (!registered) throw new Error(`Configure and authenticate the required Pi provider ${id} through its own extension or settings.`);
-	let resolution: Awaited<ReturnType<AuthRegistry["getProviderAuth"]>>;
-	try { resolution = await registry.getProviderAuth(id); }
-	catch { throw new Error(`Cannot resolve ${id} credentials. Update its login/configuration and retry.`); }
 	if (!resolution?.auth.apiKey) throw new Error(`No credential for ${id}; configure the account and retry.`);
 	const baseUrl = resolution.auth.baseUrl ?? registered.baseUrl;
 	if (!baseUrl) throw new Error("Image authentication provider has no base URL");
