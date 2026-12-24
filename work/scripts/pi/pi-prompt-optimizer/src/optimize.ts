@@ -19,14 +19,14 @@ export function resolveModel(ctx: ExtensionContext, id: string | undefined, curr
   return ctx.modelRegistry.find(id.slice(0, slash), id.slice(slash + 1));
 }
 
-export async function optimize(ctx: ExtensionContext, original: string, signal: AbortSignal): Promise<string> {
+export async function optimize(ctx: ExtensionContext, original: string, signal: AbortSignal, onRequestStarted: () => void): Promise<string> {
   const current = ctx.model;
   const config = await loadConfig(getAgentDir());
   signal.throwIfAborted();
   const model = resolveModel(ctx, config.model, current);
   if (!model) throw new OptimizationError("Select a model in /optimizer-settings or /model.");
   const level = clampThinkingLevel(model, config.thinking ?? "off");
-  const response = await ctx.modelRegistry.streamSimple(model, {
+  const stream = ctx.modelRegistry.streamSimple(model, {
     systemPrompt: systemPrompt(config.instruction),
     messages: [{ role: "user", content: `Refine this prompt:\n\n${original}`, timestamp: Date.now() }],
   }, {
@@ -34,7 +34,9 @@ export async function optimize(ctx: ExtensionContext, original: string, signal: 
     reasoning: level === "off" ? undefined : level,
     cacheRetention: "none",
     maxRetries: 0,
-  }).result();
+  });
+  onRequestStarted();
+  const response = await stream.result();
   signal.throwIfAborted();
   if (response.stopReason !== "stop") {
     throw new OptimizationError(`Refinement stopped (${response.stopReason}).`);

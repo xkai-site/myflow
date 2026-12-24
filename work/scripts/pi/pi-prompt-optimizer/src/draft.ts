@@ -3,7 +3,7 @@ import type { EditorComponent } from "@earendil-works/pi-tui";
 import { OptimizationError } from "./errors.ts";
 import { optimize } from "./optimize.ts";
 import { keyLabel, Shortcuts, type ShortcutSettings } from "./shortcuts.ts";
-import { StatusLine } from "./status.ts";
+import { type StatusIndicator, StatusLine } from "./status.ts";
 
 const OPTIMIZATION_TIMEOUT_MS = 120_000;
 const UNLOCK_POLL_MS = 50;
@@ -17,6 +17,7 @@ type Target =
 
 type Job = {
   original: string;
+  phase: "Preparing" | "Refining";
   target: Target;
   controller: AbortController;
   timer: NodeJS.Timeout;
@@ -87,23 +88,26 @@ export class Draft {
   private render(job: Job) {
     const { undoKey, recallKey } = this.shortcuts;
     const cancel = undoKey ? `${keyLabel(undoKey)} cancel` : "/optimize-cancel";
-    const { target } = job;
+    const { target, phase } = job;
     if (target.kind === "pending") {
       const mode = target.delivery === "steer" ? "Steering" : "Follow-up";
-      const waiting = this.pausedFor === "compaction" ? "Waiting for compaction"
-        : this.pausedFor === "tree" ? "Waiting for tree navigation" : "Waiting for Pi";
-      const state = target.ready !== undefined ? waiting : "Refining";
-      this.status(`${state} · ${mode}`, cancel, recallKey ? `${keyLabel(recallKey)} recall` : "");
+      const recall = recallKey ? `${keyLabel(recallKey)} recall` : "";
+      if (target.ready !== undefined) {
+        const waiting = this.pausedFor === "compaction" ? "Waiting for compaction"
+          : this.pausedFor === "tree" ? "Waiting for tree navigation" : "Waiting for Pi";
+        this.status(`${waiting} · ${mode}`, "Waiting", cancel, recall);
+      } else {
+        this.status(`${phase} · ${mode}`, phase, cancel, recall);
+      }
     } else {
-      this.status(target.kind === "detached" ? "Refining · Draft changed" : "Refining", cancel);
+      this.status(target.kind === "detached" ? `${phase} · Draft changed` : phase, phase, cancel);
     }
   }
 
-  private status(message: string, ...hints: string[]) {
+  private status(message: string, indicator: StatusIndicator = "None", ...hints: string[]) {
     clearTimeout(this.statusTimer);
-    const active = this.job !== undefined;
-    this.ctx.ui.setWidget("prompt-optimizer", (tui, theme) => new StatusLine(tui, theme, message, hints, active));
-    if (!active) this.statusTimer = setTimeout(() => this.ctx.ui.setWidget("prompt-optimizer", undefined), STATUS_DURATION_MS);
+    this.ctx.ui.setWidget("prompt-optimizer", (tui, theme) => new StatusLine(tui, theme, message, hints, indicator));
+    if (!this.job) this.statusTimer = setTimeout(() => this.ctx.ui.setWidget("prompt-optimizer", undefined), STATUS_DURATION_MS);
   }
 
   async command(args: string) {
@@ -127,6 +131,7 @@ export class Draft {
     if (!original.trim()) return ui.notify("Enter a prompt first.", "warning");
     const job: Job = {
       original,
+      phase: "Preparing",
       target: { kind: "editor", suffix: "" },
       controller: new AbortController(),
       timer: setTimeout(() => this.fail(job, "Refinement timed out."), OPTIMIZATION_TIMEOUT_MS),
@@ -134,7 +139,11 @@ export class Draft {
     this.job = job;
     this.undo = undefined;
     this.render(job);
-    void optimize(this.ctx, original, job.controller.signal).then(
+    void optimize(this.ctx, original, job.controller.signal, () => {
+      if (this.job !== job) return;
+      job.phase = "Refining";
+      this.render(job);
+    }).then(
       result => this.finish(job, result),
       error => this.fail(job, error instanceof OptimizationError ? error.message : "Refinement failed. Check your model and sign-in."),
     );
@@ -212,7 +221,7 @@ export class Draft {
     ui.setEditorText(after);
     this.undo = { before, after: ui.getEditorText() };
     const { undoKey } = this.shortcuts;
-    this.status("Refined", undoKey ? `${keyLabel(undoKey)} undo` : "");
+    this.status("Refined", "Refined", undoKey ? `${keyLabel(undoKey)} undo` : "");
   }
 
   undoOptimization() {

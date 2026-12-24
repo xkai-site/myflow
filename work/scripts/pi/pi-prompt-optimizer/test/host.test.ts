@@ -204,7 +204,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     assert.equal(context.messages[1].content, `Refine this prompt:\n\n${draft}`);
     pending.finish(message([ai.fauxThinking("hidden"), ai.fauxText("改写")]));
     await until(() => text() === "改写");
-    assert.equal(widget(), "Refined  Alt+Z undo");
+    assert.equal(widget(), "\\π/ Refined  Alt+Z undo");
     press(cancel);
     assert.equal(text(), draft);
     assert.deepEqual(session.sessionManager.getEntries(), before);
@@ -227,16 +227,46 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     assert.match(notices.at(-1)!, /Draft changed/);
   });
 
-  await t.test("only active jobs animate and the indicator shares one line with the status", async () => {
+  await t.test("the single-line π loader follows request creation and actual refill", async t => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
     editor.setText("draft");
     const pending = request();
     press(start);
+    function checkFrames(frames: string[], label: string) {
+      for (const frame of frames) {
+        assert.equal(widget(), `${frame} ${label}  Alt+Z cancel`);
+        assert.equal(widget(13), `${frame} ${label}`);
+        for (const width of [1, 3, 8, 24, 120]) {
+          const lines = host.widgetContainerAbove.render(width);
+          assert.equal(lines.length, 2); // Pi 预留一行间距。
+          assert.ok(lines.every(line => tui.visibleWidth(line) <= width));
+        }
+        t.mock.timers.tick(160);
+      }
+    }
+    checkFrames(["╭π╮", "╰π╯", "╭π╮"], "Preparing");
     await pending.started;
-    const first = widget();
-    assert.match(first, /^\p{Script=Braille} Refining  Alt\+Z cancel$/u);
-    await until(() => widget() !== first);
-    assert.match(widget(), /^\p{Script=Braille} Refining  Alt\+Z cancel$/u);
-    assert.ok(tui.visibleWidth(widget(8)) <= 8);
+    checkFrames(["╭π╯", "╰π╮", "╭π╮", "╰π╯", "╭π╯"], "Refining");
+    pending.finish(message("refilled"));
+    await until(() => text() === "refilled");
+    assert.equal(widget(), "\\π/ Refined  Alt+Z undo");
+    t.mock.timers.tick(160);
+    assert.equal(widget(), "\\π/ Refined  Alt+Z undo");
+    press("!");
+    assert.equal(text(), "refilled!");
+    assert.equal(widget(), "");
+  });
+
+  await t.test("cancelling during preparation never starts a model request", async () => {
+    editor.setText("draft");
+    const calls = faux.state.callCount;
+    press(start);
+    press(cancel);
+    assert.equal(widget(), "Cancelled");
+    const pending = request();
+    press(start);
+    await pending.started;
+    assert.equal(faux.state.callCount, calls + 1);
     press(cancel);
     assert.equal(widget(), "Cancelled");
     pending.finish(message("late"));
@@ -250,11 +280,11 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     press(start);
     press(submit);
     assert.equal(text(), "");
-    assert.match(widget(), /^\p{Script=Braille} Refining · Steering  Alt\+Z cancel  Alt\+Up recall$/u);
-    assert.match(widget(24), /^\p{Script=Braille} Refining · Steering$/u);
-    assert.equal(host.widgetContainerAbove.render(24).length, 2); // Pi 预留一行间距。
+    assert.equal(widget(), "╭π╮ Preparing · Steering  Alt+Z cancel  Alt+Up recall");
+    assert.equal(widget(24), "╭π╮ Preparing · Steering");
     press("新");
     const call = await pending.started;
+    assert.match(widget(), /^[╭╰]π[╮╯] Refining · Steering  Alt\+Z cancel  Alt\+Up recall$/);
     assert.equal(call.model, "main");
     const instruction = readFileSync(join(optimizerDir, "Optimization.md"), "utf8").trim();
     assert.ok(ai.getCurrentSystemPrompt(call.context.messages)!.includes(instruction));
@@ -269,6 +299,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     await session.waitForIdle();
     assert.equal(session.messages.filter(m => m.role === "user").length, users + 1);
     assert.deepEqual(extensionInputs.slice(inputsBefore), ["用于发送"]);
+    assert.equal(widget(), "Passed to Pi");
   });
 
   await t.test("slash-prefixed model results are user text, not input-hook commands", async () => {
@@ -645,7 +676,8 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     }
     writeFileSync(config, '{"thinking":"invalid"}');
     press(start);
-    await until(() => !widget().includes("Refining"));
+    assert.equal(widget(), "╭π╮ Preparing  Alt+Z cancel");
+    await until(() => widget() === "");
     assert.match(notices.at(-1)!, /thinking/);
     rmSync(config);
   });
@@ -722,7 +754,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     await pending.started;
     press(submit);
     assert.equal(text(), "line\n");
-    assert.match(widget(), /^\p{Script=Braille} Refining · Draft changed  Alt\+Z cancel$/u);
+    assert.match(widget(), /^[╭╰]π[╮╯] Refining · Draft changed  Alt\+Z cancel$/);
     pending.finish(message("not for delivery"));
     await until(() => widget().includes("Result skipped"));
     assert.equal(text(), "line\n");
@@ -737,8 +769,8 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
         const pending = request();
         press(kitty ? "\x1b[111;3u" : "\x1b[27;3;111~");
         const { options } = await pending.started;
-        assert.match(widget(), /^\p{Script=Braille} Refining  Alt\+Z cancel$/u);
-        assert.match(widget(15), /^\p{Script=Braille} Refining$/u);
+        assert.match(widget(), /^[╭╰]π[╮╯] Refining  Alt\+Z cancel$/);
+        assert.match(widget(15), /^[╭╰]π[╮╯] Refining$/);
         const count = notices.length;
         press("\x1b[111;3:2u");
         press("\x1b[111;3:3u");
@@ -1027,7 +1059,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { thinking: "high", refineKey: "alt+u", undoKey: "ctrl+r" });
     editor.setText("original");
     press(start);
-    assert.doesNotMatch(widget(), /Refining/);
+    assert.doesNotMatch(widget(), /Preparing|Refining/);
     const pending = request();
     press("\x1bu");
     await pending.started;
@@ -1072,7 +1104,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     editor.onAction("app.message.dequeue", () => handled.push("dequeue"));
     editor.setText("untouched");
     press("\x1bu");
-    assert.doesNotMatch(widget(), /Refining/);
+    assert.doesNotMatch(widget(), /Preparing|Refining/);
     editor.setText("");
     const command = request();
     await session.prompt("/optimize original");
