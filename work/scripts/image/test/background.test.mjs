@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { connect } from "node:net";
-import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import test from "node:test";
 import { cancelImageTask, checkImageResult, findImageArtifact, imageStatus, imageTasks, issueImageTaskId, submitImageTask } from "../src/background/client.ts";
 import { newImageTaskId, RETENTION_MS } from "../src/background/protocol.ts";
-import { privateDir, readEndpoint, stateDir, tryLock, writeTask } from "../src/background/state.ts";
+import { consumeTaskId, privateDir, readEndpoint, stateDir, tryLock, writeTask } from "../src/background/state.ts";
 import { resolveImageCommand } from "../src/command.ts";
 import { saveGeneratedImages } from "../src/image-files.ts";
 import { readImageConfig } from "../src/model-config.ts";
@@ -282,6 +282,54 @@ await test("late authorization is not sent after controller cancellation; an exp
 	const acceptedTask = await submitImageTask(f.profile, f.cwd, f.command("expired token"), [], async () => ({ apiKey: expired, baseUrl: "https://chatgpt.com/backend-api" }));
 	assert.match((await f.phase(acceptedTask.id, "failed")).detail, /expired before dispatch/u);
 	assert.equal(f.calls.length, 0);
+});
+
+// 只观测已签发的原文件；锁、领取、删除及其他文件的同步仍走真实文件系统。
+async function interceptReservationSync(t, name, onSync) {
+	const file = await open(name);
+	const prototype = Object.getPrototypeOf(file);
+	const original = await file.stat({ bigint: true }).finally(() => file.close());
+	assert.ok(original.size > 0n);
+	const sync = prototype.sync;
+	t.mock.method(prototype, "sync", async function() {
+		const info = await this.stat({ bigint: true });
+		if (info.dev !== original.dev || info.ino !== original.ino) return sync.call(this);
+		return onSync(info, () => sync.call(this));
+	});
+}
+
+await test("claim syncs the empty original reservation before unlink", async t => {
+	const f = await fixture(t);
+	const id = await issueImageTaskId(f.profile, f.cwd);
+	const name = path.join(stateDir(f.profile), "reservations", id);
+	let syncedSize;
+	await interceptReservationSync(t, name, async (info, sync) => {
+		await sync();
+		const linked = await stat(name, { bigint: true });
+		assert.equal(linked.dev, info.dev);
+		assert.equal(linked.ino, info.ino);
+		syncedSize = info.size;
+	});
+	assert.equal(await consumeTaskId(f.profile, f.cwd, id), true);
+	assert.equal(syncedSize, 0n, "the original reservation must be empty at sync");
+	assert.equal(await exists(name), false);
+});
+
+await test("reservation sync failure blocks the worker and image request", async t => {
+	const f = await fixture(t);
+	t.after(interceptWorker(f.origin, f.children));
+	const id = await issueImageTaskId(f.profile, f.cwd);
+	const name = path.join(stateDir(f.profile), "reservations", id);
+	const failure = new Error("reservation sync failed");
+	await interceptReservationSync(t, name, () => { throw failure; });
+	const submit = () => submitImageTask(f.profile, f.cwd, f.command("must not dispatch"), [], openaiAuth, id);
+	await assert.rejects(submit(), error => error === failure);
+	assert.equal(f.children.length, 0);
+	assert.deepEqual(f.calls, []);
+	assert.equal((await readFile(name)).length, 0);
+	await assert.rejects(submit(), /No confirmed image receipt/u);
+	assert.equal(f.children.length, 0);
+	assert.deepEqual(f.calls, []);
 });
 
 await test("lost IPC receipt still accepts exactly once and same-ID retries do no provider work", { timeout: 25_000 }, async t => {
