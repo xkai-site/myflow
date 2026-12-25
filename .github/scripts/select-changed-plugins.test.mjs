@@ -56,6 +56,11 @@ test('ignore a fully deleted plugin, unrelated directories and changes outside t
   expectPlugins(result, []);
 });
 
+test('moving a package out of the plugin tree and adding Image CI does not select plugins', t => {
+  const image = ['work/scripts/image/package.json', 'work/scripts/image/src/cli.ts', '.github/workflows/image-ci.yml'];
+  expectPlugins(select(t, [...alpha, ...beta], [...beta, ...image]), []);
+});
+
 test('allow deletion of the last plugin', t => {
   expectPlugins(select(t, alpha, []), []);
 });

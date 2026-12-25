@@ -59,7 +59,7 @@ Linux x86_64，4 个可用逻辑 CPU，约 3.6 GiB 内存，Node 24.22.2，涉�
 
 ### 图片：文本终端仍在读整张图
 
-`pi-image-generation/src/result-view.ts:46–66` 创建视图时 `readCheckedImage` 同步读完整文件，然后渲染时才判断终端能力。视图闭包还会保留栅格 Buffer，支持图片时可能再保留 Base64。当前 [README](../../scripts/pi/pi-image-generation/README.md) 要求历史默认有经校验的链接；`7beaf85` 恢复了这个行为，不能照搬[早期只显示元数据的 0 B 基线](../pi-task-console/README.md)。
+`pi-image-generation/src/result-view.ts:46–66` 创建视图时 `readCheckedImage` 同步读完整文件，然后渲染时才判断终端能力。视图闭包还会保留栅格 Buffer，支持图片时可能再保留 Base64。当前 [README](https://github.com/xkai-site/myflow/blob/4aa2f029420ec4bbb4fdf675b95b437e709f0d70/work/scripts/pi/pi-image-generation/README.md) 要求历史默认有经校验的链接；`7beaf85` 恢复了这个行为，不能照搬[早期只显示元数据的 0 B 基线](../pi-task-console/README.md)。
 
 | 20 × 4,203,865 B PNG，关闭图片协议 | 当前 | 临时实验 |
 |---|---:|---:|

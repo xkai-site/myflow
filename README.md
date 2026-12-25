@@ -1,13 +1,16 @@
 # myflow
 
-个人 AI 工作流与 Pi 插件集合。各插件独立使用、测试和维护，本仓库用于集中存放与导航。
+个人 AI 工作流、独立工具与 Pi 插件集合。本仓库用于集中存放与导航。
+
+## 独立工具
+
+[Image](work/scripts/image/README.md) 是独立的图片生成与编辑 CLI，无需安装 Pi CLI。请按项目说明用 `npm pack` 打包安装，使用 `image login` 单独登录。原 `/image` 扩展已退役，Image 不再通过 Pi 插件渠道分发。
 
 ## 插件
 
 插件源码统一维护在 [`work/scripts/pi/`](work/scripts/pi/) 下。插件 CI/CD 与独立 Git 分发只管理该目录的直接插件子目录；其他脚本、Skill 和任务资料不作为插件发布。选择所需插件后，按它的 README 安装和操作。
 
 - [pi-usage-openai](work/scripts/pi/pi-usage-openai/README.md)
-- [pi-image-generation](work/scripts/pi/pi-image-generation/README.md)
 - [pi-notification](work/scripts/pi/pi-notification/README.md)
 - [pi-prompt-optimizer](work/scripts/pi/pi-prompt-optimizer/README.md)
 - [pi-skill-tools](work/scripts/pi/pi-skill-tools/README.md)

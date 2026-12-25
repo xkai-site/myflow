@@ -1,0 +1,48 @@
+name: Image CI
+
+on:
+  pull_request:
+    paths:
+      - 'work/scripts/image/**'
+      - '.github/workflows/image-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'work/scripts/image/**'
+      - '.github/workflows/image-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: work/scripts/image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --allow-remote=none --no-audit --no-fund
+
+      - name: Typecheck Image and tests
+        run: npm run typecheck
+
+      - name: Run tests including npm pack, build and isolated CLI installation
+        run: npm test

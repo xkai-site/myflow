@@ -10,7 +10,6 @@ on:
         required: true
         options:
           - pi-usage-openai
-          - pi-image-generation
           - pi-notification
           - pi-prompt-optimizer
           - pi-skill-tools
