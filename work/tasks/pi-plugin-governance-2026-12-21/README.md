@@ -41,11 +41,11 @@
 | 注释 | **保留。** 原始错误外壳为何会重复显示、为何显式回传 `structuredContent` 和精确识别旧提示，均涉及宿主行为，不能从函数名看出。 |
 | 结构 | **适合单文件。** 唯一入口同时支持手动复制。验证辅助留在 `test/`，没有为它创建额外的 `src/` 或共享包。 |
 
-### [pi-image-generation 0.2.2](../../scripts/pi/pi-image-generation/)
+### [pi-image-generation 0.2.2](https://github.com/xkai-site/myflow/tree/163a4610a4228b32dd6480026259ad968b7c3534/work/scripts/pi/pi-image-generation)
 
 | 原则 | 代码证据与判断 |
 | --- | --- |
-| 源头防错 | **已有。** [命令解析](../../scripts/pi/pi-image-generation/src/command.ts)拒绝缺值和重复单值选项，允许多张参考图。入口忽略扩展来源的斜杠文本。`src/credentials.ts` 校验凭据路径和目标端点。保留提交结果不明时不自动重发的约束。 |
+| 源头防错 | **已有。** [命令解析](https://github.com/xkai-site/myflow/blob/163a4610a4228b32dd6480026259ad968b7c3534/work/scripts/pi/pi-image-generation/src/command.ts)拒绝缺值和重复单值选项，允许多张参考图。入口忽略扩展来源的斜杠文本。`src/credentials.ts` 校验凭据路径和目标端点。保留提交结果不明时不自动重发的约束。 |
 | Agent 开发 | **已有。** `test/host-lifecycle.mjs` 与 `test/background-host.mjs` 使用真实 SDK、模拟服务及回环传输，覆盖取消、回执和后台任务。Windows 上的特殊文件限制见下表，不据此推断其他平台表现。 |
 | 类型与 Lint | **已补。** `src/background/protocol.ts` 已定义任务阶段和双向消息联合。原有 `proper-lockfile` 缺少声明，两个取消测试直接访问未知异常。锁定 `@types/proper-lockfile@4.1.4` 为开发依赖，改用 `assert.rejects` 的错误属性匹配。 |
 | 注释 | **保留。** `credentials.ts` 解释防止路径检查后被替换及 FIFO 阻塞的原因。入口说明落盘探测失败也要保留任务 ID，避免用户重复付费提交。 |

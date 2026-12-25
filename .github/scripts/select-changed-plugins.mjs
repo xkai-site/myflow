@@ -38,7 +38,8 @@ function selectPlugins(base) {
 
   // PR 的 HEAD 是待测合并提交；只取与基线相比的净变更。
   const changed = gitPaths('diff', '--name-only', '--no-renames', '-z', baseRef, 'HEAD', '--', ...ciPaths, pluginPath);
-  const all = changed.some(path => ciPaths.some(dir => path === dir || path.startsWith(`${dir}/`)));
+  const all = changed.some(path => path !== '.github/workflows/image-ci.yml' &&
+    ciPaths.some(dir => path === dir || path.startsWith(`${dir}/`)));
   const changedPlugins = new Set(changed.filter(path => path.startsWith(pluginPath))
     .map(path => path.slice(pluginPath.length).split('/')[0]));
   return [...head.manifests].filter(plugin => all || changedPlugins.has(plugin)).sort();

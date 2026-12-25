@@ -1,0 +1,37 @@
+{
+  "name": "image-standalone",
+  "version": "0.1.0",
+  "description": "Standalone image generation CLI with isolated Codex OAuth storage",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "image": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "models.jsonc"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc",
+    "prepack": "npm run build",
+    "test": "node --test test/*.test.ts test/background.test.mjs",
+    "typecheck": "tsc --noEmit --project tsconfig.test.json"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "fs-native-extensions": "1.6.0",
+    "jsonc-parser": "3.3.1",
+    "proper-lockfile": "4.1.2",
+    "saxes": "6.0.0",
+    "sharp": "0.35.5",
+    "undici": "8.12.4"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/proper-lockfile": "4.1.4",
+    "typescript": "5.9.3"
+  }
+}
