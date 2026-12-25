@@ -6,8 +6,12 @@ on:
       plugin:
         required: true
         type: string
+      platforms:
+        description: JSON array of runner labels
+        required: true
+        type: string
       release:
-        description: Include macOS and enable strict release validation
+        description: Enable strict release validation
         required: false
         type: boolean
         default: false
@@ -21,10 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: >-
-          ${{ fromJSON(inputs.release
-            && '["windows-2025", "ubuntu-24.04", "macos-15"]'
-            || '["windows-2025", "ubuntu-24.04"]') }}
+        os: ${{ fromJSON(inputs.platforms) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -42,7 +43,7 @@ jobs:
           node-version: '24.22.1'
           package-manager-cache: false
 
-      - name: Check the release selector against the plugin index
+      - name: Check workflow selectors against the plugin index
         if: inputs.release
         working-directory: .
         run: node --test .github/scripts/plugin-index.test.mjs

@@ -5,8 +5,8 @@
 ## 测试与发布
 
 - PR 测试合并结果，推送到 MyFlow `main` 测试本次推送涉及的插件。插件目录外的普通文档、独立的 [Image 项目](../../work/scripts/image/README.md)及其[专用 CI](../../.github/workflows/image-ci.yml) 不触发插件测试；其他工作流、共用检查脚本（`.github/scripts/`）变动或无法确定比较基线时测试全部。删除整个插件不会执行已不存在的测试，也不会删除分发仓库。
-- [共享检查](../../.github/scripts/plugin-index.test.mjs)核对插件目录、包名、[首页索引](../../README.md#插件)和[发布选项](../../.github/workflows/release-plugin.yml)。新增或下架插件时同步更新这三处。在仓库根目录运行 `node --test .github/scripts/*.test.mjs`。
-- PR 和 `main` 推送在 Windows 和 Ubuntu 上测试。手动发布复用同一个[测试工作流](../../.github/workflows/test-plugin.yml)，额外测试 macOS，三个平台全部通过后才能发布。各平台使用 Node 24.22.1、Pi 1.11.0 和 TypeScript 5.9.3。每个插件均做[类型检查](pi-extension-development.md#测试与验证)，并将 Git 子目录单独导出，仅安装生产依赖，由 Pi 按包清单加载全部入口。
+- [共享检查](../../.github/scripts/plugin-index.test.mjs)核对插件目录、包名、[首页索引](../../README.md#插件)、[发布选项](../../.github/workflows/release-plugin.yml)和 [macOS 检查选项](../../.github/workflows/plugin-macos-compatibility.yml)。新增或下架插件时同步更新。在仓库根目录运行 `node --test .github/scripts/*.test.mjs`。
+- PR 和 `main` 推送测试 Windows 和 Ubuntu；[独立兼容性检查](#macos-兼容性检查)只测 macOS。手动发布重新测试三个平台，全部通过后才能分发。三者复用同一个[测试工作流](../../.github/workflows/test-plugin.yml)，使用 Node 24.22.1、Pi 1.11.0 和 TypeScript 5.9.3。每个插件均做[类型检查](pi-extension-development.md#测试与验证)，并将 Git 子目录单独导出，仅安装生产依赖，由 Pi 按包清单加载全部入口。
 - 所有插件执行 `npm test`，OpenAI 用量插件另跑 `test:host`。用量插件的宿主检查覆盖独立 Worker、Git 更新和合成 OAuth 并发场景。Linux 额外用 Python 3 分配控制终端以验证终端关闭后 Worker 仍能运行，并在 Node 24.5.0 上复跑单测。测试无需账号、付费模型或发布 Token。
 - [Usage 最新稳定版兼容性工作流](../../.github/workflows/usage-pi-compatibility.yml) 独立于普通 PR CI 和发布门禁，每周及手动在 Ubuntu 上安装 npm `@earendil-works/pi-coding-agent@latest`，运行 Usage 的 `npm test`、`npm run test:host` 和 `npm run typecheck`。摘要记录实际 SDK 版本及结果；不更新锁定的 Pi 宿主。Pi 1.11.0 是普通 CI 基线，不是 Usage 后台预热的精确版本门禁。
 - 安装依赖前检查 Manifest / Lockfile。本地从 MyFlow 根目录运行 `node .github/scripts/check-plugin-lock.mjs work/scripts/pi/<插件名>`。有运行、开发或可选依赖时必须提交 `package-lock.json`；只有宿主 peer 依赖时可不带锁。有锁时，其顶层及 `packages[""]` 的 `name`、`version` 均须与清单一致；通过后仍由 `npm ci` 校验依赖树。
@@ -20,6 +20,18 @@
 
 - 只有指定提交的该插件重新测试通过，发布作业才会运行。它用 `git subtree split` 保留插件子目录的 Git 历史，把该目录变成包根，确认分发提交根目录含有 `CHANGELOG.md`，再通过一次非强制的 `git push --atomic` 同时更新分发仓库的 `main` 和 `vX.Y.Z` 标签。重复或倒退版本、分支分叉、权限不足都不应强推；检查 Actions 日志，修复后再发布。成功的作业摘要记录源提交与分发提交。
 - 发布产物就是 Git 提交和标签，不需要 npm 发布、压缩包或额外的安装程序。依赖安装仍可从 npm 下载。
+
+## macOS 兼容性检查
+
+[Plugin macOS compatibility](../../.github/workflows/plugin-macos-compatibility.yml) 由 GitHub Actions 在北京时间每周日 04:17 调度，测试默认分支上的全部 Pi 插件。插件测试在 GitHub 托管的 `macos-15` 上运行，不需要本地定时任务或保持电脑开机。实际开始时间取决于运行器调度。
+
+手动检查时，在 Actions → **Plugin macOS compatibility** → **Run workflow** 选择分支和插件，选 `all` 测试全部。也可以运行：
+
+```sh
+gh workflow run plugin-macos-compatibility.yml -R xkai-site/myflow --ref main -f plugin=pi-prompt-optimizer
+```
+
+验证本仓库的 PR 时，把 `main` 换成源分支，并核对运行的提交 SHA。手动检查测试的是所选分支，不是 PR 的模拟合并结果。检查沿用普通 Changelog 规则，失败会单独报告，不阻塞普通 CI，也不会触发发布。
 
 ## 一次性授权
 

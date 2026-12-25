@@ -1,0 +1,56 @@
+name: Plugin macOS compatibility
+run-name: Test ${{ inputs.plugin || 'all plugins' }} on macOS from ${{ github.ref_name }}
+
+on:
+  schedule:
+    - cron: '17 20 * * 6' # 北京时间周日 04:17
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: Plugin to test
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - pi-notification
+          - pi-prompt-optimizer
+          - pi-skill-tools
+          - pi-usage-openai
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    outputs:
+      plugins: ${{ steps.select.outputs.plugins }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: select
+        name: Select plugins from the checked-out manifests
+        env:
+          PLUGIN: ${{ inputs.plugin || 'all' }}
+        run: |
+          plugins=$(jq -sce --arg plugin "$PLUGIN" '
+            map(.name) |
+            if $plugin == "all" then .
+            elif index($plugin) then [$plugin]
+            else error("Unknown plugin: \($plugin)")
+            end
+          ' work/scripts/pi/*/package.json)
+          echo "plugins=$plugins" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: select
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.select.outputs.plugins) }}
+    uses: ./.github/workflows/test-plugin.yml
+    with:
+      plugin: ${{ matrix.plugin }}
+      platforms: '["macos-15"]'

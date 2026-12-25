@@ -27,6 +27,7 @@ jobs:
     uses: ./.github/workflows/test-plugin.yml
     with:
       plugin: ${{ inputs.plugin }}
+      platforms: '["windows-2025", "ubuntu-24.04", "macos-15"]'
       release: true
 
   publish:

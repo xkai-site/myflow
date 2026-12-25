@@ -46,3 +46,4 @@ jobs:
     uses: ./.github/workflows/test-plugin.yml
     with:
       plugin: ${{ matrix.plugin }}
+      platforms: '["windows-2025", "ubuntu-24.04"]'

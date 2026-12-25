@@ -28,16 +28,24 @@ test('README links list every current plugin exactly once', () => {
   }).sort(), plugins);
 });
 
-test('the release selector lists exactly the current packages', () => {
-  const lines = readFileSync(join(root, '.github/workflows/release-plugin.yml'), 'utf8')
+function pluginOptions(workflow) {
+  const lines = readFileSync(join(root, '.github/workflows', workflow), 'utf8')
     .split(/\r?\n/).map(line => line.replace(/\s+#.*$/, '').trimEnd()).filter(Boolean);
   const options = lines.findIndex(line => line.trim() === 'options:');
-  assert.notEqual(options, -1, 'Missing release plugin options');
+  assert.notEqual(options, -1, `Missing plugin options in ${workflow}`);
   const names = [];
   for (const line of lines.slice(options + 1)) {
     if (line.search(/\S/) <= lines[options].search(/\S/)) break;
     assert.match(line, /^ +- \S+$/, 'Expected a list of plugin names under options');
     names.push(line.trim().slice(2));
   }
-  assert.deepEqual(names.sort(), plugins);
+  return names.sort();
+}
+
+test('the release selector lists exactly the current packages', () => {
+  assert.deepEqual(pluginOptions('release-plugin.yml'), plugins);
+});
+
+test('macOS compatibility offers all plugins together or individually', () => {
+  assert.deepEqual(pluginOptions('plugin-macos-compatibility.yml'), ['all', ...plugins]);
 });
