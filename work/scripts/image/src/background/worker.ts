@@ -158,8 +158,7 @@ export async function runImageWorker(agentDir: string, fetch?: typeof globalThis
 			record = submitting;
 			return requestAuth;
 		}, signal, fetch, receipt.id);
-		const { path: filePath, bytes, mimeType, kind } = result.entries[0];
-		await writeTask(root, { ...receipt, phase: "succeeded", output: { path: filePath, bytes, mimeType, kind } });
+		await writeTask(root, { ...receipt, phase: "succeeded", output: result.entries[0] });
 	} catch (error) {
 		const detail = sanitizeError(error instanceof Error ? error.message : "Image executor failed", auth ? [auth.apiKey] : []);
 		if (record) {
