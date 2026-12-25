@@ -8,6 +8,7 @@ import { type StatusIndicator, StatusLine } from "./status.ts";
 const OPTIMIZATION_TIMEOUT_MS = 120_000;
 const UNLOCK_POLL_MS = 50;
 const STATUS_DURATION_MS = 2500;
+const REFINED_DURATION_MS = 5000;
 
 type Delivery = "steer" | "followUp";
 type Target =
@@ -107,7 +108,10 @@ export class Draft {
   private status(message: string, indicator: StatusIndicator = "None", ...hints: string[]) {
     clearTimeout(this.statusTimer);
     this.ctx.ui.setWidget("prompt-optimizer", (tui, theme) => new StatusLine(tui, theme, message, hints, indicator));
-    if (!this.job) this.statusTimer = setTimeout(() => this.ctx.ui.setWidget("prompt-optimizer", undefined), STATUS_DURATION_MS);
+    if (!this.job) {
+      const duration = indicator === "Refined" ? REFINED_DURATION_MS : STATUS_DURATION_MS;
+      this.statusTimer = setTimeout(() => this.ctx.ui.setWidget("prompt-optimizer", undefined), duration);
+    }
   }
 
   async command(args: string) {

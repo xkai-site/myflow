@@ -234,7 +234,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     assert.doesNotMatch(JSON.stringify(context), /hidden reasoning/);
     pending.finish(message([ai.fauxThinking("hidden"), ai.fauxText("改写")]));
     await until(() => text() === "改写");
-    assert.equal(widget(), "\\π/ Refined  Alt+Z undo");
+    assert.equal(widget(), "¡ π ! Refined  Alt+Z undo");
     press(cancel);
     assert.equal(text(), draft);
     assert.deepEqual(session.sessionManager.getEntries(), before);
@@ -364,9 +364,9 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     checkFrames(["╭π╯", "╰π╮", "╭π╮", "╰π╯", "╭π╯"], "Refining");
     pending.finish(message("refilled"));
     await until(() => text() === "refilled");
-    assert.equal(widget(), "\\π/ Refined  Alt+Z undo");
-    t.mock.timers.tick(160);
-    assert.equal(widget(), "\\π/ Refined  Alt+Z undo");
+    assert.equal(widget(), "¡ π ! Refined  Alt+Z undo");
+    t.mock.timers.tick(4999);
+    assert.equal(widget(), "¡ π ! Refined  Alt+Z undo");
     press("!");
     assert.equal(text(), "refilled!");
     assert.equal(widget(), "");
@@ -1345,7 +1345,7 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     assert.equal(text(), "original");
     command.finish(message("replacement"));
     await until(() => text() === "replacement");
-    assert.equal(widget(), "\\π/ Refined");
+    assert.equal(widget(), "¡ π ! Refined");
 
     await reload({});
     const pending = request();

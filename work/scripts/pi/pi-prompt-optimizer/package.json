@@ -1,6 +1,6 @@
 {
   "name": "pi-prompt-optimizer",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Optimize a draft in isolation and optionally hand it to Pi as steering or follow-up",
   "type": "module",
   "private": true,
@@ -20,8 +20,15 @@
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*"
   },
-  "keywords": ["pi-package", "pi", "extension", "prompt"],
+  "keywords": [
+    "pi-package",
+    "pi",
+    "extension",
+    "prompt"
+  ],
   "pi": {
-    "extensions": ["./extensions/index.ts"]
+    "extensions": [
+      "./extensions/index.ts"
+    ]
   }
 }
