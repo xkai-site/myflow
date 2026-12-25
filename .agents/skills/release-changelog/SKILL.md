@@ -1,46 +1,42 @@
 ---
 name: release-changelog
-description: Use this before releasing plugins under work/scripts/pi/, or when the user explicitly requests that the project Changelog be organized.
+description: Use before releasing a Pi plugin under work/scripts/pi/ or when the user explicitly asks to organize the project changelog. Group unreleased changes into user-facing release notes and explain breaking changes.
 ---
 
-## Writing Principles
+# 整理 Changelog
 
-1. 用户视角：记录用户能够感知的变化，而不是代码修改。
-2. 变化导向：以独立、有意义的行为变化为记录单位，而不是以 Commit 或文件为单位。
-3. 价值优先：只记录值得用户和维护者了解的变化，避免内部实现细节堆积。
-4. 准确完整：基于实际代码变化，不夸大功能；Breaking Changes 必须说明影响和迁移方式。
+对照实际改动，只记录值得用户或维护者了解的变化。每条聚焦一个行为，说明用户能做什么、哪里变了或需要采取什么操作。不要照抄提交信息、罗列文件或堆砌实现细节。
 
-## Changelog Structure
+## 选择分类
 
-Changelog.md结构示意：
+只保留有内容的分类。同一变化适合多个分类时，选最能说明其影响的一类，避免重复。
+
+- `New Features` 突出本版最值得关注的新能力，其他新增内容归入 `Added`。
+- `Breaking Changes` 写明受影响的用户或用法，并给出迁移步骤。
+- 其余变化按需归入 `Changed`、`Fixed`、`Security`、`Deprecated` 或 `Removed`。
+
+## 维护 Pi 插件的版本记录
+
+按[插件开发规范](../../../wiki/tech/pi-extension-development.md#维护-changelog)维护插件根目录的 `CHANGELOG.md`：
+
+- 日常变更写在 `[Unreleased]` 下，不补进旧版本。
+- 准备发布时，将本次交付的条目归到与 `package.json.version` 一致的版本下，保留空的 `[Unreleased]`。
+- 版本从新到旧排列。仅在发布日期已确认时使用 `## [X.Y.Z] - YYYY-MM-DD`，否则省略日期。
+
+归档示例：
+
 ```markdown
 # Changelog
 
-All notable changes to this project
-are documented in this file.
-
 ## [Unreleased]
 
-### New Features
-
-### Breaking Changes
+## [1.2.0]
 
 ### Added
 
-### Changed
+- 支持按插件名筛选更新记录。
 
 ### Fixed
 
-### Security
-
-### Deprecated
-
-### Removed
-
-## [x.y.z] - YYYY-MM-DD
-
-...
+- 切换插件后，不再显示上一个插件的更新记录。
 ```
-Attention:
-- Changelog分类并非完全互斥关系，仅保留有实际内容的分类
-- New Features:本版本最值得用户关注的新功能和能力，作为版本亮点

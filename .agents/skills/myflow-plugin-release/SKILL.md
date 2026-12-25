@@ -1,25 +1,52 @@
 ---
 name: myflow-plugin-release
-description: Use this to verify or prepare an independent release of plugins under work/scripts/pi/, integrate new plugins into the distribution, perform a release, or validate Git Package installation and upgrades. Do not use it when only writing commit messages, committing or pushing code, or organizing the Changelog.
+description: Use to verify, prepare, or publish a standalone MyFlow Pi plugin release from work/scripts/pi/, set up distribution for a new plugin, or validate Git Package installation and upgrades. Skip for commit messages, commits, pushes, or changelog edits alone.
 ---
 
 # MyFlow 插件发布
 
-`work/scripts/pi/<插件名>/` 是源码；同名公开仓库只接收发布，其 `main` 代表最近发布版，不代表 MyFlow 的开发进度。按用户请求选择以下目标，不把它们当作连续步骤。审核不改文件，准备版本不等于授权推送或发布。
+源码在 MyFlow 的 `work/scripts/pi/<插件名>/`。同名公开仓库只接收发布，其 `main` 指向最近发布版，不代表开发进度。
 
-## 判断能否发布，或准备版本
+只执行用户请求的任务，不自动进入下一阶段。
 
-- 核对候选提交实际交付的插件内容；已有发布版时，从上次发布记录的 MyFlow 源提交起比较目标插件目录。区分已进入远端 `main` 的内容和仍在本地的改动；工作树干净不代表没有待发布变化。
-- 核实分发仓库的版本标签。首发可沿用清单的稳定 `X.Y.Z`，后续版本须递增；查询失败不能当作首发。清单版本、已有锁文件和[本版更新说明](../../../wiki/tech/pi-extension-development.md#维护-changelog)须与实际交付一致。按[分发指南](../../../wiki/tech/pi-plugin-release.md#测试与发布)核对锁文件和发布模式的 Changelog 检查。
-- 只问「能否发布」：报告目标插件、候选版本和阻碍，到此为止。要求准备版本时才调整发布文件；已有合适版本就复用，不再加一。
+## 评估发布条件与准备版本
+
+- **评估**：只核对以下事项，报告目标插件、候选版本和阻碍，不改文件。
+- **准备**：按需调整发布文件，已有合适版本就复用。准备版本不代表获准推送或发布。
+
+1. **交付范围**：核对候选提交中的目标插件目录。若已有发布版，以上次发布记录的 MyFlow 源提交为基准，比较该目录的变化。区分已进入远端 `main` 的变更和本地改动。工作树干净不代表没有待发布的变更。
+2. **版本号**：查询分发仓库的版本标签。确认是首发后，可沿用 `package.json` 中的稳定版本 `X.Y.Z`；后续版本须递增。查询失败不能视为首发。
+3. **发布文件**：确认清单、已有锁文件和[本版更新说明](../../../wiki/tech/pi-extension-development.md#维护-changelog)与交付内容一致。按[分发指南](../../../wiki/tech/pi-plugin-release.md#测试与发布)检查锁文件，并用 `--release` 检查 Changelog。
 
 ## 发布指定插件
 
-目标插件、版本和交付范围明确且已获发布授权后，确认远端 MyFlow `main` 仍是预期源 SHA，按[分发指南](../../../wiki/tech/pi-plugin-release.md#测试与发布)触发[发布工作流](../../../.github/workflows/release-plugin.yml)。普通 CI 只测受影响的插件；按规则跳过不算失败，也不能作为该插件通过发布测试的证据。发布工作流必须对本次源 SHA 的目标插件重新测试，成功后才能分发。
+先明确目标插件、版本和交付范围。获准发布后，确认远端 MyFlow `main` 仍指向预期源 SHA，再按[分发指南](../../../wiki/tech/pi-plugin-release.md#测试与发布)触发[发布工作流](../../../.github/workflows/release-plugin.yml)。
 
-**完成证据：** 核对本次运行的插件和源 SHA，确认测试、发布均成功；用运行摘要中的分发 SHA 核实分发仓库的 `main` 与 `vX.Y.Z` 在发布时指向同一提交。在 `work/tasks/` 记录插件、版本、源 SHA、分发 SHA 和运行链接。失败或与预期不符时报告实际结果，不手推子树或标签补救。
+发布工作流须在 Windows、Ubuntu 和 macOS 上重新测试该源 SHA 的目标插件，全部通过后才能分发。普通 CI 只测试受影响的插件，按规则跳过不算失败。普通 CI 和独立的 macOS 检查都不能替代发布测试。
 
-## 仅在请求涉及以下目标时
+### 处理发布失败
 
-- **首次接入分发：** 按[插件开发约定](../../../wiki/tech/pi-extension-development.md#目录与职责)准备独立包，在发布工作流登记插件选项。分发会保留子目录历史，先确认历史可公开；创建公开仓库或扩大 Token 授权范围须单独获准，见[一次性授权](../../../wiki/tech/pi-plugin-release.md#一次性授权)。接入不等于首发。
-- **验收安装或升级：** 按[消费端指南](../../../wiki/tech/pi-plugin-release.md#远程机器安装与更新)使用干净的 Pi Profile。安装以目标提交实际加载为准，不以 `pi list` 为准；升级需有旧版基线，分别报告实际更新和通知展示结果。缺少基线就标为待验，不为验收制造新版本，也不因此把已成功的发布记为未完成。
+按[插件 CI 诊断流程](../myflow-plugin-ci/SKILL.md#诊断失败)区分调度失败和测试错误。不要手动推送子树或标签补救。
+
+核对原运行的源 SHA、`publish` 作业状态、分发仓库的 `main` 和目标标签：
+
+- **确认尚未分发**：仅在原发布授权仍有效且满足 [CI 重试条件](../myflow-plugin-ci/SKILL.md#重试条件)时，重试原运行。
+- **已分发**：核验发布结果，不再重试。
+- **状态不明或不一致**：停止并报告实际情况。
+
+### 核验发布结果
+
+1. 核对运行中的插件和源 SHA，确认测试和发布作业均成功。
+2. 用运行摘要中的分发 SHA 核实分发仓库的 `main` 和 `vX.Y.Z` 在发布时都指向该提交。
+3. 在 `work/tasks/` 记录插件、版本、源 SHA、分发 SHA 和运行链接。若发布失败或结果与预期不符，如实报告。
+
+## 首次接入分发
+
+按[插件开发约定](../../../wiki/tech/pi-extension-development.md#目录与职责)准备独立包，在发布和 macOS 兼容性工作流中登记插件选项。分发会保留插件子目录的提交历史，先确认这些历史可以公开。创建公开仓库或扩大 Token 授权范围须[单独获准](../../../wiki/tech/pi-plugin-release.md#一次性授权)。接入不代表获准首发。
+
+## 验收安装或升级
+
+按[消费端指南](../../../wiki/tech/pi-plugin-release.md#远程机器安装与更新)使用干净的 Pi Profile。
+
+- **安装**：确认 Pi 实际加载了目标提交的插件，不能只看 `pi list`。
+- **升级**：以旧版为基线，分别报告插件是否更新、通知是否显示。缺少基线时，只将升级标为待验证，不另发版本，也不改变发布成功的结论。
