@@ -32,14 +32,28 @@ pi install .
 
 ### 独立客户端：无需安装或启动 Pi CLI
 
-在源码目录使用 Node.js ≥ 22.19.0。只做认证时仅需安装 `standalone/` 的依赖：
+独立 CLI 的 npm 包位于 `standalone/`，不是插件根包。用 Node.js ≥ 22.19.0 在 `standalone/` 目录构建：
 
 ```sh
-npm ci --prefix standalone --omit=dev --ignore-scripts
-node standalone/cli.ts status
-node standalone/cli.ts login
-node standalone/cli.ts check
+npm ci --ignore-scripts
+npm pack
 ```
+
+`prepack` 编译 CLI、Worker 及其共享模块，并把 `models.jsonc` 和许可证复制到 `dist/`。把生成的 `.tgz` 复制到使用机器后安装，不需要源码、TypeScript 或全局 Pi。保留当前平台的可选原生依赖。
+
+```sh
+npm install -g --omit=dev --ignore-scripts ./image-standalone-0.1.0.tgz
+image status
+image login
+image check
+
+# 在目标项目中运行；每行都可使用独立进程。
+id=$(image request-id)
+image generate --request-id "$id" -- 一只水彩橘猫
+image status "$id"
+```
+
+`request-id` 只输出 ID。`generate` 复用下方 RPC 的模型和生成选项，按 shell 的 argv 解析；返回 `ID 状态`，`accepted` 不代表已生成。`status ID` 查询当前项目，成功时校验并输出图片路径。`submission_unknown` 或 `unreachable` 返回非零退出码，**不要据此自动换 ID 重试**。账户和后台状态均在 `~/.image/`，与 Pi Profile 隔离。
 
 - `login` 在交互终端显示一次性设备代码，按提示在浏览器完成授权，Ctrl+C 取消。仅支持允许设备代码登录的 ChatGPT 账户。已有账户需显式 `login --replace`；取消或登录失败不会先删除旧凭据。如果提示已保存但同步失败，请先重新查询。
 - `status` 只查询本地 OAuth 配置，不判断服务端是否撤销授权。`check` 解析请求凭据，临近过期时由 SDK 刷新并保存；不打印令牌、不请求图片，也不证明订阅有图片权限。若服务端拒绝刷新或图片请求返回 401，请重新登录。
@@ -95,7 +109,7 @@ RPC 以 `wan`、`wan-pro` 或旧清单里的相关自定义模型 key 开头时�
 | `/image --preview` | 在当前分支选择一张已保存的图片，校验后显示预览和原图链接，仅支持 TUI |
 | `/image --help`、`/image -h` | 用法、模型 key 与禁用状态 |
 | RPC `/image …` | 解析参数并返回受理号，不打开向导 |
-| RPC `/image request-id` | 在当前 Pi 进程为当前项目领取一个首次提交用的 ID |
+| RPC `/image request-id` | 为当前 Profile 和项目领取一个可跨进程首次提交的 ID |
 | `/image tasks`、`/image status ID` | 列出当前项目的任务，查询状态或取结果；首次取成品时在当前分支登记图片 |
 | `/image cancel ID` | 请求取消本机执行，不代表供应商已取消 |
 
@@ -122,7 +136,7 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 | `--complexity` | 仅两款 2.6 支持 `low`、`medium`、`high`，默认 `high`；控制布局规划，不是画质 |
 | `--format` | 两款 2.5 和两款 2.6 支持 `png`（默认）、`jpeg`、`webp`；其他模型拒绝显式参数；实验格式见下节 |
 | `--background` | 同上四款支持 `auto`（默认）、`opaque`、`transparent`；JPEG 与透明互斥 |
-| `--request-id ID` | 首次提交使用当前 Pi 进程签发的 ID；重传用原 ID 和相同参数，不用 RPC 外层请求 ID 去重 |
+| `--request-id ID` | 首次提交使用同一 Profile 和项目签发的 ID；重传用原 ID 和相同参数，不用 RPC 外层请求 ID 去重 |
 | `--image PATH` | 可重复，本地文件编辑，第一张为原图；不与附加图片混用；参考图合计不超过 48 MiB |
 | `--markup PATH` | 仅显式启用 Markup 的编辑任务；独立透明 PNG，不计入参考图，不可重复 |
 | `--` | 停止选项解析；提示词首词像模型 key 或选项时用于消歧 |
@@ -137,7 +151,7 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 {"id":"image-id","type":"prompt","message":"/image request-id"}
 ```
 
-保存通知 `Image request ID: ID` 中的 ID。在同一进程把下例的 `REQUEST_ID` 换成该 ID，再发送生成命令；若重传，仍用原 ID 和原命令。
+保存通知 `Image request ID: ID` 中的 ID。把下例的 `REQUEST_ID` 换成该 ID，在同一 Profile 和项目发送生成命令；若重传，仍用原 ID 和原命令。
 
 ```json
 {"id":"image-1","type":"prompt","message":"/image openai-flare-26 --request-id REQUEST_ID --quality high --complexity medium -- 一只水彩橘猫"}
@@ -148,7 +162,7 @@ TUI 编辑需在向导中填写本地参考图路径，每行一个，支持拖�
 
 - `response.id` 对应外层 RPC 请求；`response.success: true` 只表示 Pi 处理了命令。串行消费请求和通知，从 `type: "extension_ui_request"`、`method: "notify"` 的 `Image task accepted: ID` 取任务号，再发 `/image status ID`。通知无需回复，通知 `id` 不是外层请求 ID。
 - `accepted`、`submitting`、`cancel_requested` 和 `unreachable` 需要继续查询。`unreachable` 表示暂未联系到执行端且锁仍被占用，不表示任务终止。状态通知以 `Saved 1 image(s):` 开头时返回校验后的绝对路径和 `file:///…`；文件在 **Pi 所在机器**，不是公网下载地址。命令不运行 LLM，不等待 `agent_end`。
-- 自动化应先发送 `/image request-id`，从通知 `Image request ID: ID` 取出并保存 ID，再在同一 Pi 进程、同一项目提交 `/image <model-key> --request-id ID -- <prompt>`。不要自行生成 ID；尚未使用的 ID 不跨进程或重载保留。
+- 自动化应先领取并保存 ID，再在同一 Profile、同一项目提交 `/image <model-key> --request-id ID -- <prompt>`。未用 ID 可跨进程和重载保留七天，每个 Profile 最多 512 个。签发记录位于 `<Profile>/pi-image-background/reservations/`，绑定 ID、Profile 和工作目录的真实路径。首次提交在启动 Worker 前一次性消耗记录；不要自行生成 ID，或将旧备份覆盖到在用的状态目录。
 - 回执丢失时先用 `/image status ID` 查询同一 Profile 和项目。重传只用原 ID、原模型和原参数；已有记录只返回原任务，参数冲突会拒绝。若已尝试发送但找不到回执，重传也可能被安全拒绝（例如断电后任务记录丢失）；请检查供应商和本地文件，不要换 ID 自动重发。超过七天的 ID 不会启动任务。
 
 插件自带短时执行进程。每个 Profile 同时只接受一个图片任务，收尾前不释放锁，忙碌时拒绝新任务。执行超时为 300 秒，取消不撤回服务商已经收到的请求。已受理任务可跨 Pi 退出、切换或重载继续执行；执行端退出或机器重启后只查本地状态，不自动重放。`submission_unknown` 不证明未发送；已落盘而状态未提交时，查询会提示检查匹配任务 ID 的文件。去重不是服务商的幂等保证；请勿清理在途或结果不明的记录。升级或回退前用 `tasks` 确认无在途任务。
@@ -212,7 +226,7 @@ npm test
 npm run test:host
 ```
 
-`npm test` 只运行单元测试；宿主回归另跑 `npm run test:host`。独立认证另用 `npm ci --prefix standalone --ignore-scripts` 安装含开发工具的依赖，再运行 `npm run --prefix standalone typecheck` 和 `npm test --prefix standalone`。独立测试使用真实 SDK 与临时用户目录，模拟 OAuth HTTP 响应，验证首次登录、跨进程复用和刷新、取消、释放和来源隔离，不验证真实账户。
+`npm test` 只运行单元测试；宿主回归另跑 `npm run test:host`。独立 CLI 另用 `npm ci --prefix standalone --ignore-scripts` 安装含开发工具的依赖，再运行 `npm run --prefix standalone typecheck` 和 `npm test --prefix standalone`。独立测试使用真实 SDK 和模拟 OAuth 响应验证登录、刷新、取消与来源隔离。分发测试执行 `npm pack`，在仓库外的临时目录只安装生产依赖，通过实际安装入口和回环 HTTPS 服务验证跨进程签发、并发提交、生成落盘、响应中断和回执丢失；npm 缓存不完整时安装需要访问注册表。
 
 测试只使用假凭据、Mock 或回环服务，不依赖登录状态、账户或真实 Codex 服务。覆盖配置/认证、请求映射、格式和文件安全、实验门禁、SSE，以及原生 TUI、历史链接与预览降级。TUI 回归包含任务失败、提交结果不明、执行端暂不可达及查询或取消失败时的提示。独立进程测试覆盖 Pi 退出后继续、同 ID 重传、IPC 或磁盘回执丢失、控制端探测超时、读取响应体挂起时取消、迟到授权、同长度文件替换与发布失败；另用真实回环 CONNECT 检查代理路由，并验证非法授权头和 POSIX Markup FIFO 不发送生成请求。
 宿主测试使用完整的已安装 Pi 1.11.0 SDK 及依赖；`test/sdk.ts` 依次检查脚本位置参数、`PI_SDK`、本地可解析包、Pi 托管安装和 PATH，不下载 SDK。特殊安装可用 `$env:PI_SDK` 指定 `dist/index.js` 绝对路径或 file URL。

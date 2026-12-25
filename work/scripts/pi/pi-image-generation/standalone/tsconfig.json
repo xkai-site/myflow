@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmitOnError": true,
+    "erasableSyntaxOnly": true,
+    "rewriteRelativeImportExtensions": true,
+    "rootDir": "..",
+    "outDir": "dist",
+    "paths": {
+      "jsonc-parser": ["./node_modules/jsonc-parser/lib/umd/main.d.ts"],
+      "saxes": ["./node_modules/saxes/saxes.d.ts"],
+      "sharp": ["./node_modules/sharp/dist/index.d.mts"],
+      "undici": ["./node_modules/undici/index.d.ts"]
+    }
+  },
+  "files": ["cli.ts", "../src/background/entry.ts"]
+}

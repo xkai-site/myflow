@@ -1,17 +1,32 @@
 {
-  "name": "image-standalone-auth",
-  "private": true,
+  "name": "image-standalone",
+  "version": "0.1.0",
+  "description": "Standalone image generation CLI with isolated Codex OAuth storage",
+  "license": "MIT",
   "type": "module",
+  "bin": {
+    "image": "dist/standalone/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
   "engines": {
     "node": ">=22.19.0"
   },
   "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && node -e \"const fs = require('node:fs'); for (const file of ['models.jsonc', 'LICENSE']) fs.copyFileSync('../' + file, 'dist/' + file)\"",
+    "prepack": "npm run build",
     "test": "node --test test/*.test.ts",
-    "typecheck": "tsc --noEmit --strict --skipLibCheck --target es2024 --module nodenext --allowImportingTsExtensions --erasableSyntaxOnly auth.ts cli.ts test/auth.test.ts test/cli.ts"
+    "typecheck": "tsc --noEmit --project tsconfig.test.json"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.11.0",
-    "proper-lockfile": "4.1.2"
+    "fs-native-extensions": "1.6.0",
+    "jsonc-parser": "3.3.1",
+    "proper-lockfile": "4.1.2",
+    "saxes": "6.0.0",
+    "sharp": "0.35.5",
+    "undici": "8.12.4"
   },
   "devDependencies": {
     "@types/node": "24.19.4",

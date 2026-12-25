@@ -64,7 +64,7 @@ Pi 本地安装引用该源码目录，后续加载仍需保留此路径。本�
 
 执行 `npm run typecheck` 做严格静态检查，覆盖入口、源码及 `test/`，不生成文件。复用 `PI_SDK` 对应的宿主声明和 `@types/node@24`，并使用宿主安装中的 TypeScript 5.9.3（或通过 `PI_TSC` 指向已有的 `typescript/bin/tsc`）。如需重现基线，可运行 `npm install --prefix <宿主目录> @earendil-works/pi-coding-agent@1.11.0 typescript@5.9.3 @types/node@24`；要测试另一版本，在另一个目录安装对应版本并重设 `PI_SDK` / `PI_TSC`。
 
-普通 CI 使用锁定的 Pi 宿主，在 Windows、Linux、macOS 运行插件测试及类型检查，在 Linux 额外用 Node.js 24.5.0 跑单元测试。独立的 [Usage 最新稳定版兼容性检查](https://github.com/xkai-site/myflow/actions/workflows/usage-pi-compatibility.yml) 每周在 Ubuntu 上测试 npm `latest`，也可手动运行；结果摘要记录实际版本和各项结果，不改普通 CI 宿主锁。通过启动检查不代表已完成兼容性实测；其他版本或环境不能仅凭版本一致宣称兼容。
+普通 CI 使用锁定的 Pi 宿主，在 Windows 和 Ubuntu 上运行插件测试及类型检查，发布前还会在 macOS 上运行相同检查。Ubuntu 额外用 Node.js 24.5.0 跑单元测试。独立的 [Usage 最新稳定版兼容性检查](https://github.com/xkai-site/myflow/actions/workflows/usage-pi-compatibility.yml) 每周在 Ubuntu 上测试 npm `latest`，也可手动运行；结果摘要记录实际版本和各项结果，不改普通 CI 宿主锁。通过启动检查不代表已完成兼容性实测；其他版本或环境不能仅凭版本一致宣称兼容。
 
 ## 许可证
 

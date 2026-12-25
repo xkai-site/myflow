@@ -1,10 +1,6 @@
 import { assertModelEnabled, isRetiredSelector, normalizeNativeOutput, normalizeModelSize, sizeForOutput, type ImageConfig, type ImageModelConfig, type ImageProviderConfig } from "./model-config.ts";
 import type { ParsedImageCommand, ResolvedImageCommand } from "./types.ts";
 
-interface Token {
-	value: string;
-}
-
 export function isImageCommand(text: string): boolean {
 	return text === "/image" || text.startsWith("/image ") || text.startsWith("/image\t");
 }
@@ -14,9 +10,13 @@ export function parseImageCommand(text: string, config: ImageConfig): ParsedImag
 		throw new Error("Command must start with /image");
 	}
 
-	const tokens = tokenize(text.slice("/image".length).trim());
+	return parseImageArgs(tokenize(text.slice("/image".length).trim()), config);
+}
+
+// CLI 的 argv 已经由 shell 分词，不要再次解释路径、引号或反斜杠。
+export function parseImageArgs(tokens: readonly string[], config: ImageConfig): ParsedImageCommand {
 	// An unknown first word is normally a prompt for the default model. Never reroute an old selector.
-	if (tokens.length && isRetiredSelector(tokens[0].value, config)) {
+	if (tokens.length && isRetiredSelector(tokens[0], config)) {
 		throw new Error("This image model has been retired. Choose a model from /image --help, or use /image -- <prompt> for literal text. No request sent.");
 	}
 	let modelKey: string | undefined;
@@ -34,7 +34,7 @@ export function parseImageCommand(text: string, config: ImageConfig): ParsedImag
 	let parseOptions = true;
 
 	for (let index = 0; index < tokens.length; index++) {
-		const token = tokens[index].value;
+		const token = tokens[index];
 		if (index === 0 && config.models.some((model) => model.key === token)) {
 			modelKey = token;
 			continue;
@@ -55,7 +55,7 @@ export function parseImageCommand(text: string, config: ImageConfig): ParsedImag
 		const flag = token.split("=", 1)[0];
 		const takeValue = (requirement = "a value"): string => {
 			const separate = token === flag;
-			const value = separate ? tokens[index + 1]?.value : token.slice(flag.length + 1);
+			const value = separate ? tokens[index + 1] : token.slice(flag.length + 1);
 			if (!value?.trim() || value.startsWith("--") || (separate && value === "-h")) {
 				throw new Error(`${flag} requires ${requirement}`);
 			}
@@ -184,8 +184,8 @@ export function usageText(config?: ImageConfig): string {
 	].join("\n");
 }
 
-function tokenize(input: string): Token[] {
-	const tokens: Token[] = [];
+function tokenize(input: string): string[] {
+	const tokens: string[] = [];
 	let value = "";
 	let quote: '"' | "'" | undefined;
 	let escaping = false;
@@ -216,7 +216,7 @@ function tokenize(input: string): Token[] {
 		}
 		if (/\s/.test(character)) {
 			if (active) {
-				tokens.push({ value });
+				tokens.push(value);
 				value = "";
 				active = false;
 			}
@@ -228,6 +228,6 @@ function tokenize(input: string): Token[] {
 
 	if (escaping) throw new Error("Command ends with an incomplete escape");
 	if (quote) throw new Error("Command contains an unterminated quote");
-	if (active) tokens.push({ value });
+	if (active) tokens.push(value);
 	return tokens;
 }

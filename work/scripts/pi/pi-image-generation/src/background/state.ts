@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { isImageTaskId, MAX_PACKET_BYTES, RETENTION_MS, timestampOf, type Endpoint, type TaskRecord } from "./protocol.ts";
+import { digest, isImageTaskId, MAX_PACKET_BYTES, MAX_TASKS, newImageTaskId, RETENTION_MS, timestampOf, type Endpoint, type TaskRecord } from "./protocol.ts";
 
 const require = createRequire(import.meta.url);
 export const stateDir = (agent: string) => path.join(agent, "pi-image-background");
@@ -43,25 +43,84 @@ export async function tryLock(root: string): Promise<(() => Promise<void>) | und
 	await file.close();
 }
 
+const privateFlags = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
 /** Read through the same checked descriptor and permit one byte to detect growth. */
+async function readChecked(file: FileHandle, limit: number): Promise<Buffer> {
+	const info = await file.stat();
+	if (!info.isFile() || info.nlink > 1 || info.size > limit ||
+		(process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))) throw new Error("Invalid image task file");
+	const buffer = Buffer.alloc(info.size + 1);
+	let count = 0;
+	while (count < buffer.length) {
+		const { bytesRead } = await file.read(buffer, count, buffer.length - count, null);
+		if (!bytesRead) break;
+		count += bytesRead;
+	}
+	if (count !== info.size) throw new Error("Image task file changed while reading");
+	return buffer.subarray(0, count);
+}
+
 export async function readPrivate(name: string, limit: number): Promise<Buffer | undefined> {
 	try {
-		const file = await open(name, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-		try {
-			const info = await file.stat();
-			if (!info.isFile() || info.nlink > 1 || info.size > limit ||
-				(process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))) throw new Error("Invalid image task file");
-			const buffer = Buffer.alloc(info.size + 1);
-			let count = 0;
-			while (count < buffer.length) {
-				const { bytesRead } = await file.read(buffer, count, buffer.length - count, null);
-				if (!bytesRead) break;
-				count += bytesRead;
-			}
-			if (count !== info.size) throw new Error("Image task file changed while reading");
-			return buffer.subarray(0, count);
-		} finally { await file.close(); }
+		const file = await open(name, constants.O_RDONLY | privateFlags);
+		try { return await readChecked(file, limit); }
+		finally { await file.close(); }
 	} catch (error) { if (!missing(error)) throw error; }
+}
+
+// 签发和首次领取只占用短锁，不与执行中的任务争用 Profile 执行锁。
+async function withReservations<T>(profile: string, run: (dir: string) => Promise<T>): Promise<T> {
+	const root = stateDir(profile);
+	const dir = path.join(root, "reservations");
+	await privateDir(root, true);
+	await privateDir(dir, true);
+	for (let attempt = 0; attempt < 50; attempt++) {
+		const release = await tryLock(dir);
+		if (release) {
+			try { return await run(dir); }
+			finally { await release(); }
+		}
+		await sleep(20);
+	}
+	throw new Error("Image request ID store is busy; check task status before retrying with the same ID");
+}
+
+export function reserveTaskId(profile: string, cwd: string): Promise<string> {
+	return withReservations(profile, async dir => {
+		const now = Date.now();
+		let retained = 0;
+		for (const id of await readdir(dir)) {
+			if (!isImageTaskId(id)) continue;
+			if (now - timestampOf(id) > RETENTION_MS) await rm(path.join(dir, id));
+			else retained++;
+		}
+		if (retained >= MAX_TASKS) throw new Error("Too many unused image request IDs");
+		const id = newImageTaskId(now);
+		await writeFile(path.join(dir, id), digest([id, profile, cwd]), { flag: "wx", mode: 0o600, flush: true });
+		return id;
+	});
+}
+
+export function consumeTaskId(profile: string, cwd: string, id: string): Promise<boolean> {
+	if (!isImageTaskId(id)) throw new Error("Invalid image task ID");
+	return withReservations(profile, async dir => {
+		const name = path.join(dir, id);
+		const file = await open(name, constants.O_RDWR | privateFlags).catch(error => {
+			if (!missing(error)) throw error;
+		});
+		if (!file) return false;
+		try {
+			const expected = digest([id, profile, cwd]);
+			if ((await readChecked(file, expected.length)).toString() !== expected) return false;
+			// 必须先在原文件上持久化失效，再启动 Worker。即使断电回滚了目录删除、
+			// 且任务回执丢失，恢复出来的空文件也不能授权第二次提交。
+			await file.truncate(0);
+			await file.sync();
+		} finally { await file.close(); }
+		await rm(name);
+		return true;
+	});
 }
 
 async function writeJson(name: string, value: unknown): Promise<void> {

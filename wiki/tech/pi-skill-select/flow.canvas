@@ -1,0 +1,21 @@
+{
+	"nodes":[
+		{"id":"3c09c515c1d95140","type":"group","x":-140,"y":-20,"width":290,"height":460,"color":"5","label":"skill-select"},
+		{"id":"2e475f2d8c9a1e06","type":"file","file":"myflow/wiki/tech/pi-skill-select/image/Pasted image 20261224112615.png","x":-600,"y":25,"width":400,"height":133},
+		{"id":"1c38cbdc7a4df57c","type":"text","text":"Task","x":-125,"y":-280,"width":250,"height":60,"color":"4"},
+		{"id":"622f4647639ea79a","type":"text","text":"KeyWord","x":-125,"y":-160,"width":250,"height":60,"color":"6"},
+		{"id":"88d8655d647353b2","type":"text","text":"order","x":-120,"y":240,"width":250,"height":60},
+		{"id":"8b99ede5ca8d9d04","type":"text","text":"get_skills","x":-120,"y":0,"width":250,"height":60},
+		{"id":"3d1dac9506e2f69e","type":"text","text":"match","x":-120,"y":120,"width":250,"height":60},
+		{"id":"b652da675fbdb950","type":"file","file":"myflow/wiki/tech/pi-skill-select/Skill 可见性.md","x":-730,"y":-420,"width":530,"height":385,"color":"4"},
+		{"id":"50f5e4f354705e42","type":"file","file":"myflow/wiki/tech/pi-skill-select/Skill 检索与读取记录.md","x":-730,"y":225,"width":530,"height":445,"color":"3"},
+		{"id":"92e1c5d3a7fdbb4f","type":"file","file":"myflow/wiki/tech/pi-skill-select/Skill 检索与排序.md","x":210,"y":-420,"width":650,"height":1090,"color":"5"},
+		{"id":"f6875ee735df3e94","type":"text","text":"results","x":-120,"y":360,"width":250,"height":60},
+		{"id":"4331eab982b7a1dc","type":"text","text":"Decide Use","x":-120,"y":520,"width":250,"height":60,"color":"6"}
+	],
+	"edges":[
+		{"id":"beed95c661f567c3","fromNode":"1c38cbdc7a4df57c","fromSide":"bottom","toNode":"622f4647639ea79a","toSide":"top"},
+		{"id":"7a537fd4e3e405f6","fromNode":"3c09c515c1d95140","fromSide":"bottom","toNode":"4331eab982b7a1dc","toSide":"top"},
+		{"id":"4c23bdb94054e14d","fromNode":"622f4647639ea79a","fromSide":"bottom","toNode":"3c09c515c1d95140","toSide":"top"}
+	]
+}

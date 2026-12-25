@@ -1,9 +1,10 @@
-import { lstat, mkdir } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { CredentialSynchronizationError, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import lockfile from "proper-lockfile";
 import { resolveImageAuth, type ImageAccount, type ResolvedImageAuth } from "../src/credentials.ts";
+import { privateDir } from "../src/background/state.ts";
 
 const account: ImageAccount = { auth: { type: "provider", providerId: "openai-codex" } };
 const id = account.auth.providerId;
@@ -21,18 +22,19 @@ export interface ImageAuthClient {
 	dispose(): Promise<void>;
 }
 
+export async function imageProfile(): Promise<string> {
+	const dir = join(homedir(), ".image");
+	await privateDir(dir, true);
+	return dir;
+}
+
 // SDK 只在新建时设置权限。不要沿链接写入其他账户库，也不要沿用公开可读的文件。
-async function checkStorage(dir: string, authPath: string) {
-	await mkdir(dir, { recursive: true, mode: 0o700 });
-	const directory = await lstat(dir);
+async function checkStorage(authPath: string) {
 	const file = await lstat(authPath).catch(error => {
 		if (error.code !== "ENOENT") throw error;
 	});
-	if (!directory.isDirectory() || (file && (!file.isFile() || file.nlink !== 1))) throw new Error("Invalid storage");
-	for (const info of [directory, file]) {
-		if (info && process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0)) {
-			throw new Error("Insecure storage");
-		}
+	if (file && (!file.isFile() || file.nlink !== 1 || (process.getuid && (file.uid !== process.getuid() || (file.mode & 0o077) !== 0)))) {
+		throw new Error("Invalid storage");
 	}
 }
 
@@ -59,6 +61,7 @@ async function loginDevice(runtime: ModelRuntime, signal: AbortSignal, options: 
 		});
 	} catch (error) {
 		// SDK 的同步错误本身携带完整凭据，不能透传或作为 cause。
+		const { CredentialSynchronizationError } = await import("@earendil-works/pi-coding-agent");
 		if (error instanceof CredentialSynchronizationError) throw new Error("登录凭据已保存，但状态同步失败。请重新查询账户。");
 		checkCancelled(signal);
 		throw new Error("独立图片账户登录失败，请检查设备代码登录权限、网络和本地凭据文件。");
@@ -66,11 +69,13 @@ async function loginDevice(runtime: ModelRuntime, signal: AbortSignal, options: 
 }
 
 export async function createImageAuth(): Promise<ImageAuthClient> {
-	const dir = join(homedir(), ".image");
-	const authPath = join(dir, "auth.json");
+	const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
+	let dir: string;
 	let runtime: ModelRuntime;
 	try {
-		await checkStorage(dir, authPath);
+		dir = await imageProfile();
+		const authPath = join(dir, "auth.json");
+		await checkStorage(authPath);
 		runtime = await ModelRuntime.create({ authPath, modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
 	} catch {
 		throw new Error("无法打开独立图片账户，请检查 ~/.image 目录和 auth.json 的权限。");

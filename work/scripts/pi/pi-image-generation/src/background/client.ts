@@ -7,11 +7,13 @@ import { fileURLToPath } from "node:url";
 import type { ResolvedImageAuth } from "../credentials.ts";
 import { matchesResultType, readCheckedImage } from "../result-file.ts";
 import type { InputImage, ResolvedImageCommand, SavedImage } from "../types.ts";
-import { active, configDigest, digest, isImageTaskId, MAX_PACKET_BYTES, MAX_TASK_REFERENCE_BYTES, MAX_TASKS, newImageTaskId, PROTOCOL, RETENTION_MS, START_TIMEOUT_MS,
+import { active, configDigest, digest, isImageTaskId, MAX_PACKET_BYTES, MAX_TASK_REFERENCE_BYTES, newImageTaskId, PROTOCOL, RETENTION_MS, START_TIMEOUT_MS,
 	timestampOf, type ChildMessage, type Endpoint, type ParentMessage, type Submission, type TaskRecord, type TaskStatus } from "./protocol.ts";
-import { attachmentPath, missing, readEndpoint, readTask, stateDir, taskIds, tryLock } from "./state.ts";
+import { attachmentPath, consumeTaskId, missing, readEndpoint, readTask, reserveTaskId, stateDir, taskIds, tryLock } from "./state.ts";
 
-const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));
+// Pi 加载源码，npm 独立包运行编译后的 JS；入口与客户端始终同目录、同扩展名。
+const { dir, ext } = path.parse(fileURLToPath(import.meta.url));
+const entry = path.join(dir, `entry${ext}`);
 const ENV = /^(path|systemroot|windir|temp|tmp|tmpdir|home|userprofile|appdata|localappdata|tz|node_extra_ca_certs|ssl_cert_file|ssl_cert_dir)$/iu;
 // Pi applies httpProxy settings before loading extensions and captures proxy addresses
 // when configuring its dispatcher. NO_PROXY is live; hand off its value at submission.
@@ -19,22 +21,17 @@ const proxyAddresses = {
 	HTTP_PROXY: process.env.http_proxy ?? process.env.HTTP_PROXY,
 	HTTPS_PROXY: process.env.https_proxy ?? process.env.HTTPS_PROXY,
 };
-const issued = new Map<string, { profile: string; cwd: string }>();
 
 export async function issueImageTaskId(agent: string, cwd: string): Promise<string> {
 	const [profile, project] = await Promise.all([realpath(agent), realpath(cwd)]);
-	const now = Date.now();
-	for (const id of issued.keys()) if (now - timestampOf(id) > RETENTION_MS) issued.delete(id);
-	if (issued.size >= MAX_TASKS) throw new Error("Too many unused image request IDs");
-	const id = newImageTaskId(now);
-	issued.set(id, { profile, cwd: project });
-	return id;
+	return reserveTaskId(profile, project);
 }
 
 export async function submitImageTask(agent: string, cwd: string, command: ResolvedImageCommand, images: readonly InputImage[],
-	authorize: () => Promise<ResolvedImageAuth>, requestId?: string, signal?: AbortSignal, cancel?: AbortSignal): Promise<TaskStatus> {
+	authorize: () => Promise<ResolvedImageAuth>, requestId = command.requestId, signal?: AbortSignal, cancel?: AbortSignal): Promise<TaskStatus> {
 	const handoff = signal && cancel ? AbortSignal.any([signal, cancel]) : signal ?? cancel;
 	handoff?.throwIfAborted();
+	if (command.requestId !== undefined && requestId !== command.requestId) throw new Error("Conflicting image request IDs");
 	const id = requestId ?? newImageTaskId();
 	if (!isImageTaskId(id)) throw new Error("Invalid --request-id; use /image request-id to obtain one");
 	const { modelConfig, providerConfig: _providerConfig, provider: _provider, model: _model, markup, requestId: _requestId, ...parameters } = command;
@@ -52,22 +49,24 @@ export async function submitImageTask(agent: string, cwd: string, command: Resol
 	if (Buffer.byteLength(JSON.stringify(submission)) > MAX_PACKET_BYTES) throw new Error("Image command exceeds the local request size limit");
 	const profile = await realpath(agent);
 	const root = stateDir(profile);
+	const replay = (record: TaskRecord) => {
+		if (record.cwd !== submission.cwd || record.intent !== digest(submission)) throw new Error("Image request ID conflicts with a previous submission");
+		return project(root, record);
+	};
 	const previous = await readTask(root, id);
-	if (previous) {
-		if (previous.intent !== digest(submission)) throw new Error("Image request ID conflicts with a previous submission");
-		return await project(root, previous);
+	if (previous) return replay(previous);
+	handoff?.throwIfAborted();
+	if (Date.now() - timestampOf(id) > RETENTION_MS) throw new Error("Image request ID is expired");
+	const live = await ready(root);
+	if (live && live.endpoint.taskId !== id) throw new Error("此 Profile 已有图片任务，底层执行完全结束前不会接受新任务。请用 /image tasks 查询。");
+	handoff?.throwIfAborted();
+	if (live || (requestId !== undefined && !await consumeTaskId(profile, submission.cwd, id))) {
+		// A competing controller may have received the receipt since our first read.
+		const latest = await readTask(root, id);
+		if (latest) return replay(latest);
+		throw missingReceipt(id);
 	}
 	handoff?.throwIfAborted();
-	if (requestId !== undefined) {
-		if (Date.now() - timestampOf(id) > RETENTION_MS) throw new Error("Image request ID is expired");
-		const reservation = issued.get(id);
-		if (reservation?.profile !== profile || reservation.cwd !== submission.cwd) throw missingReceipt(id);
-	}
-	if (await ready(root)) throw new Error("此 Profile 已有图片任务，底层执行完全结束前不会接受新任务。请用 /image tasks 查询。");
-	handoff?.throwIfAborted();
-	// An atomic rename need not survive power loss. Only a fresh, single-use reservation
-	// from this process can start an explicit ID without a receipt, even across restarts.
-	if (requestId !== undefined && !issued.delete(id)) throw missingReceipt(id);
 	const env = {
 		...Object.fromEntries(Object.entries(process.env).filter(([key]) => ENV.test(key))),
 		...proxyAddresses,

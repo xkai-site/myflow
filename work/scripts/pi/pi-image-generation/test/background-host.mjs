@@ -137,12 +137,15 @@ await test("Pi TUI waits for the standalone worker and publishes once; RPC repla
 		assert.equal(changed.entries.length, 0);
 	}
 
-	const first = await f.pi("rpc", "/image request-id",
-		"/image openai --quality --request-id {issued-id} --quality high -- replay-fixture",
-		"/image openai --request-id {issued-id} --quality high -- replay-fixture");
-	assert.match(first.notices[1], /--quality requires a value/u);
-	const stable = accepted(first.notices[2]);
-	assert.equal(first.notices[0], `Image request ID: ${stable}`);
+	const issued = await f.pi("rpc", "/image request-id");
+	const idText = issued.notices[0].split(" ").at(-1);
+	const first = await f.pi("rpc",
+		`/image openai --quality --request-id ${idText} --quality high -- replay-fixture`,
+		`/image openai --request-id ${idText} --quality high -- replay-fixture`);
+	assert.notEqual(first.pid, issued.pid);
+	assert.match(first.notices[0], /--quality requires a value/u);
+	const stable = accepted(first.notices[1]);
+	assert.equal(issued.notices[0], `Image request ID: ${stable}`);
 	await f.phase(stable, "succeeded");
 	const retry = await f.pi("rpc", `/image openai --request-id ${stable} --quality high -- replay-fixture`,
 		`/image openai --request-id ${stable} --quality high -- another-intent`);

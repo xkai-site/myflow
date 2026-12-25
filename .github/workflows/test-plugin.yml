@@ -7,7 +7,7 @@ on:
         required: true
         type: string
       release:
-        description: Enable strict release validation
+        description: Include macOS and enable strict release validation
         required: false
         type: boolean
         default: false
@@ -21,7 +21,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-24.04, macos-15]
+        os: >-
+          ${{ fromJSON(inputs.release
+            && '["windows-2025", "ubuntu-24.04", "macos-15"]'
+            || '["windows-2025", "ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -104,7 +107,7 @@ jobs:
       - name: Run plugin tests
         run: npm test
 
-      - name: Test standalone image authentication with its own SDK
+      - name: Test standalone image authentication and installed CLI tarball
         if: inputs.plugin == 'pi-image-generation'
         run: |
           npm ci --prefix standalone --ignore-scripts --allow-remote=none --no-audit --no-fund

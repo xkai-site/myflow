@@ -1,0 +1,30 @@
+{
+	"nodes":[
+		{"id":"A","type":"text","text":"Controller","x":0,"y":0,"width":200,"height":60},
+		{"id":"B","type":"text","text":"Task Manager","x":340,"y":0,"width":200,"height":60},
+		{"id":"C","type":"text","text":"Image Adapter","x":680,"y":0,"width":200,"height":60},
+		{"id":"D","type":"text","text":"Provider","x":1120,"y":0,"width":200,"height":60},
+		{"id":"E","type":"text","text":"Artifact","x":1120,"y":160,"width":200,"height":60},
+		{"id":"F","type":"text","text":"Auth Manager","x":340,"y":380,"width":200,"height":60},
+		{"id":"G","type":"text","text":"Credential Store","x":680,"y":300,"width":200,"height":60},
+		{"id":"H","type":"text","text":"Auth Provider","x":680,"y":460,"width":200,"height":60}
+	],
+	"edges":[
+		{"id":"AB","fromNode":"A","fromSide":"right","toNode":"B","toSide":"left","label":"IPC"},
+		{"id":"BC","fromNode":"B","fromSide":"right","toNode":"C","toSide":"left"},
+		{"id":"CD","fromNode":"C","fromSide":"right","fromEnd":"arrow","toNode":"D","toSide":"left","toEnd":"arrow","label":"Request / Result"},
+		{"id":"CE","fromNode":"C","fromSide":"right","toNode":"E","toSide":"left"},
+		{
+			"id":"BE",
+			"fromNode":"B",
+			"fromSide":"bottom",
+			"toNode":"E",
+			"toSide":"bottom",
+			"label":"ref",
+			"styleAttributes":{"path":"short-dashed"}
+		},
+		{"id":"AF","fromNode":"A","fromSide":"bottom","toNode":"F","toSide":"left","label":"Authorize"},
+		{"id":"FG","fromNode":"F","fromSide":"right","toNode":"G","toSide":"left"},
+		{"id":"FH","fromNode":"F","fromSide":"right","toNode":"H","toSide":"left"}
+	]
+}
