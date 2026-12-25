@@ -217,7 +217,7 @@ export function checkImageResult(record: Pick<TaskRecord, "cwd" | "id">, output:
 		/[\u0000-\u001f\u007f-\u009f]/u.test(output.path)) throw new Error("Invalid image result path");
 	try {
 		if (!Number.isSafeInteger(output.bytes) || !matchesResultType(output.path, output.mimeType, output.kind)) throw new Error("stored image metadata mismatch");
-		readCheckedImage(output.path, output.mimeType, output.bytes);
+		readCheckedImage(output.path, output.mimeType, output.bytes, output.sha256);
 	} catch {
 		throw new Error("图片结果文件已丢失或变更；不要自动重发任务。");
 	}

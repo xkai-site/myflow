@@ -51,5 +51,12 @@ export interface ImageTransportOptions {
 	fetch?: typeof globalThis.fetch;
 	onDiagnostic?: DiagnosticWriter;
 }
-export interface SavedImage { path: string; mimeType: string; bytes: number; kind?: "animation" | "vector" }
+export interface SavedImage {
+	path: string;
+	mimeType: string;
+	bytes: number;
+	kind?: "animation" | "vector";
+	/** Absent in receipts written before artifact integrity checks. */
+	sha256?: string;
+}
 export interface GenerationOutcome { entries: SavedImage[]; texts: string[] }

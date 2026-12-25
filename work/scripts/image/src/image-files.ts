@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -199,7 +199,11 @@ export async function saveGeneratedImages(
 				await rm(temporaryPath, { force: true }).catch(() => undefined);
 				throw error;
 			}
-			saved.push({ path: finalPath, mimeType: decoded.mimeType, bytes: decoded.bytes.length, ...(decoded.kind ? { kind: decoded.kind } : {}) });
+			saved.push({
+				path: finalPath, mimeType: decoded.mimeType, bytes: decoded.bytes.length,
+				sha256: createHash("sha256").update(decoded.bytes).digest("hex"),
+				...(decoded.kind ? { kind: decoded.kind } : {}),
+			});
 			// Cancellation can arrive while rename is in flight, including on the last image.
 			signal?.throwIfAborted();
 		}

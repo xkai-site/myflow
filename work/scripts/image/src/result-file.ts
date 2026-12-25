@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats } from "node:fs";
 import { validateAnimatedGif, type GifMetadata } from "./gif.ts";
 import { SVG_MAX_BYTES, validateStaticSvg } from "./svg.ts";
@@ -36,7 +37,7 @@ function readImageBytes(fd: number, size: number): Buffer {
 	return buffer.subarray(0, count);
 }
 
-export function readCheckedImage(filePath: string, mimeType: string, expectedBytes: number): { bytes: Buffer; gif?: GifMetadata } {
+export function readCheckedImage(filePath: string, mimeType: string, expectedBytes: number, expectedSha256?: string): { bytes: Buffer; gif?: GifMetadata } {
 	const output = path.dirname(filePath), root = path.dirname(path.dirname(output));
 	if (!samePath(output, path.join(root, ".pi", "generated-images"))) throw new Error("stored image directory mismatch");
 	// Mirror the writer's project/.pi/generated-images layout. Ancestors of the
@@ -66,6 +67,9 @@ export function readCheckedImage(filePath: string, mimeType: string, expectedByt
 		if (mimeType === "image/svg+xml") validateStaticSvg(bytes);
 		else if (mimeType === "image/gif") gif = validateAnimatedGif(bytes);
 		else if (detectImage(bytes)?.mimeType !== mimeType) throw new Error("stored image format mismatch");
+		if (expectedSha256 !== undefined && createHash("sha256").update(bytes).digest("hex") !== expectedSha256) {
+			throw new Error("stored image digest mismatch");
+		}
 		if (!sameFile(before, fstatSync(fd, { bigint: true })) || !sameFile(before, lstatSync(filePath, { bigint: true })) ||
 			!samePath(realpathSync(filePath), expectedReal)) throw new Error("stored image changed during validation");
 		for (const item of directories) {

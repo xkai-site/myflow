@@ -40,10 +40,22 @@ test("another link to the file or a redirected output directory invalidates a re
 	assert.throws(() => checkImageResult(record, output), /丢失或变更/);
 });
 
-test("result checks revalidate GIF structure after a same-size replacement", async t => {
+test("result checks reject a valid same-size replacement when the receipt has a digest", async t => {
+	const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#000"/></svg>';
+	const { record, output } = await fixture(t, { data: Buffer.from(svg).toString("base64"), mimeType: "image/svg+xml" });
+	const replacement = Buffer.from(svg.replace("#000", "#fff"));
+	assert.equal(replacement.length, output.bytes);
+	await writeFile(output.path, replacement);
+	assert.throws(() => checkImageResult(record, output), /丢失或变更/);
+	const { sha256: _sha256, ...legacyOutput } = output;
+	checkImageResult(record, legacyOutput);
+});
+
+test("legacy receipts still revalidate GIF structure after a same-size replacement", async t => {
 	const bytes = await readFile(new URL("./fixtures/native-two-frame.gif", import.meta.url));
 	const { record, output } = await fixture(t, { data: bytes.toString("base64"), mimeType: "image/gif" });
+	const { sha256: _sha256, ...legacyOutput } = output;
 	bytes[bytes.length - 1] = 0;
 	await writeFile(output.path, bytes);
-	assert.throws(() => checkImageResult(record, output), /丢失或变更/);
+	assert.throws(() => checkImageResult(record, legacyOutput), /丢失或变更/);
 });
