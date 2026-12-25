@@ -5,7 +5,7 @@
 ## 测试与发布
 
 - PR 测试合并结果，推送到 MyFlow `main` 测试本次推送涉及的插件。插件目录外的普通文档、独立的 [Image 项目](../../work/scripts/image/README.md)及其[专用 CI](../../.github/workflows/image-ci.yml) 不触发插件测试；其他工作流、共用检查脚本（`.github/scripts/`）变动或无法确定比较基线时测试全部。删除整个插件不会执行已不存在的测试，也不会删除分发仓库。
-- [共享检查](../../.github/scripts/plugin-index.test.mjs)核对插件目录、包名、[首页索引](../../README.md#插件)、[发布选项](../../.github/workflows/release-plugin.yml)和 [macOS 检查选项](../../.github/workflows/plugin-macos-compatibility.yml)。新增或下架插件时同步更新。在仓库根目录运行 `node --test .github/scripts/*.test.mjs`。
+- [共享检查](../../.github/scripts/plugin-index.test.mjs)核对插件目录、包名、[首页索引](../../README.md#插件)、[发布选项](../../.github/workflows/release-plugin.yml)和 [macOS 检查选项](../../.github/workflows/plugin-macos-compatibility.yml)。新增或下架插件时同步更新。仓库根目录下先运行 `npm ci --prefix .github/scripts --ignore-scripts` 安装工作流测试的 YAML 解析器，再运行 `node --test .github/scripts/*.test.mjs`。
 - PR 和 `main` 推送测试 Windows 和 Ubuntu；[独立兼容性检查](#macos-兼容性检查)只测 macOS。手动发布重新测试三个平台，全部通过后才能分发。三者复用同一个[测试工作流](../../.github/workflows/test-plugin.yml)，使用 Node 24.22.1、Pi 1.11.0 和 TypeScript 5.9.3。每个插件均做[类型检查](pi-extension-development.md#测试与验证)，并将 Git 子目录单独导出，仅安装生产依赖，由 Pi 按包清单加载全部入口。
 - 所有插件执行 `npm test`，OpenAI 用量插件另跑 `test:host`。用量插件的宿主检查覆盖独立 Worker、Git 更新和合成 OAuth 并发场景。Linux 额外用 Python 3 分配控制终端以验证终端关闭后 Worker 仍能运行，并在 Node 24.5.0 上复跑单测。测试无需账号、付费模型或发布 Token。
 - [Usage 最新稳定版兼容性工作流](../../.github/workflows/usage-pi-compatibility.yml) 独立于普通 PR CI 和发布门禁，每周及手动在 Ubuntu 上安装 npm `@earendil-works/pi-coding-agent@latest`，运行 Usage 的 `npm test`、`npm run test:host` 和 `npm run typecheck`。摘要记录实际 SDK 版本及结果；不更新锁定的 Pi 宿主。Pi 1.11.0 是普通 CI 基线，不是 Usage 后台预热的精确版本门禁。
