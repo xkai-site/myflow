@@ -1,7 +1,7 @@
 /** Pure channel prerequisites and rule usage. No IO, credentials, rendering or notifier creation. */
-import { resolveChannels } from "./rules.ts";
+import { enabledRoutes, resolveChannels } from "./rules.ts";
 import type { CredentialStatus } from "./mail/credentials.ts";
-import { LEVEL_RANK, type NotificationConfig } from "./types.ts";
+import type { NotificationConfig } from "./types.ts";
 
 type Provider = NotificationConfig["providers"][number];
 export type EmailRequirement = "from" | "to" | "credential";
@@ -108,22 +108,17 @@ export function controlStatus(
   if (options.restrictions.length) return state("强制静默，通知已停止");
   if (options.degraded || options.configError) return state("配置异常，请查看诊断", "error");
   if (!config.enabled) return state("通知已暂停");
-  const enabled = Object.values(config.rules).filter((rule) => rule.enabled);
+  const enabled = enabledRoutes(config);
   if (!enabled.length) return state("没有开启的提醒时机");
-  const used = [...new Set(enabled.flatMap((rule) => resolveChannels(config, rule)))];
+  const used = [...new Set(enabled.flatMap(route => route.channels))];
   if (!used.length) return state("未选择接收方式");
   const available = used.filter(
     (id) => channelState(config, id, options.hasCredential, options.terminalIssue, options.channelIssues) === "开启"
   );
   if (!available.length) return state("暂无可用接收方式", "error");
-  // Completion can be promoted for truncated output, so warning is not fully filtered.
-  const eligible = enabled.filter(
-    (rule) =>
-      LEVEL_RANK[rule.level] >= LEVEL_RANK[config.minLevel] ||
-      (rule === config.rules.runCompleted && config.minLevel === "warning")
-  );
+  const eligible = enabled.filter(route => route.meetsMinimum);
   if (!eligible.length) return state("当前通知均被等级筛选暂停");
-  const deliverable = eligible.filter((rule) => resolveChannels(config, rule).some((id) => available.includes(id)));
+  const deliverable = eligible.filter(route => route.channels.some(id => available.includes(id)));
   if (!deliverable.length) return state("符合等级的通知无可用接收方式");
   if (options.quiet)
     return state(config.quietHours.exceptLevels.length ? "免打扰中，仅接收例外等级" : "免打扰中，通知已暂停");
