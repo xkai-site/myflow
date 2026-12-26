@@ -11,7 +11,7 @@ export function installEditor(ctx: ExtensionContext, state: Draft) {
     const editor: EditorComponent = previous?.(tui, theme, keys) ?? new CustomEditor(tui, theme, keys, { embedWorkingStatus: true });
     installed = editor;
     const native = editor.handleInput.bind(editor);
-    state.bindEditor(editor, keys);
+    state.bindEditor(editor, keys, tui);
 
     editor.handleInput = data => {
       if (isKeyRelease(data)) {

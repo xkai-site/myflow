@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext, KeybindingsManager } from "@earendil-works/pi-coding-agent";
-import type { EditorComponent } from "@earendil-works/pi-tui";
+import type { EditorComponent, TUI } from "@earendil-works/pi-tui";
 import { OptimizationError } from "./errors.ts";
 import { optimize } from "./optimize.ts";
 import { keyLabel, Shortcuts, type ShortcutSettings } from "./shortcuts.ts";
@@ -30,6 +30,7 @@ export class Draft {
   private job?: Job;
   private undo?: { before: string; after: string };
   shortcuts!: Shortcuts;
+  tui!: TUI;
   private editor?: EditorComponent;
   private pausedFor?: "compaction" | "tree";
   private responseActive = false;
@@ -42,8 +43,9 @@ export class Draft {
     this.ctx = ctx;
   }
 
-  bindEditor(editor: EditorComponent, keys: KeybindingsManager) {
+  bindEditor(editor: EditorComponent, keys: KeybindingsManager, tui: TUI) {
     this.editor = editor;
+    this.tui = tui;
     this.shortcuts = new Shortcuts(keys);
   }
 

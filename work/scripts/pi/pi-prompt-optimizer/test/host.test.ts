@@ -1197,6 +1197,58 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     rmSync(config);
   });
 
+  await t.test("Guidelines clears the whole buffer, supports native undo and only saves on submit", async () => {
+    const guidelines = join(optimizerDir, "Optimization.md");
+    const original = "第一行\n第二行\n";
+    writeFileSync(guidelines, original);
+    const open = session.prompt("/optimizer-settings");
+    const selectGuidelines = () => dialog(sdk.ExtensionSelectorComponent, down, down, submit);
+    const clear = "\x1bc";
+    await selectGuidelines();
+    await dialog(sdk.ExtensionEditorComponent, "\x1b[A", clear);
+    const current = host.ui.getFocusedComponent();
+    assert.ok(current instanceof sdk.ExtensionEditorComponent);
+    assert.match(stripVTControlCharacters(current.render(120).join("\n")), /(?:alt|option)\+c clear/i);
+    const input = current.children.find(child => child instanceof tui.Editor);
+    assert.ok(input);
+    assert.equal(input.getText(), "");
+    assert.deepEqual(input.getCursor(), { line: 0, col: 0 });
+    assert.equal(readFileSync(guidelines, "utf8"), original);
+    const undo = ["\x1f", "\x1a", "\x1bz"].find(key => host.keybindings.matches(key, "tui.editor.undo"));
+    assert.ok(undo);
+    await dialog(sdk.ExtensionEditorComponent, undo);
+    assert.equal(input.getText(), original.trim());
+    await dialog(sdk.ExtensionEditorComponent, clear, "放弃修改", "\x03");
+    await selectGuidelines();
+    assert.equal(readFileSync(guidelines, "utf8"), original);
+    await dialog(sdk.ExtensionEditorComponent, clear, "\x1b");
+    await selectGuidelines();
+    assert.equal(readFileSync(guidelines, "utf8"), original);
+    await dialog(sdk.ExtensionEditorComponent, "\x1b[99;3u", "A", "\n", "B", "\x1b[13;2u", "C", submit);
+    await dialog(sdk.ExtensionSelectorComponent, "\x1b");
+    await open;
+    assert.equal(readFileSync(guidelines, "utf8"), "A\nB\nC\n");
+  });
+
+  await t.test("Guidelines leaves an existing Alt+C binding and hides the clear hint", async () => {
+    host.keybindings.setUserBindings({ ...bindings, "tui.editor.deleteToLineStart": "alt+c" });
+    try {
+      const guidelines = join(optimizerDir, "Optimization.md");
+      writeFileSync(guidelines, "Keep this.\nRemove this.\n");
+      const open = session.prompt("/optimizer-settings");
+      await dialog(sdk.ExtensionSelectorComponent, down, down, submit);
+      await dialog(sdk.ExtensionEditorComponent, "\x1bc");
+      const lines = host.ui.getFocusedComponent()!.render(120);
+      assert.doesNotMatch(stripVTControlCharacters(lines.join("\n")), /(?:alt|option)\+c clear/i);
+      await dialog(sdk.ExtensionEditorComponent, "Replacement.", submit);
+      await dialog(sdk.ExtensionSelectorComponent, "\x1b");
+      await open;
+      assert.equal(readFileSync(guidelines, "utf8"), "Keep this.\nReplacement.\n");
+    } finally {
+      host.keybindings.setUserBindings(bindings);
+    }
+  });
+
   await t.test("a settings dialog merges other edits and rejects a stale edit to the same key", async () => {
     const open = session.prompt("/optimizer-settings");
     await dialog(sdk.ExtensionSelectorComponent, down, down, down, submit);
@@ -1271,12 +1323,15 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     assert.match(notices.at(-1)!, /fixture\/main.*high → off/);
   });
 
-  await t.test("settings change both shortcuts immediately, reject conflicts, cancel and restore defaults", async () => {
+  await t.test("settings change all shortcuts immediately, reject conflicts, cancel and restore defaults", async () => {
     async function change(index: number, key: string) {
       await dialog(sdk.ExtensionSelectorComponent, ...Array(index).fill(down), submit);
       await dialog(sdk.ExtensionInputComponent, ...key, ...(key === "\x1b" ? [] : [submit]));
     }
     const open = session.prompt("/optimizer-settings");
+    await change(3, "Alt+C");
+    await dialog(sdk.ExtensionSelectorComponent);
+    assert.match(notices.at(-1)!, /Clear and Refine/);
     await change(3, "Alt+U");
     await change(4, "alt+u");
     await dialog(sdk.ExtensionSelectorComponent);
@@ -1288,11 +1343,37 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     await dialog(sdk.ExtensionSelectorComponent);
     assert.match(notices.at(-1)!, /is bound/);
     await change(4, "Ctrl+R");
+    await change(5, "Alt+U");
+    await dialog(sdk.ExtensionSelectorComponent);
+    assert.match(notices.at(-1)!, /Clear and Refine/);
+    await change(5, "Ctrl+C");
+    await dialog(sdk.ExtensionSelectorComponent);
+    assert.match(notices.at(-1)!, /is bound/);
+    await change(5, "F8");
+    await change(5, "\x1b");
+    await dialog(sdk.ExtensionSelectorComponent, down, down, submit);
+    await dialog(sdk.ExtensionEditorComponent);
+    const current = host.ui.getFocusedComponent();
+    assert.ok(current instanceof sdk.ExtensionEditorComponent);
+    assert.match(stripVTControlCharacters(current.render(120).join("\n")), /f8 clear/i);
+    const input = current.children.find(child => child instanceof tui.Editor);
+    assert.ok(input);
+    const original = input.getText();
+    assert.ok(original);
+    await dialog(sdk.ExtensionEditorComponent, "\x1bc");
+    assert.equal(input.getText(), original);
+    await dialog(sdk.ExtensionEditorComponent, "\x1b[19~");
+    assert.equal(input.getText(), "");
+    await dialog(sdk.ExtensionEditorComponent, "\x1b");
     await change(3, "\x1b");
     await dialog(sdk.ExtensionSelectorComponent, "\x1b");
     await open;
-    assert.deepEqual(savedSettings(), { model: "fixture/main", thinking: "off", refineKey: "alt+u", undoKey: "ctrl+r" });
+    assert.deepEqual(savedSettings(), {
+      model: "fixture/main", thinking: "off", refineKey: "alt+u", undoKey: "ctrl+r", clearKey: "f8",
+    });
     editor.setText("original");
+    press("\x1b[19~");
+    assert.equal(text(), "original");
     press(start);
     assert.doesNotMatch(widget(), /Preparing|Refining/);
     const pending = request();
@@ -1311,6 +1392,13 @@ test("Pi 1.10 editor, isolated model request and native queues", { timeout: 1500
     const reset = session.prompt("/optimizer-settings");
     await change(3, "");
     await change(4, "");
+    await change(5, "");
+    await dialog(sdk.ExtensionSelectorComponent, down, down, submit);
+    await dialog(sdk.ExtensionEditorComponent, "\x1bc");
+    const restored = host.ui.getFocusedComponent();
+    assert.ok(restored instanceof sdk.ExtensionEditorComponent);
+    assert.equal(restored.children.find(child => child instanceof tui.Editor)?.getText(), "");
+    await dialog(sdk.ExtensionEditorComponent, "\x1b");
     await dialog(sdk.ExtensionSelectorComponent, "\x1b");
     await reset;
     assert.deepEqual(savedSettings(), { model: "fixture/main", thinking: "off" });

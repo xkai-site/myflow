@@ -2,13 +2,21 @@ import type { ExtensionUIContext, KeybindingsManager } from "@earendil-works/pi-
 import type { Keybinding, KeyId } from "@earendil-works/pi-tui";
 import { OptimizationError } from "./errors.ts";
 
-export const defaultShortcuts = { refineKey: "alt+o", undoKey: "alt+z" } as const;
+export const defaultShortcuts = { refineKey: "alt+o", undoKey: "alt+z", clearKey: "alt+c" } as const;
 export type ShortcutField = keyof typeof defaultShortcuts;
+export const shortcutFields = Object.keys(defaultShortcuts) as ShortcutField[];
 export type ShortcutSettings = Partial<Record<ShortcutField, KeyId>>;
 
-export function shortcuts({ refineKey = defaultShortcuts.refineKey, undoKey = defaultShortcuts.undoKey }: ShortcutSettings) {
+export function shortcuts({
+  refineKey = defaultShortcuts.refineKey,
+  undoKey = defaultShortcuts.undoKey,
+  clearKey,
+}: ShortcutSettings) {
   if (refineKey === undoKey) throw new OptimizationError("Refine and Undo need different shortcuts.");
-  return { refineKey, undoKey };
+  // 旧配置可能已在主编辑器绑定 Alt+C。Clear 只在 Guidelines 生效，缺省时不让旧配置失效。
+  if (clearKey === refineKey) throw new OptimizationError("Clear and Refine need different shortcuts.");
+  if (clearKey === undoKey) throw new OptimizationError("Clear and Undo need different shortcuts.");
+  return { refineKey, undoKey, clearKey: clearKey ?? defaultShortcuts.clearKey };
 }
 
 export function parseShortcut(value: unknown): KeyId {
@@ -56,8 +64,9 @@ export class Shortcuts {
       if (!keys.includes(key) && !(legacy && this.keys.matches(legacy, action as Keybinding))) continue;
       // WSL 默认 Alt+Z 撤销编辑。没有可撤销的优化时仍交给原生编辑器。
       if (field === "undoKey" && action === "tui.editor.undo") continue;
-      // 会话列表、模型选择器等不经过主编辑器，可以复用它们的局部快捷键。
-      if (/^(app\.(tree|models)\.|app\.session\.(rename|toggle|delete)|tui\.select\.)/.test(action)) continue;
+      // 会话列表和模型选择器的局部键可复用，但 Guidelines 也使用选择器的取消键。
+      if (/^(app\.(tree|models)\.|app\.session\.(rename|toggle|delete))/.test(action)) continue;
+      if (action.startsWith("tui.select.") && !(field === "clearKey" && action === "tui.select.cancel")) continue;
       return `${keyLabel(key)} is bound to ${action}. Choose another key in /optimizer-settings.`;
     }
   }
@@ -66,7 +75,7 @@ export class Shortcuts {
     const keys = shortcuts(settings);
     this.configured = keys;
     if (!ui) return;
-    for (const field of ["refineKey", "undoKey"] as const) {
+    for (const field of shortcutFields) {
       const conflict = this.conflict(field, keys[field]);
       if (conflict) ui.notify(conflict, "warning");
     }

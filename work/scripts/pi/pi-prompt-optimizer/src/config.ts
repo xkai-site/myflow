@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import lockfile from "proper-lockfile";
 import { OptimizationError } from "./errors.ts";
-import { parseShortcut, type ShortcutSettings, shortcuts } from "./shortcuts.ts";
+import { parseShortcut, shortcutFields, type ShortcutSettings, shortcuts } from "./shortcuts.ts";
 
 const levels: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const settingsFile = "prompt-optimizer/settings.json";
@@ -119,9 +119,10 @@ function parseSettings(raw: string | undefined): Settings {
   } catch {
     throw new OptimizationError(`Invalid JSON in ${settingsFile}.`);
   }
+  const fields = ["model", "thinking", ...shortcutFields];
   if (!config || typeof config !== "object" || Array.isArray(config) ||
-      Object.keys(config).some(key => !["model", "thinking", "refineKey", "undoKey"].includes(key))) {
-    throw new OptimizationError(`${settingsFile} only accepts model, thinking, refineKey and undoKey. Edit guidelines in Optimization.md.`);
+      Object.keys(config).some(key => !fields.includes(key))) {
+    throw new OptimizationError(`${settingsFile} only accepts ${fields.join(", ")}. Edit guidelines in Optimization.md.`);
   }
   return validateSettings(config);
 }
@@ -133,8 +134,9 @@ function validateSettings(config: Settings) {
   if (config.thinking !== undefined && !levels.includes(config.thinking)) {
     throw new OptimizationError(`Invalid thinking level. Choose from: ${levels.join(", ")}.`);
   }
-  if (config.refineKey !== undefined) config.refineKey = parseShortcut(config.refineKey);
-  if (config.undoKey !== undefined) config.undoKey = parseShortcut(config.undoKey);
+  for (const field of shortcutFields) {
+    if (config[field] !== undefined) config[field] = parseShortcut(config[field]);
+  }
   shortcuts(config);
   return config;
 }

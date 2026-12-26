@@ -17,11 +17,17 @@
 
 修改、清空或提交草稿后，即使重新输入相同文字，旧结果也不会覆盖它。没有可撤销的优化时，撤销键交回 Pi。Tab 补全、Enter 提交和 Ctrl+Z 默认保持原生行为，无需外部键盘映射。
 
+### 编辑优化指令
+
+在 `/optimizer-settings` → `Guidelines` 中，按 `Clear` 快捷键（默认 `Alt+C`）清空整个编辑框，再输入或粘贴替换内容。清空不会立即写入 `Optimization.md`。误清空时可按 Pi 的撤销键恢复（默认 `Ctrl+-`，Windows 为 `Ctrl+Z`，WSL 为 `Alt+Z`）。如果清空键与 Pi 的编辑操作冲突，则保留 Pi 原有快捷键，不显示清空提示。
+
+`Shift+Enter` 或 `Ctrl+J` 在光标处换行，`Enter` 保存非空内容。`Esc` 或 `Ctrl+C` 放弃本次修改并返回设置菜单。
+
 ### 自定义快捷键
 
-在 `/optimizer-settings` 选择 `Refine` 或 `Undo`，**输入键名**（例如 `Alt+U`、`Ctrl+R` 或 `F8`），按 Enter 保存并立即生效。留空提交恢复该项默认值，Esc 取消。
+在 `/optimizer-settings` 选择 `Refine`、`Undo` 或 `Clear`（仅在 `Guidelines` 中生效），**输入键名**（例如 `Alt+U`、`Ctrl+R` 或 `F8`），按 Enter 保存并立即生效。留空提交恢复该项默认值，Esc 取消。
 
-支持 Alt 或 Ctrl 加单个英文字母，以及 F1–F12。两个键不能相同，不能占用 Pi 已绑定的主编辑器操作或与 Tab、换行、退格和提交混淆。撤销键可复用 Pi 的编辑撤销键（例如 WSL 默认的 Alt+Z）。若 `/reload` 后 Pi 键位与优化器冲突，按键优先交给 Pi，状态行不再提示冲突的优化器操作；解除冲突并重载后，原优化器设置自动恢复生效。若系统或终端拦截快捷键，可换用其他键。
+支持 Alt 或 Ctrl 加单个英文字母，以及 F1–F12。在设置菜单中，三个快捷键不能重复，不能占用 Pi 已绑定的编辑器操作或与 Tab、换行、退格和提交混淆。旧配置如果已用 `Alt+C` 优化或撤销，升级后主输入框仍保留原操作，只有 `Guidelines` 中的 `Alt+C` 用于清空。撤销键可复用 Pi 的编辑撤销键（例如 WSL 默认的 Alt+Z）。若 `/reload` 后 Pi 键位与优化器冲突，按键优先交给 Pi，状态行不再提示冲突的优化器操作；解除冲突并重载后，原优化器设置自动恢复生效。若系统或终端拦截快捷键，可换用其他键。
 
 ## 提前投递与撤回
 
@@ -49,7 +55,7 @@ Pi 1.11.0 不能安全替换已入队的指定消息。插件只保存当前优�
 原生模型选择器依赖宿主 `ModelRegistry` 中的 `ModelRuntime`；如果无法确认该运行时，插件会提示手动设置 `model`，其他设置仍可使用。
 
 - `~/.pi/agent/prompt-optimizer/Optimization.md`：个人改写原则，例如保留术语、精简措辞。可在 `Guidelines` 中编辑，不能为空。首次使用时仅在文件缺失时初始化。插件在系统指令中固定要求只改写、不回答或执行原任务、不追问，保留原意和语言，仅返回正文。无需在个人文件中重复这些规则。
-- `~/.pi/agent/prompt-optimizer/settings.json`：`model`（`provider/modelId`）、`thinking`、`refineKey`（默认 `alt+o`）、`undoKey`（默认 `alt+z`）。手动改文件后用 `/reload` 重新加载快捷键。
+- `~/.pi/agent/prompt-optimizer/settings.json`：`model`（`provider/modelId`）、`thinking`、`refineKey`（默认 `alt+o`）、`undoKey`（默认 `alt+z`）、`clearKey`（默认 `alt+c`）。手动改文件后用 `/reload` 重新加载快捷键。
 
 多个会话通过设置界面同时修改时，插件在写入前加锁并合并不同字段，模型和思考强度作为一组写入。设置或指令文件有冲突时，保留磁盘上的版本并提示重新编辑。外部编辑器不参与插件的文件锁。
 

@@ -1,6 +1,6 @@
 {
   "name": "pi-prompt-optimizer",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Optimize a draft in isolation and optionally hand it to Pi as steering or follow-up",
   "type": "module",
   "private": true,

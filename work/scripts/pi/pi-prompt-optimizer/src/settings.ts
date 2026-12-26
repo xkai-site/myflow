@@ -1,12 +1,16 @@
 import { getSupportedThinkingLevels, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
-  type ExtensionContext, getAgentDir, ModelRegistry, ModelRuntime, ModelSelectorComponent, ThinkingSelectorComponent,
+  type ExtensionContext, ExtensionEditorComponent, getAgentDir, keyHint, ModelRegistry, ModelRuntime,
+  ModelSelectorComponent, rawKeyHint, ThinkingSelectorComponent,
 } from "@earendil-works/pi-coding-agent";
+import { Editor, isKeyRelease, isKeyRepeat, type KeyId, matchesKey, Text } from "@earendil-works/pi-tui";
 import { readInstruction, repairSettings, saveInstruction, settingsForEdit, updateSettings } from "./config.ts";
 import type { Draft } from "./draft.ts";
 import { OptimizationError } from "./errors.ts";
 import { resolveOptimizerModel, saveModel } from "./model.ts";
-import { defaultShortcuts, keyLabel, parseShortcut, shortcuts } from "./shortcuts.ts";
+import { defaultShortcuts, keyLabel, parseShortcut, shortcutFields, shortcuts } from "./shortcuts.ts";
+
+type SettingsDraft = Pick<Draft, "shortcuts" | "setShortcuts" | "tui">;
 
 function selectModel(ctx: ExtensionContext, current: ExtensionContext["model"]) {
   // 与 pi-usage-openai 一样，仅在需要宿主原生 runtime 时检查其身份。
@@ -22,13 +26,34 @@ function selectModel(ctx: ExtensionContext, current: ExtensionContext["model"]) 
   );
 }
 
-async function editGuidelines(ctx: ExtensionContext, dir: string) {
+function enableGuidelineClear(draft: SettingsDraft, clearKey: KeyId) {
+  // Pi 的交互渲染器提供焦点查询，但公共 TUI 接口不保证所有宿主都有此方法。
+  const { tui } = draft;
+  if (!("getFocusedComponent" in tui) || typeof tui.getFocusedComponent !== "function") return;
+  const dialog: unknown = tui.getFocusedComponent();
+  if (!(dialog instanceof ExtensionEditorComponent) || draft.shortcuts.conflict("clearKey", clearKey)) return;
+
+  const editor = dialog.children.find(child => child instanceof Editor);
+  if (!editor) return;
+  const hint = `${rawKeyHint(clearKey, "clear")}  ${keyHint("tui.editor.undo", "undo")}`;
+  dialog.children.splice(dialog.children.indexOf(editor) + 1, 0, new Text(hint, 1, 0));
+  const native = dialog.handleInput.bind(dialog);
+  dialog.handleInput = data => {
+    if (!matchesKey(data, clearKey)) return native(data);
+    if (!isKeyRelease(data) && !isKeyRepeat(data)) editor.setText("");
+  };
+}
+
+async function editGuidelines(ctx: ExtensionContext, dir: string, draft: SettingsDraft, clearKey: KeyId = defaultShortcuts.clearKey) {
   const original = await readInstruction(dir);
-  const text = await ctx.ui.editor("Editing guidelines · Optimization.md", original.trim());
+  // ui.editor 同步打开原生对话框。只增强这一次编辑，保留 Pi 的外部编辑器设置和主草稿。
+  const editing = ctx.ui.editor("Editing guidelines · Optimization.md", original.trim());
+  enableGuidelineClear(draft, clearKey);
+  const text = await editing;
   if (text !== undefined && text !== original.trim()) await saveInstruction(dir, original, text);
 }
 
-export async function optimizerSettings(ctx: ExtensionContext, draft: Pick<Draft, "shortcuts" | "setShortcuts">) {
+export async function optimizerSettings(ctx: ExtensionContext, draft: SettingsDraft) {
   const { ui } = ctx;
   const dir = getAgentDir();
   const guidelines = "Guidelines  Optimization.md";
@@ -41,7 +66,7 @@ export async function optimizerSettings(ctx: ExtensionContext, draft: Pick<Draft
         const choice = await ui.select(snapshot.error, options);
         if (choice === undefined) return;
         if (choice === guidelines) {
-          await editGuidelines(ctx, dir);
+          await editGuidelines(ctx, dir, draft);
         } else if (snapshot.raw !== undefined) {
           const text = await ui.editor(repair, snapshot.raw);
           if (text !== undefined && text !== snapshot.raw) {
@@ -63,13 +88,14 @@ export async function optimizerSettings(ctx: ExtensionContext, draft: Pick<Draft
         if (!(error instanceof OptimizationError)) throw error;
         title = error.message;
       }
-      const { refineKey, undoKey } = shortcuts(config);
+      const keys = shortcuts(config);
       const items = {
         model: `Model       ${config.model ?? "unset"}`,
         thinking: `Thinking    ${config.thinking ?? "unset"}`,
         guidelines,
-        refineKey: `Refine      ${keyLabel(refineKey)}`,
-        undoKey: `Undo        ${keyLabel(undoKey)}`,
+        refineKey: `Refine      ${keyLabel(keys.refineKey)}`,
+        undoKey: `Undo        ${keyLabel(keys.undoKey)}`,
+        clearKey: `Clear       ${keyLabel(keys.clearKey)}`,
       };
       const choice = await ui.select(title, Object.values(items));
       if (choice === undefined) return;
@@ -89,15 +115,18 @@ export async function optimizerSettings(ctx: ExtensionContext, draft: Pick<Draft
         );
         if (thinking !== undefined) await updateSettings(dir, config, { model: config.model, thinking });
       } else if (choice === guidelines) {
-        await editGuidelines(ctx, dir);
-      } else if (choice === items.refineKey || choice === items.undoKey) {
-        const field = choice === items.refineKey ? "refineKey" : "undoKey";
+        await editGuidelines(ctx, dir, draft, keys.clearKey);
+      } else {
+        const field = shortcutFields.find(field => items[field] === choice);
+        if (!field) continue;
         const fallback = defaultShortcuts[field];
         const input = await ui.input(`${choice} · Type a key (Alt+U, Ctrl+R, F8) or leave blank for ${keyLabel(fallback)}`);
         if (input === undefined) continue;
         const key = input.trim() ? parseShortcut(input) : fallback;
         const conflict = draft.shortcuts.conflict(field, key);
         if (conflict) throw new OptimizationError(conflict);
+        // 新绑定也不能占用其他操作的默认键，即使该默认值没有写入配置文件。
+        shortcuts({ ...keys, [field]: key });
         draft.setShortcuts(await updateSettings(dir, config, { [field]: key === fallback ? undefined : key }));
       }
     } catch (error) {

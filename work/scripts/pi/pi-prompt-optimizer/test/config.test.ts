@@ -73,18 +73,36 @@ describe("profile settings", { concurrency: true }, () => {
     assert.deepEqual(await loadConfig(dir), { thinking: "medium", instruction: "第一行\n第二行" });
   });
 
-  test("load shortcut defaults without creating an instruction and validate both keys together", async t => {
+  test("load shortcut defaults without creating an instruction and validate all three keys together", async t => {
     const dir = await profile(t);
     const file = join(dir, "prompt-optimizer", "settings.json");
-    assert.deepEqual(shortcuts(await loadSettings(dir)), { refineKey: "alt+o", undoKey: "alt+z" });
+    assert.deepEqual(shortcuts(await loadSettings(dir)), { refineKey: "alt+o", undoKey: "alt+z", clearKey: "alt+c" });
     await assert.rejects(readFile(join(dir, "prompt-optimizer", "Optimization.md")), { code: "ENOENT" });
     await writeFile(file, '{"refineKey":" Alt+U ","undoKey":"F12"}');
-    assert.deepEqual(await loadSettings(dir), { refineKey: "alt+u", undoKey: "f12" });
-    await assert.rejects(updateSettings(dir, await loadSettings(dir), { refineKey: "f12" }), /different shortcuts/);
-    assert.deepEqual(await loadSettings(dir), { refineKey: "alt+u", undoKey: "f12" });
+    const previous = await loadSettings(dir);
+    assert.deepEqual(shortcuts(previous), { refineKey: "alt+u", undoKey: "f12", clearKey: "alt+c" });
+    await assert.rejects(updateSettings(dir, previous, { refineKey: "f12" }), /different shortcuts/);
+    await assert.rejects(updateSettings(dir, previous, { clearKey: "alt+u" }), /Clear and Refine/);
+    await assert.rejects(updateSettings(dir, previous, { clearKey: "f12" }), /Clear and Undo/);
+    assert.deepEqual(await loadSettings(dir), previous);
+    await writeFile(file, '{"clearKey":" F8 "}');
+    assert.deepEqual(await loadSettings(dir), { clearKey: "f8" });
+    await writeFile(file, '{"clearKey":"ctrl+j"}');
+    await assert.rejects(loadSettings(dir), /terminal key/);
     for (const key of [null, 1, "", "a", "enter", "tab+enter", "ctrl+m", "ctrl+i", "f13", "Alt+O"]) {
       await writeFile(file, JSON.stringify({ undoKey: key }));
       await assert.rejects(loadSettings(dir), /Alt or Ctrl|terminal key|different shortcuts/);
+    }
+  });
+
+  test("an existing Alt+C main shortcut stays valid when upgrading without clearKey", async t => {
+    const dir = await profile(t);
+    for (const field of ["refineKey", "undoKey"] as const) {
+      await writeFile(join(dir, "prompt-optimizer", "settings.json"), JSON.stringify({ [field]: "alt+c" }));
+      const saved = await updateSettings(dir, await loadSettings(dir), { thinking: "off" });
+      assert.equal(shortcuts(saved)[field], "alt+c");
+      assert.equal(shortcuts(saved).clearKey, "alt+c");
+      assert.equal(saved.clearKey, undefined);
     }
   });
 

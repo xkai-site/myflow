@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.3.0]
+
+### Added
+
+- 在 `/optimizer-settings` → `Guidelines` 中按 `Alt+C` 可一键清空全部指令，直接输入或粘贴替换内容。清空可撤销，按 `Enter` 才保存。
+- 在 `/optimizer-settings` → `Clear` 中可自定义清空快捷键，留空提交恢复默认值。该键仅在 `Guidelines` 中生效，不影响主输入框。
+
 ## [0.2.1]
 
 ### Changed
