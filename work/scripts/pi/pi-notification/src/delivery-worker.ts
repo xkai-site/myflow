@@ -32,13 +32,11 @@ async function deliver(attempt: WorkerAttempt): Promise<void> {
     await createWebhookNotifier(attempt.id, attempt.options, { log }).send(attempt.request, controller.signal);
     return;
   }
-  const [{ createEmailNotifier }, { createQqCredentials, QQ_AUTH_ENV }, { systemCredentialStore }, { linuxCredentialSelection }] = await Promise.all([
-    import("./providers/email.ts"), import("./mail/credentials.ts"), import("./infrastructure/keyring.ts"), import("./infrastructure/file-credentials.ts"),
+  const [{ createEmailNotifier }, { createMailSender }, { credentialsFor }] = await Promise.all([
+    import("./providers/email.ts"), import("./mail/sender.ts"), import("./infrastructure/mail-accounts.ts"),
   ]);
-  const system = systemCredentialStore();
-  const selection = process.platform === "linux" ? linuxCredentialSelection(system) : undefined;
-  const credentials = createQqCredentials(system, () => process.env[QQ_AUTH_ENV], selection);
-  const provider = createEmailNotifier(attempt.id, attempt.options, { credentials, log, timeoutMs: attempt.timeoutMs,
+  const sender = createMailSender(attempt.options, credentialsFor, attempt.timeoutMs);
+  const provider = createEmailNotifier(attempt.id, attempt.options, { sender, log,
     receipts: { accepted: new Set(attempt.accepted), onAccepted: recipient => send({ event: "accepted", recipient }) } });
   try {
     await provider.send(attempt.request, controller.signal);

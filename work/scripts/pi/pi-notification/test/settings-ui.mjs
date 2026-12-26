@@ -28,7 +28,8 @@ const model = await jiti.import("../src/ui-model.ts");
 const { createQqCredentials, CredentialStoreError } = await jiti.import("../src/mail/credentials.ts");
 const { systemCredentialStore } = await jiti.import("../src/infrastructure/keyring.ts");
 const { createEmailNotifier } = await jiti.import("../src/providers/email.ts");
-const { createQqSmtpSender } = await jiti.import("../src/mail/smtp.ts");
+const { createSmtpSender } = await jiti.import("../src/mail/smtp.ts");
+const { resolveMailTarget } = await jiti.import("../src/mail/profiles.ts");
 const { createRegistry } = await jiti.import("../src/providers/registry.ts");
 const { createSettingsHost } = await jiti.import("../src/settings-actions.ts");
 const { NotifySettingsComponent } = await jiti.import("../src/ui.ts");
@@ -409,7 +410,7 @@ try {
     const h = harness({ channels: ["terminal"] }, { credentials, realActions: true });
     const log = { record: (event) => records.push(event), log: (...args) => records.push(args) };
     const registry = createRegistry({ log });
-    registry.register("email", (id, options) => createEmailNotifier(id, options, { log, sender: createQqSmtpSender(options, {
+    registry.register("email", (id, options) => createEmailNotifier(id, options, { log, sender: createSmtpSender(resolveMailTarget(options), {
       credentials, lookup: async () => [{ address: "203.0.113.10", family: 4 }],
       transportFactory(transport) {
         assert.equal(transport.auth.pass, secret);
