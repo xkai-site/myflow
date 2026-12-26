@@ -27,6 +27,7 @@ function requireRun(source, jobName, command, { directory, shell, condition } = 
   const defaults = { ...source.defaults?.run, ...job.defaults?.run };
   assert.equal(step.shell ?? defaults.shell, shell);
   assert.equal(step['working-directory'] ?? defaults['working-directory'], directory);
+  return step;
 }
 
 function requireTestScript(directory, script = 'test') {
@@ -69,6 +70,21 @@ for (const [name, expected, selector, condition] of [
 
 test('Plugin CI requires the workflow checks even when no plugins change', () => {
   requireRun(workflow('plugin-ci'), 'changes', 'node --test .github/scripts/*.test.mjs');
+});
+
+test('Plugin CI passes the event base to the selector and publishes its result', () => {
+  const source = workflow('plugin-ci');
+  // 浅检出可能找不到基线，让选择器回退到全选。
+  const checkout = source.jobs.changes.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+  assert.equal(checkout?.with?.['fetch-depth'], 0);
+
+  // 显式 bash 的 -e 会在赋值命令失败时退出，不能把选择失败当成空矩阵。
+  const step = requireRun(source, 'changes', [
+    'matrix=$(node .github/scripts/select-changed-plugins.mjs "$BASE")',
+    'echo "plugins=$matrix" | tee -a "$GITHUB_OUTPUT"',
+  ].join('\n'), { shell: 'bash' });
+  assert.equal(step.id, 'select');
+  assert.equal(step.env?.BASE, '${{ github.event.pull_request.base.sha || github.event.before }}');
 });
 
 test('the shared workflow runs npm test for every plugin and platform', () => {

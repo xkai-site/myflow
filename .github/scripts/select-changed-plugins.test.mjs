@@ -12,6 +12,7 @@ const manifest = plugin => `${prefix}/${plugin}/package.json`;
 const source = plugin => `${prefix}/${plugin}/extensions/index.js`;
 const alpha = [manifest('pi-alpha'), source('pi-alpha')];
 const beta = [manifest('pi-beta'), source('pi-beta')];
+const image = ['work/scripts/image/package.json', 'work/scripts/image/src/cli.ts', '.github/workflows/image-ci.yml'];
 
 function select(t, before, after, baseOverride) {
   const cwd = mkdtempSync(join(tmpdir(), 'pi-changes-'));
@@ -34,8 +35,14 @@ function select(t, before, after, baseOverride) {
 
 function expectPlugins(result, plugins) {
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), plugins);
+  // GITHUB_OUTPUT 使用单行值，下游还会直接与字符串 '[]' 比较。
+  assert.equal(result.stdout, `${JSON.stringify(plugins)}\n`);
 }
+
+test('select only the affected plugin for a single plugin change', t => {
+  const before = [...alpha, ...beta];
+  expectPlugins(select(t, before, [...before, `${prefix}/pi-beta/README.md`]), ['pi-beta']);
+});
 
 test('select only changed and newly added plugins', t => {
   const before = [...alpha, ...beta];
@@ -56,8 +63,12 @@ test('ignore a fully deleted plugin, unrelated directories and changes outside t
   expectPlugins(result, []);
 });
 
+test('Image-only changes leave the plugin matrix empty', t => {
+  const before = [...alpha, ...beta];
+  expectPlugins(select(t, before, [...before, ...image]), []);
+});
+
 test('moving a package out of the plugin tree and adding Image CI does not select plugins', t => {
-  const image = ['work/scripts/image/package.json', 'work/scripts/image/src/cli.ts', '.github/workflows/image-ci.yml'];
   expectPlugins(select(t, [...alpha, ...beta], [...beta, ...image]), []);
 });
 
