@@ -92,9 +92,13 @@ jobs:
         env:
           PLUGIN: ${{ inputs.plugin }}
         run: |
-          package=$(mktemp -d)
-          trap 'rm -rf "$package"' EXIT
-          git -C ../../../.. archive "HEAD:work/scripts/pi/$PLUGIN" | tar -x -C "$package"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          package="$tmp/package"
+          mkdir "$package"
+          # macOS tar can close a pipe before Git finishes writing the archive padding (SIGPIPE).
+          git -C ../../../.. archive "HEAD:work/scripts/pi/$PLUGIN" > "$tmp/package.tar"
+          tar -xf "$tmp/package.tar" -C "$package"
           if [[ -f "$package/package-lock.json" ]]; then
             # Reuse the cache from the full install without keeping any dev dependencies.
             (cd "$package" && npm ci --offline --omit=dev --legacy-peer-deps --ignore-scripts --allow-remote=none --no-audit --no-fund --no-update-notifier)
