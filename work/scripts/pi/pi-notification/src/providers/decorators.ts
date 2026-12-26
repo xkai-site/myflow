@@ -104,8 +104,12 @@ export function withRetry(
         if (signal.aborted || attempt > maxRetries || delivery?.canRetry?.() === false || delivery?.admissionIssue?.()) throw error;
         if (error instanceof UnconfirmedDeliveryError || (error instanceof HttpDeliveryError && !error.retryable)) throw error;
         lastError = error;
-        await sleep(baseDelay * 2 ** (attempt - 1), undefined, { signal });
-        signal.throwIfAborted();
+        try {
+          await sleep(baseDelay * 2 ** (attempt - 1), undefined, { signal });
+        } catch (interrupted) {
+          // 退避时尚未开始下一次投递，保留最后一次已知的失败。
+          throw signal.aborted ? lastError : interrupted;
+        }
       }
     }
   });
@@ -172,7 +176,8 @@ function createCircuit() {
       else current.consecutiveFailures = 0;
     } catch (error) {
       if (state !== current) throw error;
-      if (error instanceof UnavailableDeliveryError) {
+      if (error instanceof UnavailableDeliveryError || signal.reason instanceof UnconfirmedDeliveryError) {
+        // 配置撤销不代表渠道故障，尤其不能让已撤回的全文请求熔断简要投递。
         current.probing = false;
         throw error;
       }

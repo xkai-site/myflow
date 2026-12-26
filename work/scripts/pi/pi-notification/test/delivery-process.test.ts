@@ -343,7 +343,14 @@ test("custom email rejects malformed raw recipients; valid SMTP retry preserves 
   for (const secret of [...to, unknown, code]) assert.ok(!diagnostics.includes(secret));
 });
 
-test("裸 Node 邮件 worker 在隔离的 Git 生产依赖布局中发送邮件", { timeout: 10_000 }, async t => {
+import { credentialEnv } from "../src/mail/identity.ts";
+import { resolveMailTarget } from "../src/mail/profiles.ts";
+
+for (const account of [
+  { profile: "qq", host: "smtp.qq.com", from: "sender@qq.com" },
+  { profile: "163", host: "smtp.163.com", from: "sender@163.com" },
+  { profile: "custom", host: "smtp.example.org", from: "sender@example.org" },
+]) test(`裸 Node 邮件 worker 在隔离的 Git 生产依赖布局中发送邮件：${account.profile}`, { timeout: 10_000 }, async t => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), "pi-notify-production-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -364,19 +371,27 @@ test("裸 Node 邮件 worker 在隔离的 Git 生产依赖布局中发送邮件"
   for (const peer of ["@earendil-works/pi-tui", "@earendil-works/pi-coding-agent"]) {
     assert.throws(() => requireFromWorker.resolve(peer), { code: "MODULE_NOT_FOUND" });
   }
+  const { profile, host, from } = account;
+  const custom = profile === "custom";
+  const transport = custom ? { type: "smtp", profile, host, port: 587, security: "starttls", username: "service" } : { type: "smtp", profile };
+  const expected = { profile, host, port: custom ? 587 : 465, security: custom ? "starttls" : "tls", username: custom ? "service" : from, from };
+  const target = resolveMailTarget({ transport, from });
+  assert.deepEqual(target, expected);
   const code = "fixture-production-only";
+  const injection = profile === "qq" ? {} : { [credentialEnv(target)]: code };
   const smtpLog = join(dir, "smtp.jsonl");
   const networkLog = join(dir, "network.jsonl");
   const child = fork(worker, [], { cwd: dir, execArgv: ["--require", join(dir, "test/fixtures/loopback-delivery.cjs"),
     "--require", join(dir, "test/fixtures/offline-smtp.cjs")], env: { ...process.env, NODE_PATH: "", HOME: dir, USERPROFILE: dir,
-    PI_NOTIFY_QQ_SMTP_AUTH_CODE: code, NOTIFY_TEST_EXPECTED_AUTH: code, NOTIFY_TEST_ACCOUNT_HOME: dir,
+    ...injection, PI_NOTIFY_QQ_SMTP_AUTH_CODE: profile === "qq" ? code : "wrong-account",
+    NOTIFY_TEST_TARGET: JSON.stringify(expected), NOTIFY_TEST_EXPECTED_AUTH: code, NOTIFY_TEST_ACCOUNT_HOME: dir,
     NOTIFY_TEST_NETWORK_LOG: networkLog, NOTIFY_TEST_SMTP_LOG: smtpLog }, stdio: ["ignore", "ignore", "inherit", "ipc"] });
   const stop = () => { child.kill("SIGKILL"); };
   t.signal.addEventListener("abort", stop, { once: true });
   const replies: unknown[] = [];
   child.on("message", reply => replies.push(reply));
   const to = "production@example.org";
-  child.send({ type: "email", id: "mail", options: { from: "sender@qq.com", to: [to], transport: { type: "smtp", profile: "qq" } },
+  child.send({ type: "email", id: "mail", options: { from, to: [to], transport },
     request: { ...request, body: "摘要", details: { finalReply: "**模拟回复**" } }, timeoutMs: 5000, accepted: [] });
   assert.deepEqual(await once(child, "close"), [0, null]);
   t.signal.removeEventListener("abort", stop);

@@ -21,7 +21,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, w
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
-import { emailOptionProblems } from "./mail/options.ts";
+import { declarationProblems } from "./providers/catalog.ts";
 import { isPlainObject, mergePatch, removeArrayEntryField, removePath, removeProviderOption, type ConfigPatch } from "./patch.ts";
 import { validateHttpOptions } from "./providers/http.ts";
 
@@ -135,12 +135,7 @@ export function defaultConfig(): NotificationConfig {
         id: "email",
         type: "email",
         enabled: false,
-        options: {
-          transport: { type: "smtp", profile: "qq" },
-          from: "",
-          to: [],
-          subjectPrefix: "[Pi]",
-        },
+        options: defaultEmailOptions(),
       },
     ],
     // Maximum wait allowed inside `session_shutdown`: the exit path must stay short.
@@ -302,6 +297,10 @@ function checkRules(
   return result;
 }
 
+export function defaultEmailOptions() {
+  return { transport: { type: "smtp", profile: "qq" }, from: "", to: [] as string[], subjectPrefix: "[Pi]" };
+}
+
 function checkProviders(
   value: unknown,
   errors: ConfigProblem[],
@@ -339,8 +338,8 @@ function checkProviders(
       errors.push({ path: `${fieldPath}.options`, message: "必须是对象" });
       return;
     }
-    if (id === "email" && type === "email" && isPlainObject(options)) {
-      const problems = emailOptionProblems(options);
+    if (isPlainObject(options)) {
+      const problems = declarationProblems(type, options);
       for (const { field, message } of problems) {
         errors.push({ path: `${fieldPath}.options${field ? `.${field}` : ""}`, message });
       }
@@ -357,9 +356,8 @@ function checkProviders(
       id,
       type,
       enabled: typeof item.enabled === "boolean" ? item.enabled : id === "email" && type === "email" ? false : true,
-      options: id === "email" && type === "email"
-        ? mergePatch(defaults.find((provider) => provider.id === "email" && provider.type === "email")?.options ?? {}, options ?? {})
-        : (options as Record<string, unknown> | undefined) ?? {},
+      // Transport is one authorization target, never a deep merge with another account.
+      options: type === "email" ? { ...defaultEmailOptions(), ...options } : options ?? {},
     });
   });
   // Saving the first email field/switch creates an email-only sparse array. It must not

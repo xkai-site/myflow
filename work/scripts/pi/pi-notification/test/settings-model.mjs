@@ -178,4 +178,26 @@ step("Email test fingerprint tracks sender inputs/credential revision, never arb
   assert.notEqual(emailTestKey(config, credential), emailTestKey(config, { ...credential, revision: 1 }));
   assert.notEqual(emailTestKey(config, credential), emailTestKey(config, { ...credential, source: "vault" }));
 });
+step("Mail account focus, routes and feedback fingerprints include the exact channel and SMTP target", () => {
+  const config = defaultConfig();
+  const transport = { type: "smtp", profile: "custom", host: "smtp.example.org", port: 465, security: "tls", username: "bot" };
+  const options = { from: "bot@example.org", to: ["reader@example.org"], transport };
+  config.providers.push({ id: "work", type: "email", enabled: true, options });
+  config.channels = ["work"];
+  const credential = { source: "vault", state: "configured", revision: 0, message: "ready" };
+  assert.equal(emailSetup(config, credential, "work").next, undefined);
+  assert.deepEqual(settingsTestTarget(config, undefined, "email-config", "work"), { channels: ["work"], emailOnly: true });
+  assert.deepEqual(settingsTestTarget(config, item(config, "provider:work"), "home"), { channels: ["work"], emailOnly: true });
+  const key = () => emailTestKey(config, credential, "work");
+  const before = key();
+  assert.notEqual(before, emailTestKey(config, credential, "email"));
+  for (const [field, next] of Object.entries({ host: "other.example.org", port: 587, security: "starttls", username: "other" })) {
+    const previous = transport[field];
+    transport[field] = next;
+    assert.notEqual(key(), before, field);
+    transport[field] = previous;
+  }
+  transport.password = "not-a-real-password";
+  assert.equal(key(), before, "fingerprints pick only non-sensitive fields");
+});
 console.log(`Settings model: ${passed} passed`);

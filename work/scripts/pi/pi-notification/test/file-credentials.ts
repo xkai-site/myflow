@@ -2,8 +2,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs, { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import os, { tmpdir } from "node:os";
+import { credentialsFor } from "../src/infrastructure/mail-accounts.ts";
+import { credentialId, credentialEnv } from "../src/mail/identity.ts";
+import { resolveMailTarget } from "../src/mail/profiles.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linuxCredentialSelection } from "../src/infrastructure/file-credentials.ts";
@@ -36,8 +39,33 @@ const mode = (path: string) => statSync(path).mode & 0o7777;
 const issueCode = (result: CredentialResult) => result.ok ? undefined : result.issue.code;
 const validRead = (value: string | undefined) => value === a || value === b || value === undefined;
 
+// Also exercise the production resolver in fresh processes. Never open the native keyring.
+const { userInfo } = os;
+os.userInfo = (() => ({ ...userInfo(), homedir: home })) as typeof userInfo;
+syncBuiltinESMExports();
+const require = createRequire(import.meta.url);
+require.cache[require.resolve("@napi-rs/keyring")] = { loaded: true, exports: { Entry: class {
+  getPassword() { return null; }
+  setPassword() { throw new Error("unexpected native write"); }
+  deletePassword() { throw new Error("unexpected native delete"); }
+} } } as NodeModule;
+const target = (name: string, profile = "qq") => resolveMailTarget({ transport: { type: "smtp", profile }, from: `${name}@${profile}.com` });
+const first = target("first");
+const second = target("second");
+const other = target("other", "163");
+for (const account of [first, second, other]) delete process.env[credentialEnv(account)];
+delete process.env.PI_NOTIFY_QQ_SMTP_AUTH_CODE;
 if (worker === "worker") {
-  if (operation === "rotate") assert.ok(credentials.save(b, "file").ok);
+  if (operation === "pin-a" || operation === "pin-b") {
+    process.env.PI_NOTIFY_QQ_SMTP_AUTH_CODE = "fixture-env-only";
+    const account = operation === "pin-a" ? first : second;
+    const result = credentialsFor(account).read();
+    if (result.value) writeFileSync(join(home, operation), credentialId(account));
+  } else if (operation === "check-accounts") {
+    assert.ok(credentialsFor(first).read().value === a);
+    assert.ok(credentialsFor(second).read().value === b);
+    assert.ok(credentialsFor(other).read().value === systemValue);
+  } else if (operation === "rotate") assert.ok(credentials.save(b, "file").ok);
   else if (operation === "delete") assert.ok(credentials.delete("file").ok);
   else if (operation === "read") assert.ok(credentials.read().value === a);
   else if (operation === "select-file" || operation === "select-system") assert.ok(choose(operation === "select-file" ? "file" : "system").ok);
@@ -195,14 +223,14 @@ try {
   assert.equal(credentials.status().issue?.code, "invalid_environment");
   injected = undefined;
   chmodSync(file, 0o600);
-  const other = join(home, "other-fake");
-  linkSync(file, other);
+  const otherFile = join(home, "other-fake");
+  linkSync(file, otherFile);
   rejectsUnsafePath();
   unlinkSync(file);
-  symlinkSync(other, file);
+  symlinkSync(otherFile, file);
   rejectsUnsafePath();
   unlinkSync(file);
-  assert.ok(readFileSync(other, "ascii") === a);
+  assert.ok(readFileSync(otherFile, "ascii") === a);
   mkdirSync(file, { mode: 0o700 });
   rejectsUnsafePath();
   rmSync(file, { recursive: true });
@@ -217,7 +245,7 @@ try {
   assert.equal(credentials.status().issue?.code, "invalid_file");
   assert.equal(issueCode(choose("system")), "invalid_file");
   unlinkSync(marker);
-  symlinkSync(other, marker);
+  symlinkSync(otherFile, marker);
   rejectsUnsafePath();
   unlinkSync(marker);
   rmSync(join(home, ".local"), { recursive: true });
@@ -228,5 +256,34 @@ try {
   assert.equal(unsafe.issue.code, "unsafe_path");
   assert.equal(issueCode(choose("file")), "unsafe_path");
   assert.deepEqual(readdirSync(join(home, "elsewhere")), []);
-  console.log("File credentials: Linux permissions, confirmed save and failure stages, injection, corruption and multiprocess selection/updates passed");
+  unlinkSync(join(home, ".local"));
+  assert.ok(choose("file").ok);
+  assert.ok(credentials.save(a, "file").ok);
+  assert.ok(credentialsFor(first).read().value === a, "existing QQ file must continue working without a copy");
+  assert.equal(credentialsFor(second).status().state, "missing");
+  assert.ok(credentialsFor(second).selectStorage!("file").ok);
+  assert.ok(credentialsFor(second).save(b, "file").ok);
+  assert.ok(credentialsFor(other).selectStorage!("file").ok);
+  assert.ok(credentialsFor(other).save(systemValue, "file").ok);
+  await child("check-accounts");
+  assert.ok(credentialsFor(second).selectStorage!("system").ok);
+  assert.equal(credentialsFor(second).status().state, "missing");
+  assert.ok(credentialsFor(first).read().value === a);
+  assert.ok(credentialsFor(other).read().value === systemValue);
+  assert.ok(credentialsFor(second).selectStorage!("file").ok);
+  assert.ok(credentialsFor(second).delete("file").ok);
+  assert.equal(credentialsFor(second).status().state, "missing");
+  assert.ok(readFileSync(file, "ascii") === a);
+  rmSync(join(home, ".local"), { recursive: true });
+  const owner = join(home, ".pi-notification-qq-account");
+  unlinkSync(owner);
+  symlinkSync(otherFile, owner);
+  assert.equal(credentialsFor(first).status().issue?.code, "unsafe_path");
+  unlinkSync(owner);
+  await Promise.all([child("pin-a"), child("pin-b")]);
+  const winners = readdirSync(home).filter(path => path.startsWith("pin-"));
+  assert.equal(winners.length, 1, "only one concurrent process may consume the legacy injection");
+  assert.equal(readFileSync(join(home, winners[0]), "ascii"), readFileSync(owner, "ascii"));
+  assert.equal(mode(owner), 0o600);
+  console.log("File credentials: Linux permissions, confirmed save and failure stages, injection, corruption, multiprocess account binding and updates passed");
 } finally { rmSync(home, { recursive: true, force: true }); }

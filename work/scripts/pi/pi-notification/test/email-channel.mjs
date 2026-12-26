@@ -8,12 +8,33 @@ const require = createRequire(import.meta.url);
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const mail = async (name) => import(pathToFileURL(path.join(root, "src", name)).href);
-const { createQqSmtpSender, QQ_AUTH_ENV } = await mail("mail/smtp.ts");
-const { createQqCredentials, CredentialStoreError } = await mail("mail/credentials.ts");
+const { createSmtpSender } = await mail("mail/smtp.ts");
+const { resolveMailTarget } = await mail("mail/profiles.ts");
+const createQqSmtpSender = (options, deps) => createSmtpSender(resolveMailTarget({ transport: { type: "smtp", profile: "qq" }, ...options }), deps);
+const { createQqCredentials, CredentialStoreError, QQ_AUTH_ENV } = await mail("mail/credentials.ts");
 let stored;
 const vault = { check() {}, get: () => stored, set: (value) => { stored = value; }, delete: () => { stored = undefined; } };
 const credentials = createQqCredentials(vault, () => process.env[QQ_AUTH_ENV]);
-const { createEmailNotifier, MAX_MAIL_CONTENT_BYTES } = await mail("providers/email.ts");
+const { createEmailNotifier, validateEmailOptions, MAX_MAIL_CONTENT_BYTES } = await mail("providers/email.ts");
+const custom = { type: "smtp", profile: "custom", host: "mail.example.org", port: 587, security: "starttls", username: "operator" };
+const account = { from: "sender@163.com", to: ["a@example.org"] };
+assert.equal(validateEmailOptions({ ...account, transport: { type: "smtp", profile: "163" } }), undefined);
+assert.equal(validateEmailOptions({ ...account, transport: custom }), undefined);
+for (const transport of [
+  { type: "http", profile: "qq" }, { type: "smtp", profile: "unknown" },
+  { type: "smtp", profile: "qq", host: custom.host }, { type: "smtp", profile: "163", username: "other" },
+  { ...custom, security: "plain" }, { ...custom, tls: { rejectUnauthorized: false } },
+  { ...custom, username: "" }, { ...custom, username: "x\r\nAUTH" }, { ...custom, password: "private-placeholder" },
+  ...[0, 65536, 1.5, "587"].map(port => ({ ...custom, port })),
+  ...["", "https://smtp.local", "user@host", "a..test", "-a.test", "a.test:25", "127.0.0.1", "host\n"].map(host => ({ ...custom, host })),
+]) {
+  const issue = validateEmailOptions({ ...account, transport });
+  assert.ok(issue, "unsafe transport accepted");
+  assert.doesNotMatch(issue, /private-placeholder/);
+}
+for (const to of ["invalid", "extra,recipient@example.org", "name:a@example.org;", "a@example.org\0"]) {
+  assert.ok(validateEmailOptions({ ...account, to: [to], transport: custom }));
+}
 const logLines = [];
 const logger = { log: (_level, text, meta) => logLines.push({ text, meta }), record() {} };
 
@@ -115,7 +136,7 @@ try {
     validate: () => undefined,
     async send(message) {
       attempts.push(message.to);
-      if (message.to === "bad@example.org" && attempts.filter((address) => address === message.to).length === 1) throw new Error("QQ SMTP 发送失败 (EAUTH)");
+      if (message.to === "bad@example.org" && attempts.filter((address) => address === message.to).length === 1) throw new Error("SMTP 发送失败 (EAUTH)");
     },
     async dispose() {},
   };
@@ -191,7 +212,7 @@ try {
     transport: { type: "smtp", profile: "qq" }, from: "sender@qq.com", to: ["one@example.org"], subjectPrefix: "[Pi]",
   }, { log: logger, sender: {
     validate: () => undefined,
-    async send() { throw new Error("QQ SMTP 发送失败 (SMTP_DNS_ERROR)"); },
+    async send() { throw new Error("SMTP 发送失败 (SMTP_DNS_ERROR)"); },
     async dispose() {},
   } });
   await assert.rejects(dnsFailureNotifier.send({ ...request, dedupeKey: "dns-failure" }, new AbortController().signal), (error) => {

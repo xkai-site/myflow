@@ -1,7 +1,8 @@
 /** Setting descriptions: identity, presentation, input parsing and owned write operations.
  * Session/default state and transaction semantics live in settings-state.ts. No IO here.
  */
-import { getPathValue } from "./patch.ts";
+import { getPathValue, isPlainObject } from "./patch.ts";
+import { mailProfiles, validEmailAddress } from "./mail/profiles.ts";
 import { resolveChannels } from "./rules.ts";
 import type { NotificationConfig, NotifyLevel } from "./types.ts";
 
@@ -294,30 +295,44 @@ export function buildSettingItems(config: NotificationConfig): SettingItem[] {
       format: booleanLabel,
       userPath: `providers.${provider.id}.enabled`,
     });
-    if (provider.id === "email" && provider.type === "email") {
+    if (provider.type === "email") {
+      const { id } = provider;
+      const qq = getPathValue(provider.options, "transport.profile") === "qq";
       items.push(
-        emailOption("from", "发件 QQ 邮箱"),
-        emailOption("to", "收件邮箱（多个）"),
-        emailOption("subjectPrefix", "主题前缀")
+        emailOption(id, "from", qq ? "发件 QQ 邮箱" : "发件邮箱"),
+        emailOption(id, "to", "收件邮箱（多个）"),
+        emailOption(id, "subjectPrefix", "主题前缀"),
+        {
+          id: `provider:${id}:transport`, group: "邮箱", label: "邮件服务商", kind: "enum",
+          providerId: id, providerOptionPath: "transport", userPath: `providers.${id}.options.transport`,
+          read: (current) => current.providers.find(entry => entry.id === id)?.options.transport,
+          patch: (value) => ({ kind: "providerOption", id, optionPath: "transport", value }),
+          candidates: () => [],
+          format: (value) => {
+            if (!isPlainObject(value)) return "—";
+            const label = mailProfiles.find(profile => profile.id === value.profile)?.label ?? "—";
+            return value.host ? `${label} · ${value.host}:${value.port} (${value.security})` : label;
+          },
+        },
       );
     }
   }
   return items;
 }
-function emailOption(optionPath: "from" | "to" | "subjectPrefix", label: string): SettingItem {
+function emailOption(id: string, optionPath: "from" | "to" | "subjectPrefix", label: string): SettingItem {
   const list = optionPath === "to";
   return {
-    id: `provider:email:${optionPath}`,
+    id: `provider:${id}:${optionPath}`,
     group: optionPath === "subjectPrefix" ? "邮箱专业" : "邮箱",
     label,
     kind: list ? "collection" : "enum",
-    providerId: "email",
+    providerId: id,
     providerOptionPath: optionPath,
-    userPath: `providers.email.options.${optionPath}`,
-    read: (config) => getPathValue(config.providers.find((entry) => entry.id === "email")?.options, optionPath),
+    userPath: `providers.${id}.options.${optionPath}`,
+    read: (config) => getPathValue(config.providers.find((entry) => entry.id === id)?.options, optionPath),
     patch: (value) => ({
       kind: "providerOption",
-      id: "email",
+      id,
       optionPath,
       value: list ? (Array.isArray(value) ? value : []) : value,
     }),
@@ -334,10 +349,10 @@ function emailOption(optionPath: "from" | "to" | "subjectPrefix", label: string)
       ? "最多 50 个收件地址，逗号分隔；留空清除"
       : optionPath === "from"
       ? "发件邮箱地址，最长 254 字符；留空清除"
-      : "主题前缀，最长 254 字符；可留空",
+      : "主题前缀，最长 120 字符；可留空",
     parseInput: (text) => {
       const value = text.trim();
-      if (value.length > (list ? 12700 : 254) || /[\r\n\0]/.test(value))
+      if (value.length > (list ? 12700 : optionPath === "subjectPrefix" ? 120 : 254) || /[\r\n\0]/.test(value))
         return { ok: false, message: "输入过长或包含换行" };
       if (list) {
         const addresses = [
@@ -350,12 +365,12 @@ function emailOption(optionPath: "from" | "to" | "subjectPrefix", label: string)
         ];
         if (
           addresses.length > 50 ||
-          addresses.some((address) => !/^[^\s@,，<>]+@[^\s@,，<>]+\.[^\s@,，<>]+$/.test(address))
+          addresses.some((address) => !validEmailAddress(address))
         )
           return { ok: false, message: "请提供最多 50 个有效邮箱地址，以逗号分隔" };
         return { ok: true, value: addresses };
       }
-      return optionPath === "from" && value && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value)
+      return optionPath === "from" && value && !validEmailAddress(value)
         ? { ok: false, message: "请输入有效发件邮箱地址" }
         : { ok: true, value };
     },

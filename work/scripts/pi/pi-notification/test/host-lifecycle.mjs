@@ -1,4 +1,6 @@
-import "./fixtures/isolate-keyring.cjs";
+import { newAccount } from "./fixtures/isolate-keyring.cjs";
+import { credentialEnv } from "../src/mail/identity.ts";
+import { resolveMailTarget } from "../src/mail/profiles.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHmac } from "node:crypto";
@@ -1593,7 +1595,40 @@ function captureMail(label, expectedAuth, readVault = () => undefined) {
     restore() { cp.fork = fork; syncBuiltinESMExports(); },
   };
 }
+await step("多账号：真实结算按独立规则并发投递，同服务商凭据互不通用，缺码只关闭该实例", async () => {
+  newAccount();
+  const capture = captureMail("multiple-accounts", "never-used");
+  const accounts = {};
+  const env = { PI_NOTIFY_QQ_SMTP_AUTH_CODE: "fixture-legacy-only" };
+  const providers = ["primary", "backup", "relay", "missing", "other-route"].map(id => {
+    const transport = id === "relay" ? { type: "smtp", profile: "custom", host: "mail.example.org", port: 587, security: "starttls", username: "service" }
+      : { type: "smtp", profile: "163" };
+    const options = { transport, from: `${id}@163.com`, to: [`${id}@example.org`] };
+    const target = resolveMailTarget(options);
+    const environment = credentialEnv(target);
+    accounts[options.from] = { environment, host: target.host, username: target.username };
+    if (id !== "missing") env[environment] = `fixture-${id}-only`;
+    return { id, type: "email", enabled: true, options };
+  });
+  const channels = ["primary", "backup", "relay", "missing"];
+  try {
+    await withEnv({ ...env, NOTIFY_TEST_ACCOUNTS: JSON.stringify(accounts) }, async () => {
+      const host = await makeHost({ label: "multiple-accounts", extensions: [PROBE_ENTRY, PLUGIN_ENTRY],
+        userConfig: { ...NO_COALESCE, channels: ["other-route"], providers, rules: { runCompleted: { channels } } } });
+      try {
+        await host.useModel("probe-fake", "fake-model");
+        const result = await promptForReceipts(host, channels.length);
+        assert.deepEqual(result.deliveries.filter(row => row.ok).map(row => row.providerId).sort(), ["backup", "primary", "relay"]);
+        assert.deepEqual(result.deliveries.filter(row => row.skipped).map(row => [row.providerId, row.attempts]), [["missing", 0]]);
+        assert.deepEqual(capture.messages().map(row => row.to).sort(), ["backup@example.org", "primary@example.org", "relay@example.org"]);
+        for (const code of Object.values(env)) assert.ok(!JSON.stringify(result.plugin).includes(code));
+      } finally { await host.dispose(); }
+    });
+  } finally { capture.restore(); }
+});
+
 await step("投递邮箱不在 Pi 读取凭据：缺码产生不可用回执，挂起的凭据读取受子进程时限控制", async () => {
+  newAccount();
   const binding = requireForTest("@napi-rs/keyring");
   const original = binding.Entry;
   let parentReads = 0;
@@ -1638,6 +1673,7 @@ await step("投递邮箱不在 Pi 读取凭据：缺码产生不可用回执，�
 // Both journeys enter through /notify and settle a real offline Agent session. Only the
 // external vault, DNS and SMTP edges are fixtures; no manual submission or route patch.
 for (const existing of [true, false]) await step(existing ? "邮箱旅程：修复 v0.2.3 未使用渠道" : "邮箱旅程：从空 Profile 连接并启用", async () => {
+  newAccount();
   const binding = requireForTest("@napi-rs/keyring"); // isolate-keyring preloaded before the plugin
   const original = binding.Entry;
   const code = "fixture-journey-only";
@@ -1733,6 +1769,7 @@ for (const existing of [true, false]) await step(existing ? "邮箱旅程：修�
 });
 
 await step("R 实际宿主：旧配置简要，显式完整仅邮件发送多轮工具后的最终回复", async () => {
+  newAccount();
   const capture = captureMail("content", "test-only");
   const finalReply = "\n# PRIVATE FINAL\n\n- list\n  - nested\n\n```js\n\tconst a = '<tag>';\n```\n\n" + "long paragraph\n".repeat(200) + "final tail\n";
   const config = {

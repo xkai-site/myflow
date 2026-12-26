@@ -11,6 +11,34 @@ export function resolveChannels(config: NotificationConfig, rule: Pick<RuleConfi
   return [...(rule.channels === "inherit" ? config.channels : rule.channels)];
 }
 
+const OUTCOMES = {
+  completed: { key: "runCompleted", kind: "run_completed", status: "已完成" },
+  failed: { key: "runFailed", kind: "run_failed", status: "运行失败" },
+  aborted: { key: "runAborted", kind: "run_aborted", status: "已中止" },
+} as const;
+type RuleKey = keyof NotificationConfig["rules"];
+const outcomeKeys = new Set<RuleKey>(Object.values(OUTCOMES).map(outcome => outcome.key));
+
+/** 结算状态决定文案；即使随后中止或压缩失败，输出上限仍决定等级下限。 */
+function runLevel(level: NotifyLevel, stopReason: RunOutcome["stopReason"]): NotifyLevel {
+  return stopReason === "length" && LEVEL_RANK[level] < LEVEL_RANK.warning ? "warning" : level;
+}
+
+/** 设置状态和费用采样判断的是可能投递的规则，不是某次投递的回执。 */
+export function enabledRoutes(config: NotificationConfig) {
+  const keys = Object.keys(config.rules) as RuleKey[];
+  return keys.filter(key => config.rules[key].enabled).map(key => {
+    const rule = config.rules[key];
+    const outcome = outcomeKeys.has(key);
+    const highestLevel = outcome ? runLevel(rule.level, "length") : rule.level;
+    return {
+      channels: resolveChannels(config, rule),
+      meetsMinimum: LEVEL_RANK[highestLevel] >= LEVEL_RANK[config.minLevel],
+      usesRunCost: outcome || (key === "toolFailed" && config.rules.toolFailed.mode === "aggregate"),
+    };
+  });
+}
+
 const toolFailureCount = (failures: ToolFailure[]) => failures.reduce((sum, failure) => sum + failure.count, 0);
 const describeToolFailures = (count: number) => count > 0 ? `工具执行失败 ${count} 次` : "";
 
@@ -69,13 +97,9 @@ export function evaluateRunOutcome(
 ): NotificationRequest | null {
   const { outcome } = input;
   if (outcome.status === "unknown") return null;
-  const hitOutputLimit = outcome.stopReason === "length";
-  const truncated = outcome.status === "completed" && hitOutputLimit;
-  const { kind, status, rule } = outcome.status === "completed"
-    ? { kind: "run_completed", status: truncated ? "输出已截断" : "已完成", rule: config.rules.runCompleted } as const
-    : outcome.status === "failed"
-      ? { kind: "run_failed", status: "运行失败", rule: config.rules.runFailed } as const
-      : { kind: "run_aborted", status: "已中止", rule: config.rules.runAborted } as const;
+  const truncated = outcome.status === "completed" && outcome.stopReason === "length";
+  const { key, kind, status } = OUTCOMES[outcome.status];
+  const rule = config.rules[key];
   if (!rule.enabled) return null;
 
   const error = outcome.status === "failed" ? singleLine(outcome.errorMessage ?? "") : "";
@@ -88,8 +112,8 @@ export function evaluateRunOutcome(
 
   return request({
     kind,
-    level: hitOutputLimit && LEVEL_RANK[rule.level] < LEVEL_RANK.warning ? "warning" : rule.level,
-    status,
+    level: runLevel(rule.level, outcome.stopReason),
+    status: truncated ? "输出已截断" : status,
     body,
     dedupeKey: `${outcome.sessionId}:${outcome.runId}:${kind}`,
     channels: resolveChannels(config, rule),
@@ -114,10 +138,13 @@ export function evaluateToolFailure(
 ): NotificationRequest | null {
   const rule = config.rules.toolFailed;
   if (!rule.enabled || input.toolFailures.length === 0) return null;
-  const immediate = rule.mode === "immediate";
-  if (immediate && input.toolName === undefined) return null;
+  const mode = input.toolName === undefined ? "aggregate" : "immediate";
+  if (mode !== rule.mode) return null;
+  const immediate = mode === "immediate";
+  // 即时模式按单个工具触发，文案仍展示整次运行的累计次数。
   const count = toolFailureCount(immediate ? input.accumulated ?? input.toolFailures : input.toolFailures);
-  if (count <= 0 || (!immediate && count < rule.threshold)) return null;
+  const triggerCount = immediate ? input.toolFailures.find(failure => failure.toolName === input.toolName)?.count ?? 0 : count;
+  if (triggerCount < rule.threshold) return null;
 
   return request({
     kind: "tool_failed",

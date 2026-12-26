@@ -28,7 +28,8 @@ const model = await jiti.import("../src/ui-model.ts");
 const { createQqCredentials, CredentialStoreError } = await jiti.import("../src/mail/credentials.ts");
 const { systemCredentialStore } = await jiti.import("../src/infrastructure/keyring.ts");
 const { createEmailNotifier } = await jiti.import("../src/providers/email.ts");
-const { createQqSmtpSender } = await jiti.import("../src/mail/smtp.ts");
+const { createSmtpSender } = await jiti.import("../src/mail/smtp.ts");
+const { resolveMailTarget } = await jiti.import("../src/mail/profiles.ts");
 const { createRegistry } = await jiti.import("../src/providers/registry.ts");
 const { createSettingsHost } = await jiti.import("../src/settings-actions.ts");
 const { NotifySettingsComponent } = await jiti.import("../src/ui.ts");
@@ -46,7 +47,7 @@ function harness(raw, options = {}) {
   const calls = { set: [], save: [], test: [], reload: 0, credential: [], unsubscribe: 0 };
   const effective = () => settingState.applyOverlay(config.loadConfig({ agentDir: dir }).config, overlay).config;
   const host = {
-    emailDeclaredEnabled: () => effective().providers.some((p) => p.id === "email" && p.enabled),
+    emailDeclaredEnabled: (id = "email") => effective().providers.some((p) => p.id === id && p.enabled),
     config: effective, userRaw: () => config.readUserConfigRaw(dir).raw,
     runtimeState: () => ({ degraded: config.loadConfig({ agentDir: dir }).degraded, configError: config.loadConfig({ agentDir: dir }).errors.length > 0, quiet: options.quiet, terminalIssue: options.terminalIssue, channelIssues: options.channelIssues }),
     saveChanges(items) {
@@ -108,7 +109,12 @@ function harness(raw, options = {}) {
       if (options.immediateTest) options.immediateTest(onProgress);
       return { ok: true, message: "已排队，尚未发送", unsubscribe: () => { calls.unsubscribe++; } };
     },
-    testEmail(onProgress) { return host.test(["email"], onProgress); },
+    testEmail(onProgress, id = "email") { return host.test([id], onProgress); },
+    completeConnection(plan, secret, from, id) {
+      const result = plan.save(secret);
+      const item = settings.buildSettingItems(effective()).find((entry) => entry.id === `provider:${id}:from`);
+      return result.ok && from && item.read(effective()) !== from ? host.setValue(item, from) : result;
+    },
     reload() { calls.reload++; return { ok: true, message: "已重读，保留本对话修改" }; },
     statusLines: () => ["状态与诊断", ...Array.from({ length: 24 }, (_, i) => `诊断行 ${i}`)],
     preview: () => ({ ok: true, message: "示例，不会发送", lines: ["已完成 [2分35秒，$0.0246] - 示例会话", "固定数据，不读取真实回复"] }),
@@ -121,13 +127,14 @@ function harness(raw, options = {}) {
   if (options.realActions) {
     const credentials = options.credentials ?? createQqCredentials({ check() {},
       get: () => options.vault?.value, set(value) { options.vault.value = value; }, delete() { delete options.vault.value; } }, () => undefined);
-    const application = createSettingsHost({ credentials, config: effective, declared: effective, configLoad: () => config.loadConfig({ agentDir: dir }),
+    const application = createSettingsHost({ credentials, credentialsFor: options.credentialsFor, config: effective, declared: effective, configLoad: () => config.loadConfig({ agentDir: dir }),
       agentDir: () => dir, log: { log() {}, record() {} }, sessionId: () => "fake-ui", isSilenced: () => false,
       service() { throw new Error("Settings interactions must not access delivery service"); }, reload() {},
       overlay: () => overlay, setOverlay(next) { overlay = next; }, userRaw: host.userRaw });
     for (const name of ["channelActivation", "enableChannel", "setValue", "saveDefault", "saveChanges", "followUserDefault", "restoreBuiltinDefault", "preview",
-      "credentialStorage", "selectCredentialStorage", "prepareCredentialSave", "localCredentialState"]) host[name] = application[name];
-    if (application.credentialStorage) {
+      "configureEmail", "completeConnection", "credentialStorage", "selectCredentialStorage", "prepareCredentialSave", "localCredentialState"]) host[name] = application[name];
+    if (options.credentialsFor) host.credentialState = application.credentialState;
+    if (application.credentialStorage || options.credentialsFor) {
       host.saveCredential = application.saveCredential;
       host.deleteCredential = application.deleteCredential;
     }
@@ -409,7 +416,7 @@ try {
     const h = harness({ channels: ["terminal"] }, { credentials, realActions: true });
     const log = { record: (event) => records.push(event), log: (...args) => records.push(args) };
     const registry = createRegistry({ log });
-    registry.register("email", (id, options) => createEmailNotifier(id, options, { log, sender: createQqSmtpSender(options, {
+    registry.register("email", (id, options) => createEmailNotifier(id, options, { log, sender: createSmtpSender(resolveMailTarget(options), {
       credentials, lookup: async () => [{ address: "203.0.113.10", family: 4 }],
       transportFactory(transport) {
         assert.equal(transport.auth.pass, secret);
@@ -628,6 +635,98 @@ try {
     assert.match(h.frame().join(""), /批量保存失败/);
     assert.equal(fs.readFileSync(config.userConfigPath(h.dir), "utf8"), "{broken");
     assert.equal(h.overlay().patch.enabled, false);
+  });
+  await step("多邮箱：选择预置、添加与连接两个账号、独立测试/保存/断开，不重用凭据", () => {
+    const vault = new Map();
+    const credentialsFor = (target) => {
+      const key = JSON.stringify(target);
+      return createQqCredentials({ check() {}, get: () => vault.get(key), set: (code) => vault.set(key, code), delete: () => vault.delete(key) }, () => undefined);
+    };
+    const h = harness(undefined, { vault: {}, realActions: true, credentialsFor });
+    for (const id of ["work", "backup"]) {
+      home(h);
+      row(h, "邮箱管理", true);
+      row(h, "添加邮箱账号", true);
+      row(h, "163 邮箱", true);
+      h.press(id);
+      h.press(K.enter);
+      assert.match(h.frame()[0], new RegExp(id));
+      row(h, "连接 163 邮箱", true);
+      assert.doesNotMatch(h.frame().join(""), /QQ|mail\.qq/);
+      h.press(`${id}@163.com`);
+      h.press("\t");
+      const token = `fake-only-${id}`;
+      h.press(token);
+      assert.ok(!JSON.stringify([h.frame(), h.state()]).includes(token));
+      h.press(K.enter);
+      assert.ok(vault.size, h.frame().join("\n"));
+      assert.match(focusedLine(h), /收件邮箱/);
+      h.press(K.enter);
+      h.press("reader@example.com");
+      h.press(K.enter);
+      assert.match(focusedLine(h), new RegExp(id));
+      h.press(K.enter);
+      confirm(h);
+      h.press(K.test);
+      const test = h.calls.test.at(-1);
+      assert.deepEqual(test.channels, [id]);
+      test.onProgress({ id: "mock", stage: "result", result: { providerId: id, ok: true } });
+      test.onProgress({ id: "mock", stage: "finished" });
+      assert.match(h.frame().join(""), /测试：服务已接受/);
+      assert.ok(!JSON.stringify([h.overlay(), h.state(), h.frame()]).includes(token));
+    }
+    assert.equal(vault.size, 2);
+    row(h, "保存为默认设置", true);
+    confirm(h);
+    assert.ok(!h.raw().providers.some((p) => p.id === "work"), "保存邮箱页不夹带另一账号");
+    const saved = h.raw().providers.find((p) => p.id === "backup");
+    assert.equal(saved.options.transport.profile, "163");
+    assert.equal(saved.options.from, "backup@163.com");
+    assert.doesNotMatch(JSON.stringify(h.raw()), /fake-only/);
+    row(h, "断开连接", true);
+    assert.doesNotMatch(h.frame().join(""), /QQ/);
+    confirm(h);
+    assert.equal(h.host.credentialState("backup").state, "missing");
+    assert.equal(h.host.credentialState("work").state, "configured");
+    home(h);
+    row(h, "邮箱管理：work", true);
+    h.press(K.test);
+    assert.deepEqual(h.calls.test.at(-1).channels, ["work"]);
+  });
+  await step("自定义 SMTP：表单可取消，切换安全连接方式、填写认证用户名并检查窄屏布局", () => {
+    const h = harness(undefined, { vault: {}, realActions: true });
+    row(h, "邮箱管理", true);
+    row(h, "邮件服务商", true);
+    row(h, "自定义 SMTP", true);
+    for (const width of [40, 70, 110]) {
+      const frame = h.frame(width);
+      assert.match(frame.join(""), /服务器.*端口.*TLS.*用户名/);
+      for (const line of frame) assert.ok(tui.visibleWidth(line) <= width);
+    }
+    h.press("smtp.example.org");
+    h.press(K.esc);
+    h.press(K.esc);
+    assert.deepEqual(h.overlay(), settingState.emptyOverlay());
+    row(h, "邮件服务商", true);
+    row(h, "自定义 SMTP", true);
+    h.press("smtp.example.org");
+    h.press("\t");
+    for (const _ of "465") h.press("\x7f");
+    h.press("587");
+    h.press("\t");
+    h.press(K.down);
+    h.press("\t");
+    h.press("bot");
+    h.press(K.enter);
+    const options = () => h.host.config().providers.find((p) => p.id === "email").options;
+    assert.deepEqual(options().transport, { type: "smtp", profile: "custom", host: "smtp.example.org", port: 587, security: "starttls", username: "bot" });
+    row(h, "连接 自定义 SMTP", true);
+    assert.match(h.frame().join(""), /smtp\.example\.org:587.*STARTTLS.*bot/);
+    h.press(K.esc);
+    row(h, "邮件服务商", true);
+    row(h, "QQ 邮箱", true);
+    assert.deepEqual(options().transport, { type: "smtp", profile: "qq" });
+    assert.equal(h.calls.test.length, 0);
   });
   await step("邮箱完成闭环：地址、模拟凭据、明确启用、手动测试、只保存邮箱范围", () => {
     const h = harness(undefined, { vault: {} });

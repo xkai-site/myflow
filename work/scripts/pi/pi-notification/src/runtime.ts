@@ -2,8 +2,8 @@
 import { createLifecycle } from "./lifecycle.ts";
 import { createEnvelope } from "./messages.ts";
 import { createMessagePublisher, type MessageSender } from "./api.ts";
-import { evaluateCompactFailure, evaluateSettlement, evaluateToolFailure, evaluateWaitingForUser } from "./rules.ts";
-import { LEVEL_RANK, type Logger, type MessagePublisher, type NotificationConfig, type NotificationService, type RunSummary, type ShutdownReason, type SignalEvent } from "./types.ts";
+import { enabledRoutes, evaluateCompactFailure, evaluateSettlement, evaluateToolFailure, evaluateWaitingForUser } from "./rules.ts";
+import type { Logger, MessagePublisher, NotificationConfig, NotificationService, RunSummary, ShutdownReason, SignalEvent } from "./types.ts";
 
 export interface RuntimeOptions {
   config: NotificationConfig;
@@ -34,14 +34,8 @@ export function createRuntime(options: RuntimeOptions) {
     if (isSilenced()) return false;
     if (publisher?.snapshot().enabled) return true;
     if (!config.enabled) return false;
-    const { runCompleted, runFailed, runAborted, toolFailed } = config.rules;
-    const minimum = LEVEL_RANK[config.minLevel];
-    return [runCompleted, runFailed, runAborted, ...(toolFailed.mode === "immediate" ? [] : [toolFailed])]
-      .some(rule => rule.enabled &&
-        // A length stop can promote a run outcome even if the run is later aborted.
-        Math.max(LEVEL_RANK[rule.level], rule !== toolFailed ? LEVEL_RANK.warning : 0) >= minimum &&
-        (rule.channels === "inherit" ? config.channels : rule.channels)
-          .some(id => config.providers.some(provider => provider.id === id && provider.enabled)));
+    return enabledRoutes(config).some(route => route.usesRunCost && route.meetsMinimum &&
+      route.channels.some(id => config.providers.some(provider => provider.id === id && provider.enabled)));
   }
   function publish(signal: SignalEvent) {
     // /notify and Ctrl+R can enable either output mid-run. Only the first agent_start can
@@ -92,8 +86,8 @@ export function createRuntime(options: RuntimeOptions) {
         if (request) service.submit(request);
       }
       const failure = update.toolFailure;
-      if (failure && config.rules.toolFailed.mode === "immediate" && failure.count >= config.rules.toolFailed.threshold) {
-        const request = evaluateToolFailure({ ...failure, labels, toolFailures: [{ toolName: failure.toolName, count: failure.count }] }, config);
+      if (failure) {
+        const request = evaluateToolFailure({ ...failure, labels, toolFailures: failure.accumulated }, config);
         if (request) service.submit(request);
       }
       if (update.compactFailure && signal.compact) {

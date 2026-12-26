@@ -4,15 +4,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { channelActivation, controlStatus } from "../src/channels.ts";
+import { validateEmailOptions } from "../src/providers/email.ts";
+import { defaultConfig } from "../src/config.ts";
 import { createSettingsHost } from "../src/settings-actions.ts";
 import { createQqCredentials, CredentialStoreError, QQ_AUTH_ENV } from "../src/mail/credentials.ts";
 import { loadConfig, readUserConfigRaw, userConfigPath } from "../src/config.ts";
 import { buildSettingItems } from "../src/settings.ts";
-import { applyOverlay, emptyOverlay } from "../src/settings-state.ts";
+import { applyOverlay, emptyOverlay, overlayEntryData, overlayFromEntry } from "../src/settings-state.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "notify-actions-"));
 let serial = 0, passed = 0;
-function harness(raw, credentials = createQqCredentials({ check() {}, get: () => undefined, set() {}, delete() {} }, () => process.env[QQ_AUTH_ENV]), openUrl, runtimeGuard, diagnosticService) {
+function harness(raw, credentials = createQqCredentials({ check() {}, get: () => undefined, set() {}, delete() {} }, () => process.env[QQ_AUTH_ENV]), openUrl, runtimeGuard, diagnosticService, credentialsFor) {
   const dir = path.join(tmp, String(++serial));
   const file = userConfigPath(dir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -24,7 +27,7 @@ function harness(raw, credentials = createQqCredentials({ check() {}, get: () =>
   let declaration = structuredClone(declared());
   const current = () => { const config = declared(); return runtimeGuard ? runtimeGuard(config) : config; };
   const host = createSettingsHost({
-    credentials, openUrl,
+    credentials, credentialsFor, openUrl,
     config: current, configLoad: () => loadConfig({ agentDir: dir }), agentDir: () => dir, declared: () => declaration,
     log: { log() {}, record() {} }, sessionId: () => "test", isSilenced: () => silenced,
     service: () => {
@@ -40,6 +43,41 @@ function harness(raw, credentials = createQqCredentials({ check() {}, get: () =>
 }
 function step(name, run) { run(); passed++; console.log(`  ✓ ${name}`); }
 try {
+  step("An invalid custom mailbox is unavailable before activation and at delivery", () => {
+    const options = { from: "sender@qq.com", to: ["valid@example.org", "bad"], transport: { type: "smtp", profile: "qq" } };
+    const config = { ...defaultConfig(), channels: ["work"], providers: [{ id: "work", type: "email", enabled: true, options }] };
+    assert.ok(validateEmailOptions(options));
+    assert.equal(channelActivation(config, "work", true).kind, "blocked");
+    assert.equal(controlStatus(config, { restrictions: [], hasCredential: true }).tone, "error");
+  });
+  step("Account targets replace rather than merge; a pending connection cannot cross a host change", () => {
+    const vault = new Map();
+    const creds = target => createQqCredentials({
+      get: () => vault.get(target.host), set: value => vault.set(target.host, value),
+    }, () => undefined);
+    const h = harness({}, undefined, undefined, undefined, undefined, creds);
+    const relay = { type: "smtp", profile: "custom", host: "smtp.example.org", port: 587, security: "starttls", username: "service" };
+    assert.equal(h.host.configureEmail("work", { ...relay, pass: "private-test" }, true).ok, false);
+    assert.equal(h.host.configureEmail("work", relay, true).ok, true);
+    assert.equal(h.host.configureEmail("work", relay, true).ok, false);
+    const draft = h.host.prepareCredentialSave("work", "sender@example.com");
+    assert.equal(draft.kind, "direct");
+    const moved = { ...relay, host: "moved.example.org" };
+    assert.ok(h.host.configureEmail("work", moved, false).ok);
+    assert.equal(h.host.completeConnection(draft, "private-test", "sender@example.com", "work").ok, false);
+    assert.equal(vault.size, 0);
+    const plan = h.host.prepareCredentialSave("work", "sender@example.com");
+    assert.ok(h.host.completeConnection(plan, "private-test", "sender@example.com", "work").ok);
+    assert.equal(h.host.credentialState("work").state, "configured");
+    const restored = overlayFromEntry(overlayEntryData("test", h.overlay(), 0));
+    assert.deepEqual(applyOverlay(defaultConfig(), restored).config, h.current());
+    assert.ok(h.host.saveChanges([h.item("provider:work:transport"), h.item("provider:work:from")]).ok);
+    assert.equal(loadConfig({ agentDir: path.dirname(path.dirname(h.file)) }).config.providers.find(p => p.id === "terminal").enabled, true);
+    assert.ok(h.host.configureEmail("work", { type: "smtp", profile: "163" }, false).ok);
+    assert.deepEqual(h.item("provider:work:transport").read(h.current()), { type: "smtp", profile: "163" });
+    assert.equal(h.host.credentialState("work").state, "missing");
+    assert.doesNotMatch(JSON.stringify([h.host.userRaw(), h.overlay(), restored]), /private-test/);
+  });
   for (const behavior of ["absent", "opens", "unavailable", "throws"]) {
     const opened = [];
     const h = harness({}, undefined, behavior === "absent" ? undefined : async (url) => {

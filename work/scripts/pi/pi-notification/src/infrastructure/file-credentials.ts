@@ -75,12 +75,14 @@ function replaceFile(path: string, value: string): void {
 }
 
 /** The selector is separate so absence of the credential never re-enables a different backend. */
-export function linuxCredentialSelection(system: CredentialStore, account: () => { uid: number; homedir: string } = userInfo): CredentialSelection {
+export function linuxCredentialSelection(system: CredentialStore, account: () => { uid: number; homedir: string } = userInfo, identity?: string): CredentialSelection {
+  const filename = identity ? "smtp" : "qq-smtp";
   function accountLocation() {
     const { uid, homedir } = account();
     if (!isAbsolute(homedir)) throw new CredentialStoreError("unsafe_path");
     const home = resolve(homedir);
-    return { uid, home, dir: join(home, ".local", "share", "pi-notification", "credentials") };
+    const root = join(home, ".local", "share", "pi-notification", "credentials");
+    return { uid, home, dir: identity ? join(root, identity) : root };
   }
 
   function locate(create: boolean) {
@@ -113,7 +115,7 @@ export function linuxCredentialSelection(system: CredentialStore, account: () =>
   }
 
   function fileValue(dir: string, uid: number) {
-    const value = readBounded(join(dir, "qq-smtp"), uid, 128);
+    const value = readBounded(join(dir, filename), uid, 128);
     if (value !== undefined && !validCode(value)) throw new CredentialStoreError("invalid_file");
     return value;
   }
@@ -130,7 +132,7 @@ export function linuxCredentialSelection(system: CredentialStore, account: () =>
   function writeCode(dir: string, uid: number, value: string): void {
     if (!validCode(value)) throw new CredentialStoreError("invalid_file");
     fileValue(dir, uid); // Do not replace a file we refuse to trust.
-    replaceFile(join(dir, "qq-smtp"), value);
+    replaceFile(join(dir, filename), value);
   }
 
   const file: CredentialStore = {
@@ -153,7 +155,7 @@ export function linuxCredentialSelection(system: CredentialStore, account: () =>
       withStoreLock(dir, () => {
         if (modeAt(dir, uid) !== "file") throw new CredentialStoreError("store_changed");
         if (fileValue(dir, uid) === undefined) return;
-        unlinkSync(join(dir, "qq-smtp"));
+        unlinkSync(join(dir, filename));
         syncDirectory(dir);
       });
     }),
@@ -164,7 +166,7 @@ export function linuxCredentialSelection(system: CredentialStore, account: () =>
     let value = readBounded(path, uid, 6);
     if (value === undefined) {
       // If a first connection raced this read, its system marker precedes the credential.
-      if (!inspect(join(dir, "qq-smtp"))) return "system";
+      if (!inspect(join(dir, filename))) return "system";
       value = readBounded(path, uid, 6);
     }
     if (value === "system") return "system";
@@ -179,7 +181,7 @@ export function linuxCredentialSelection(system: CredentialStore, account: () =>
   }
 
   return {
-    filePath: () => join(accountLocation().dir, "qq-smtp"),
+    filePath: () => join(accountLocation().dir, filename),
     current: () => fileOperation(() => {
       const location = locate(false);
       const mode = location ? modeAt(location.dir, location.uid) : "system";
@@ -197,7 +199,7 @@ export function linuxCredentialSelection(system: CredentialStore, account: () =>
       const version = location && selectorVersion(dir);
       if (location && modeAt(dir, location.uid) !== "system") throw new CredentialStoreError("store_changed");
       return {
-        path: join(dir, "qq-smtp"),
+        path: join(dir, filename),
         write: (value) => fileOperation(() => {
           const target = locate(true)!;
           if (target.dir !== dir) throw new CredentialStoreError("store_changed");

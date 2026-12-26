@@ -150,6 +150,49 @@ pi -e ./extensions/index.ts
 
 非 TTY 默认不发本机通知，避免污染 print/json 的 stdout 或意外弹窗。显式指定 `PI_NOTIFY_CHANNEL=toast` 可在非 TTY 下使用系统通知，不写 stdout。
 
+### 邮件服务商与多账号
+
+`/notify → 邮箱管理 → 邮件服务商` 配置当前渠道，或用 **添加邮箱账号** 创建独立渠道。先选预置，再指定渠道 ID，例如 `work`。自定义 SMTP 用 `Tab` 切换字段，`↑↓` 切换 TLS 方式。新增或切换连接时渠道关闭，先核对服务器、发件地址、认证账号和收件人，再连接、开启并按 `Ctrl+T` 测试。首页每个邮箱都有单独的开关和管理入口。按 `Enter` 只在本对话生效；邮箱页批量保存只包含当前邮箱及统一接收选择，跨账号的修改可在首页一起审查保存。删除渠道定义可编辑用户文件，断开凭据与删除定义是两件事。
+
+| `transport.profile` | 服务器及连接 | 认证 |
+|---|---|---|
+| `qq`（内置默认） | `smtp.qq.com:465`，TLS | 完整发件地址和 [QQ 邮箱授权码](https://help.mail.qq.com/detail/106/985) |
+| `163` | `smtp.163.com:465`，TLS | 完整发件地址和客户端授权码；在网页版「设置 → POP3/SMTP/IMAP」开启服务。[网易授权说明](https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac286624f309a1a7089) · [客户端设置参考](https://consumer.huawei.com/cn/support/content/zh-cn00406699/) |
+| `custom` | DNS 主机名 `host`、整数 `port`（1–65535）、`security` 选 `tls` 或强制 `starttls` | `username` 可省略，默认等于 `from`，须有权使用发件地址。使用服务商签发的 SMTP 专用凭据 |
+
+预置不接受覆盖服务器、端口或用户名；自定义不允许明文、跳过证书校验、任意 Nodemailer 参数或 URL。所有邮箱沿用 1–128 位可打印非空格 ASCII 授权码限制。暂不支持 OAuth、API 或免认证中继。收件人用最多 50 个独立的邮箱地址，不写显示名或地址组；非法成员会使配置校验失败，并非部分发送。
+
+示例：默认发往本机和工作邮箱，失败单独发往备用账号和中继。账号可以来自同一服务商；`id` 控制路由，`type: "email"` 选择邮件通知，`transport` 作为一个整体指定连接。
+
+```json
+{
+  "version": 1,
+  "channels": ["terminal", "work"],
+  "rules": { "runFailed": { "channels": ["backup", "relay"] } },
+  "providers": [
+    { "id": "terminal", "type": "terminal", "enabled": true },
+    { "id": "work", "type": "email", "enabled": true, "options": {
+      "transport": { "type": "smtp", "profile": "163" },
+      "from": "work@163.com", "to": ["team@example.org"] } },
+    { "id": "backup", "type": "email", "enabled": true, "options": {
+      "transport": { "type": "smtp", "profile": "163" },
+      "from": "backup@163.com", "to": ["ops@example.org"] } },
+    { "id": "relay", "type": "email", "enabled": true, "options": {
+      "transport": { "type": "smtp", "profile": "custom", "host": "smtp.example.org",
+        "port": 587, "security": "starttls", "username": "notifier" },
+      "from": "alerts@example.org", "to": ["ops@example.org"] } }
+  ]
+}
+```
+
+#### 凭据属于授权目标，不属于渠道 ID
+
+完整身份由协议、Profile、规范化主机名、端口、TLS 模式、认证用户名和发件地址决定。相同目标的不同路由共享凭据；更改其中任一身份字段不会转移旧码。修改主题、收件人、路由或渠道 ID 不改变账号。更新或删除前请核对目标；如需管理原账号，请切回原连接参数。账号凭据不随配置保存、对话覆盖或默认值恢复而复制。
+
+- 填好发件地址后，在该邮箱「高级设置 → 凭据说明与诊断」查看专用变量 `PI_NOTIFY_SMTP_AUTH_<标识>`。标识是 `JSON.stringify(["smtp",profile,host,port,security,username,from])` 的 UTF-8 SHA-256 大写十六进制，**不包含授权码**。优先级：账号专用变量 → 仅旧 QQ 目标可用的兼容变量 → 此账号选定的存储。无效注入不回退。
+- 原版只有一个不含账号信息的 QQ 槽。**升级前先核对原发件地址**。首次加载时优先绑定用户文件中 `id=email` 的 QQ 地址（即使已关闭），否则取文件中首个有地址的 QQ 渠道；没有文件地址时，在首次实际使用旧码或保存时绑定。旧码只能用于 `smtp.qq.com:465` 的隐式 TLS、用户名等于发件地址的 QQ 目标。系统账号 HOME 下 `.pi-notification-qq-account` 以独占创建保存非秘密的账号标识，不复制或删除旧码。多个系统用户、主机或未共享 HOME 的安装各自绑定；不要移除、替换该标识或将其与旧凭据分开恢复。绑定损坏时停止使用旧码。
+- 新目标使用系统凭据库 `pi-notification.smtp` / `<标识>`，Linux 文件使用 `credentials/<标识>/{store,smtp}`，各自选源。授权码只在掩码输入或启动器取密时提供，不写入下面的 JSON 示例。
+
 ### QQ 邮箱
 
 从 **首页 → 邮箱通知** 开始。已有完整配置时不再要求连接；缺少地址或凭据时只补缺项。若只想管理邮箱而不启用通知，请从 **首页 → 邮箱管理** 进入。
@@ -177,7 +220,7 @@ pi -e ./extensions/index.ts
 | Linux 桌面 | 明确使用可访问的 Secret Service，例如 GNOME Keyring、提供 Secret Service 的 KWallet；需要会话 D-Bus 和已解锁的凭据服务 |
 | Linux Headless（含 SSH/tmux） | 可显式使用本机文件，无需桌面、D-Bus 或原生 keyring；也保留 Secret Service 与启动注入 |
 
-使用系统库时保留条目 `pi-notification.qq-smtp` / `authorization-code`。Linux 不退回临时 kernel keyutils。只有未设置或全空白的环境变量才使用选定的本机存储；任何非空注入都不读取本机凭据，除非用户显式管理本机副本。原生模块加载失败、锁定、权限或未知错误、选源异常及写入失败都不触发文件推荐或明文回退。
+旧 QQ 账号使用系统库时保留条目 `pi-notification.qq-smtp` / `authorization-code`。Linux 不退回临时 kernel keyutils。只有未设置或全空白的环境变量才使用选定的本机存储；任何非空注入都不读取本机凭据，除非用户显式管理本机副本。原生模块加载失败、锁定、权限或未知错误、选源异常及写入失败都不触发文件推荐或明文回退。
 
 **Linux 本机文件：** 目录在系统账号 HOME 的 `.local/share/pi-notification/credentials/`，不随 Pi Profile、项目或环境中的 `HOME` 改变。目录权限 `0700`、文件 `0600`；`store` 保留选择，`qq-smtp` 保存授权码。选择以后无需解锁，正常重启后同一用户的新 Pi 自动取用；更新或删除后其他实例下次取用即感知。权限或格式异常时停止取用，不改选其他来源。文件未加密，权限不防同 UID 程序、root、离线磁盘或未加密备份；建议使用专用账号，并排除或加密备份。文件删除不擦除备份，也不撤销 QQ 端授权。
 
@@ -221,13 +264,35 @@ pi -e ./extensions/index.ts
 
 #### 模块边界
 
+```mermaid
+flowchart LR
+  Pi[Pi hooks] --> Runtime --> Lifecycle
+  Lifecycle --> Rules[规则 / 费用 / 路由]
+  Lifecycle --> API[独立机器 API]
+  Rules --> Admission[受理与窗口] --> Service[队列与并发]
+  Service --> Channels[渠道代次 / 全文许可] --> Reliability[熔断 / 重试 / 截止时间]
+  Reliability --> Local[本机与调试]
+  Reliability --> Worker[每次尝试独立 Worker]
+  Worker --> Webhook
+  Worker --> Email[Email 内容与逐收件人回执] --> SMTP
+  Worker --> Target[Profile 与授权目标] --> Credentials[凭据源] --> SMTP
+  TUI --> Actions[设置事务] --> Config[声明与运行快照]
+  Actions --> Target
+  Config --> Runtime
+  Config --> Channels
+```
+
+`providers/catalog.ts` 集中内置渠道创建、校验和全文能力。`effective-config.ts` 在声明上叠加临时限制，`submission-policy.ts` 只在成功入队后提交窗口。`delivery-channels.ts` 按渠道定义值保留实例；定义更改、关闭或移除即取消对应在途工作，恢复旧值也不会复活旧请求。撤销全文许可会取消在途全文并阻止重试，未开始的请求只发简要。已经被接收的外部操作无法撤回。
+
+`delivery-worker.ts` 独立加载 `mail/sender.ts`，校验声明并解析目标，按同一目标装配 `infrastructure/mail-accounts.ts` 和 `mail/smtp.ts`，不接收主进程的凭据对象。`providers/email.ts` 通过 `MailSender` 逐地址发送，接受回执经 IPC 返回，在重试时跳过已接受地址。新增同协议、同认证方式的预置只需在 `mail/profiles.ts` 的 `mailProfiles` 增加 `{ id, label, preset: { host, port, security } }`，再补文档与独立 Worker 测试；若协议不同，再扩展目标解析、凭据身份与 `MailSender` 工厂。
+
 - `src/mail/credentials.ts`：有效凭据解析与本机管理分离，仅依赖注入的环境读取函数和 `CredentialStore`（`check/get/set/delete`）；不依赖 Pi、TUI 或文件系统。其它宿主可显式注入自己的存储适配器，Pi 用户配置不包含后端选择项。
 - `src/infrastructure/keyring.ts`：按需加载的原生适配器，Linux 固定 Secret Service，在原生边界归类已知异常。
 - `src/infrastructure/file-credentials.ts`：Linux 用户级存储方式及本机文件，负责路径、权限、有界读取和原子持久化；SMTP 不感知存储后端。
 - `src/settings-actions.ts` / `src/channels.ts`：通用设置操作、启用检查和就绪状态，消费结构化凭据状态；浏览器能力可由宿主注入，无能力时展示可复制的官方 URL。
 - `src/ui.ts` / `src/ui-secret.ts`：Pi TUI 展示与屏蔽明文输入。`src/commands.ts` / `extensions/index.ts`：Pi 宿主适配和依赖装配；同一个凭据核心同时注入设置与 SMTP 发送器。
 
-使用 `smtp.qq.com:465` / TLS。邮件发送纯文本和轻量 HTML；主题与通知标题一致（可加前缀）。主题、纯文本和 HTML 合计超过 1 MiB UTF-8（MIME 编码前的资源上限）时，整封邮件不发送，投递诊断会明确显示超限，不发送截断的「全文」。SMTP 接受不保证进入收件箱。只接收邮件时，可关闭首页的本机通知，逐规则例外也不会继续向本机发送；原路由仍保留。
+邮件发送纯文本和轻量 HTML；主题与通知标题一致（可加前缀）。主题、纯文本和 HTML 合计超过 1 MiB UTF-8（MIME 编码前的资源上限）时，整封邮件不发送，投递诊断会明确显示超限，不发送截断的「全文」。SMTP 接受不保证进入收件箱。只接收邮件时，可关闭首页的本机通知，逐规则例外也不会继续向本机发送；原路由仍保留。
 
 以下字段位于配置区（不含授权码），Agent 也可直接编辑；`channels` 与规则里的 `"inherit"` 写法与界面一致：
 
@@ -390,7 +455,8 @@ HTTP 输出仅支持 http/https，拒绝内嵌 URL 凭据和重定向。配置�
 |---|---|
 | `PI_NOTIFY_DISABLE=1` | 强制停止所有外发 |
 | `PI_NOTIFY_CHANNEL` | 本机机制：auto / osc777 / osc99 / toast / off；off 不影响 HTTP 或邮件 |
-| `PI_NOTIFY_QQ_SMTP_AUTH_CODE` | QQ SMTP 授权码的显式注入，优先于系统安全存储 |
+| `PI_NOTIFY_QQ_SMTP_AUTH_CODE` | 仅绑定的旧 QQ 账号使用的兼容注入 |
+| `PI_NOTIFY_SMTP_AUTH_<标识>` | 指定邮件授权目标的注入，优先于兼容变量和本机存储 |
 | `PI_NOTIFY_WEBHOOK_SECRET` / `PI_MESSAGE_SECRET` | 示例使用的签名密钥名，可通过 secretEnv 自定义 |
 | `PI_NOTIFY_LOG_FILE` | 启用 JSONL 诊断日志 |
 | `PI_NOTIFY_DEBUG=1` | 将人类可读日志输出到 stderr |

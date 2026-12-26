@@ -17,20 +17,17 @@ import {
   type ConfigLoadResult,
 } from "../src/config.ts";
 import { createRuntime } from "../src/runtime.ts";
-import { emailActivationBlock } from "../src/channels.ts";
+import { effectiveConfig } from "../src/effective-config.ts";
 import { createLogger } from "../src/log.ts";
 import { withReliability } from "../src/providers/decorators.ts";
-import { createDebugNotifier } from "../src/providers/debug.ts";
+import { registerChannels } from "../src/providers/catalog.ts";
 import { externalNotifier } from "../src/delivery-process.ts";
-import { systemCredentialStore } from "../src/infrastructure/keyring.ts";
-import { linuxCredentialSelection } from "../src/infrastructure/file-credentials.ts";
-import { createQqCredentials, QQ_AUTH_ENV } from "../src/mail/credentials.ts";
+import { credentialsFor, draftCredentials, reserveLegacyAccount } from "../src/infrastructure/mail-accounts.ts";
+import { resolveMailTarget } from "../src/mail/profiles.ts";
 import { createRegistry } from "../src/providers/registry.ts";
-import { createTerminalNotifier } from "../src/providers/terminal.ts";
 import { createService } from "../src/service.ts";
 import {
   SESSION_OVERLAY_ENTRY,
-  applyOverlay,
   emptyOverlay,
   isEmptyOverlay,
   overlayEntryData,
@@ -96,36 +93,17 @@ function asPromptKind(value: unknown): UIPromptKind | undefined {
 
 export default function piNotification(pi: ExtensionAPI): void {
   const log = createLogger();
-  const systemStore = systemCredentialStore();
-  const selection = process.platform === "linux" ? linuxCredentialSelection(systemStore) : undefined;
-  const credentials = createQqCredentials(systemStore, () => process.env[QQ_AUTH_ENV], selection);
   const INSTANCE_TOKEN = randomUUID();
-
-  function guardEmailActivation(next: ConfigLoadResult, current: NotificationConfig): ConfigLoadResult {
-    const issue = emailActivationBlock(current, next.config, () => credentials.status());
-    return !issue ? next : { ...next,
-      config: { ...next.config, providers: next.config.providers.map((provider) => provider.id === "email" ? { ...provider, enabled: false } : provider) },
-      warnings: [...next.warnings, { path: "providers.email.enabled", message: `邮箱未开启：${issue}` }],
-    };
-  }
-
-  // Startup and a fresh extension /reload are activation boundaries too. Never persist this gate
-  // or change routes: the file remains the user's declaration, but missing prerequisites cannot open it.
-  const initial = loadConfig({ agentDir: getAgentDir() });
-  let load: ConfigLoadResult = guardEmailActivation(initial, defaultConfig());
-  const config: NotificationConfig = load.config;
-  /** Disk plus this conversation's overlay exactly as declared, before any runtime downgrade. The
-   * settings activation check compares against it, so an email gate the host already closed for a
-   * missing credential never blocks restoring unrelated fields. */
-  let declared: NotificationConfig = structuredClone(initial.config);
-  if (isDisabledByEnv()) config.enabled = false;
-
-  /**
-   * Per-conversation choices: Enter writes here and never to the user file.
-   * The effective config is factory defaults, then user defaults from disk, then this overlay,
-   * combined in one pass inside `adoptConfig`.
-   */
+  const credentials = draftCredentials();
   let overlay: SessionOverlay = emptyOverlay();
+  const config: NotificationConfig = defaultConfig();
+  const resolveConfig = (disk: ConfigLoadResult) => effectiveConfig(disk, overlay, config, provider =>
+    (provider.options.from ? credentialsFor(resolveMailTarget(provider.options)) : credentials).status());
+  const initial = loadConfig({ agentDir: getAgentDir() });
+  const bindingIssue = reserveLegacyAccount(initial.config.providers);
+  if (bindingIssue) log.log("warning", bindingIssue);
+  let { declared, load } = resolveConfig(initial);
+  Object.assign(config, load.config);
 
   const registry = createRegistry({ log });
 
@@ -149,17 +127,10 @@ export default function piNotification(pi: ExtensionAPI): void {
   /** Every channel shares one reliability stack, so timeout, retry, breaker and redaction exist once. */
   const reliable = (notifier: Notifier): Notifier => withReliability(notifier, reliability, log);
 
-  // Default channel: desktop notification through OSC 777, OSC 99 or a Windows toast.
-  registry.register("terminal", (id) =>
-    reliable(createTerminalNotifier(id, { log })));
-  // Diagnostic channel: writes the notification as one log line instead of touching the output.
-  registry.register("debug", (id) =>
-    reliable(createDebugNotifier(id, { log })));
-  // Human delivery has no need for a Pi context. The machine stream remains session-owned.
-  for (const type of ["email", "webhook"] as const) {
-    registry.register(type, (id, options) =>
-      reliable(externalNotifier(id, type, (options ?? {}) as Record<string, unknown>, log, config.delivery.timeoutMs)));
-  }
+  registerChannels(registry, {
+    log, reliable,
+    external: (id, type, options) => externalNotifier(id, type, options, log, () => config.delivery.timeoutMs),
+  });
 
   const service = createService({ config, registry, log, now: () => Date.now(), isSilenced: () => pi.getFlag("no-notify") === true });
   let sessionContext: ExtensionContext | undefined;
@@ -208,36 +179,11 @@ export default function piNotification(pi: ExtensionAPI): void {
 
   /** Copies a re-merged config into the in-memory object the service and lifecycle already hold. */
   function adoptConfig(next: ConfigLoadResult, reason: string): void {
-    // Layer the per-conversation overlay first: it only holds fields the user changed, so every
-    // other field is inherited from the config on disk.
-    const applied = applyOverlay(next.config, overlay);
-    const merged: ConfigLoadResult = applied.problems.length > 0
-      ? { ...next, config: applied.config, warnings: [...next.warnings, ...applied.problems] }
-      : { ...next, config: applied.config };
-    if (applied.problems.length > 0) {
-      // The overlay itself is no longer valid (for example the file now holds a conflicting value):
-      // ignore it as a whole so delivery is unaffected.
-      log.log("warning", "本对话覆盖已失效，已忽略（详见状态总览）");
-    }
-    // The same preflight also guards file/session reloads and races after UI confirmation.
-    // Reject only a new activation, never rewrite any unified or per-rule route.
-    declared = structuredClone(merged.config);
-    const guarded = guardEmailActivation(merged, config);
-    load = guarded;
-    const effective = guarded.config;
-    if (isDisabledByEnv()) effective.enabled = false;
-    // Replaced field by field: the service and lifecycle hold a reference to this same object.
-    config.enabled = effective.enabled;
-    config.minLevel = effective.minLevel;
-    config.channels = effective.channels;
-    config.rules = effective.rules;
-    config.coalesce = effective.coalesce;
-    config.quietHours = effective.quietHours;
-    config.content = effective.content;
-    config.delivery = effective.delivery;
-    config.shutdownFlushMs = effective.shutdownFlushMs;
-    config.providers = effective.providers;
-    config.api = effective.api;
+    const snapshot = resolveConfig(next);
+    if (snapshot.ignoredOverlay) log.log("warning", "本对话覆盖已失效，已忽略（详见状态总览）");
+    ({ declared, load } = snapshot);
+    // Preserve the root reference shared by the lifecycle, runtime and scheduler.
+    Object.assign(config, load.config);
     service.updateProviders();
     runtime.updateConfig();
     log.record({
@@ -246,7 +192,7 @@ export default function piNotification(pi: ExtensionAPI): void {
       sources: next.sources,
       degraded: next.degraded,
       errors: next.errors,
-      warnings: guarded.warnings,
+      warnings: load.warnings,
       overlay: !isEmptyOverlay(overlay),
       enabled: config.enabled,
       minLevel: config.minLevel,
@@ -254,7 +200,7 @@ export default function piNotification(pi: ExtensionAPI): void {
     for (const problem of next.errors) {
       log.log("error", `配置错误 ${problem.path}: ${problem.message}`);
     }
-    for (const problem of guarded.warnings) {
+    for (const problem of load.warnings) {
       log.log("warning", `配置提示 ${problem.path}: ${problem.message}`);
     }
   }
@@ -322,7 +268,7 @@ export default function piNotification(pi: ExtensionAPI): void {
       try {
         await handleNotifyCommand(args, ctx, {
           log,
-          credentials,
+          credentials, credentialsFor,
           config: () => config,
           configLoad: () => load,
           declared: () => declared,

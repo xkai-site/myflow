@@ -20,6 +20,9 @@ Module._load = function (request, ...args) {
   return load.call(this, request, ...args);
 };
 
+const os = require("node:os");
+const userInfo = os.userInfo;
+os.userInfo = () => ({ ...userInfo(), homedir: process.env.PI_CODING_AGENT_DIR });
 const dns = require("node:dns/promises");
 const lookup = dns.lookup;
 dns.lookup = (host, options) => host === "smtp.qq.com" ? Promise.resolve([{ address: "203.0.113.10", family: 4 }]) : lookup(host, options);
