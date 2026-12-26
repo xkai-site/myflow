@@ -10,7 +10,7 @@ description: Use for MyFlow Pi plugin pull requests (create, update, merge), Plu
 ## 创建和更新 PR
 
 1. 确认目标分支和受影响的插件。多个 PR 修改同一段代码或同一份更新说明时，先确定合并顺序。仅在解决冲突、依赖主分支的新行为或仓库要求时同步 `main`，避免反复触发检查。
-2. 按插件 README 做本地验证。若修改了共享检查或工作流，在仓库根目录运行 `node --test .github/scripts/*.test.mjs`。在 PR 中区分本地已验证项和待 CI 验证项。
+2. 按插件 README 做本地验证。若修改了共享检查或工作流，在仓库根目录运行 `npm ci --prefix .github/scripts --ignore-scripts`，再运行 `node --test .github/scripts/*.test.mjs`。在 PR 中区分本地已验证项和待 CI 验证项。
 3. 若只要求创建 PR，返回 PR 链接和当前状态即可。若要求跟进到检查通过或合并，记录 Actions 运行链接并跟踪结果。排队期间可继续处理不依赖检查结果的任务。
 
 ## 判断能否合并
