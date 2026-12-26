@@ -16,6 +16,8 @@ export interface SessionOverlay {
   patch: ConfigPatch;
   providers: Record<string, boolean>;
   providerOptions: Record<string, Record<string, unknown>>;
+  /** Only explicitly added mailboxes may create a channel absent from disk. */
+  mailboxes?: string[];
 }
 export const SESSION_OVERLAY_ENTRY = "notify-session-overlay";
 export function emptyOverlay(): SessionOverlay {
@@ -23,6 +25,7 @@ export function emptyOverlay(): SessionOverlay {
 }
 export function isEmptyOverlay(overlay: SessionOverlay): boolean {
   return (
+    !overlay.mailboxes?.length &&
     !Object.keys(overlay.patch).length &&
     !Object.keys(overlay.providers).length &&
     !Object.keys(overlay.providerOptions).length
@@ -49,6 +52,10 @@ export function overlayFromEntry(value: unknown): SessionOverlay | undefined {
     for (const [id, options] of Object.entries(value.providerOptions))
       if (isPlainObject(options)) providerOptions[id] = options;
   }
+  if (value.mailboxes !== undefined) {
+    if (!Array.isArray(value.mailboxes) || !value.mailboxes.every(validMailboxId)) return undefined;
+    return { patch, providers, providerOptions, mailboxes: value.mailboxes };
+  }
   return { patch, providers, providerOptions };
 }
 export function overlayEntryData(sessionId: string | undefined, overlay: SessionOverlay, at: number) {
@@ -57,6 +64,7 @@ export function overlayEntryData(sessionId: string | undefined, overlay: Session
     patch: notificationPatch(overlay.patch),
     providers: overlay.providers,
     providerOptions: overlay.providerOptions,
+    ...(overlay.mailboxes ? { mailboxes: overlay.mailboxes } : {}),
     at,
   };
 }
@@ -72,20 +80,34 @@ export function restoreOverlayFromEntries(entries: readonly unknown[], sessionId
   }
   return overlay;
 }
+export function validMailboxId(id: unknown): id is string {
+  return typeof id === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(id)
+    && !(id in Object.prototype) && !containsCredentialKey({ [id]: true });
+}
+
 export function applyOverlay(
   base: NotificationConfig,
   overlay: SessionOverlay
 ): { config: NotificationConfig; problems: ConfigProblem[] } {
   if (isEmptyOverlay(overlay)) return { config: base, problems: [] };
   const raw = notificationPatch(overlay.patch);
-  if (Object.keys(overlay.providerOptions).length || Object.keys(overlay.providers).length) {
-    raw.providers = base.providers.map((provider) => ({
-      ...provider,
-      ...(overlay.providerOptions[provider.id]
-        ? { options: mergePatch(provider.options, overlay.providerOptions[provider.id]) }
-        : {}),
-      ...(Object.hasOwn(overlay.providers, provider.id) ? { enabled: overlay.providers[provider.id] } : {}),
-    }));
+  if (overlay.mailboxes?.length || Object.keys(overlay.providerOptions).length || Object.keys(overlay.providers).length) {
+    const declarations = [...base.providers];
+    for (const id of overlay.mailboxes ?? []) {
+      const existing = declarations.find(provider => provider.id === id);
+      if (!existing) declarations.push({ id, type: "email", enabled: false, options: {} });
+      else if (existing.type !== "email") return { config: base, problems: [{ path: "providers", message: "邮箱 ID 与其他渠道冲突" }] };
+    }
+    raw.providers = declarations.map(provider => {
+      const { id } = provider;
+      const options = Object.hasOwn(overlay.providerOptions, id) ? overlay.providerOptions[id] : undefined;
+      return {
+        ...provider,
+        // An SMTP target is atomic. Changing profile must not keep the old host or auth user.
+        ...(options ? { options: provider.type === "email" ? { ...provider.options, ...options } : mergePatch(provider.options, options) } : {}),
+        ...(Object.hasOwn(overlay.providers, id) ? { enabled: overlay.providers[id] } : {}),
+      };
+    });
   }
   const merged = mergeConfig(base, raw, SESSION_OVERLAY_ENTRY);
   return merged.errors.length ? { config: base, problems: merged.errors } : { config: merged.config, problems: [] };
@@ -201,7 +223,13 @@ function providerUserFilePatch(
   const providers = getPathValue(raw, "providers");
   const entries = Array.isArray(providers) ? structuredClone(providers) : [];
   const index = entries.findIndex((entry) => isPlainObject(entry) && entry.id === id);
-  const entry = index < 0 ? { id, type } : entries[index];
+  if (index >= 0 && entries[index].type !== type) throw new Error("渠道类型已更改，请重新加载");
+  const newMailbox = index < 0 && type === "email" && id !== "email";
+  if (newMailbox && (!Array.isArray(providers) || (entries.length === 1 && entries[0].id === "email" && entries[0].type === "email"))) {
+    // Expanding an implicit terminal + email pair must not remove the terminal.
+    entries.push({ id: "terminal", type: "terminal" });
+  }
+  const entry = index < 0 ? { id, type, ...(newMailbox ? { enabled: false } : {}) } : entries[index];
   const updated = update(entry);
   if (index < 0) entries.push(updated);
   else entries[index] = updated;
