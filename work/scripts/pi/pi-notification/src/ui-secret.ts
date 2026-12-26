@@ -17,7 +17,7 @@ export class SecretPrompt {
     if (keys.matches(data, "tui.select.cancel")) { this.clear(); return { cancelled: true }; }
     const receiving = this.receivingPaste;
     if (!receiving && (keys.matches(data, "tui.select.confirm") || data === "\n")) {
-      if (this.#error || !this.#value) { this.#error ??= "请输入 1–128 位 QQ 邮箱授权码"; return {}; }
+      if (this.#error || !this.#value) { this.#error ??= "请输入 1–128 位邮箱授权码"; return {}; }
       return { submitted: true };
     }
     if (!receiving && (matchesKey(data, Key.backspace) || data === "\x7f" || data === "\b")) {

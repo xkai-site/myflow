@@ -6,10 +6,10 @@ import type { CredentialStatus } from "./mail/credentials.ts";
 import type { DeliveryResult, NotificationConfig, TestProgress } from "./types.ts";
 
 /** Only non-secret fields used by the built-in sender; never serialize arbitrary provider options. */
-export function emailTestKey(config: NotificationConfig, credential: CredentialStatus): string {
-  const provider = config.providers.find((entry) => entry.id === "email");
-  const transport = provider?.options.transport as { type?: string; profile?: string } | undefined;
-  return JSON.stringify([provider?.type, provider?.enabled, provider?.options.from, provider?.options.to,
+export function emailTestKey(config: NotificationConfig, credential: CredentialStatus, id = "email"): string {
+  const provider = config.providers.find(entry => entry.id === id);
+  const transport = provider?.options.transport as Record<string, unknown> | undefined;
+  return JSON.stringify([id, transport?.host, transport?.port, transport?.security, transport?.username, provider?.type, provider?.enabled, provider?.options.from, provider?.options.to,
     provider?.options.subjectPrefix, transport?.type, transport?.profile, credential.source, credential.state, credential.issue?.code, credential.revision]);
 }
 
@@ -52,7 +52,7 @@ export class SettingsTestRun {
       let emailLabel: string | undefined;
       if (event.result) {
         results.set(event.result.providerId, event.result);
-        if (event.result.providerId === "email") emailLabel = event.result.ok && !event.result.skipped ? "服务已接受，尚未确认收件" : resultLabel(event.result);
+        if (options.emailOnly || event.result.providerId === "email") emailLabel = event.result.ok && !event.result.skipped ? "服务已接受，尚未确认收件" : resultLabel(event.result);
       }
       let result: ActionResult;
       if (event.stage === "queued" || event.stage === "sending") {
@@ -64,10 +64,10 @@ export class SettingsTestRun {
         result = results.size ? { ...delivery(), ok: false, message: "测试已停止，已取得的发送结果保留在详情中。" }
           : { ok: false, message: sending ? "测试已停止，无法确认发送结果。" : testBlockMessage(event.reason ?? "unknown"),
             feedback: { kind: event.reason === "internal_error" || !event.reason ? "unknown" : "recoverable", next: "diagnostics" } };
-        if (options.emailOnly && !results.has("email")) emailLabel = sending ? "结果未知" : "未发送";
+        if (options.emailOnly && !results.size) emailLabel = sending ? "结果未知" : "未发送";
       } else {
         result = delivery();
-        if (event.stage === "finished" && options.emailOnly && !results.has("email")) emailLabel = "结果未知";
+        if (event.stage === "finished" && options.emailOnly && !results.size) emailLabel = "结果未知";
       }
       if (event.stage === "finished" || event.stage === "cancelled") { finished = true; this.unsubscribe = undefined; }
       latest = { result, emailLabel };
