@@ -1,3 +1,9 @@
+---
+name: optimize-your-prompt
+disable-model-invocation: true
+description: Use when the user asks to review, simplify, or improve an agent prompt. Preserve the original intent, constraints, and authorization boundaries. Review the prompt rather than executing it.
+---
+
 # Prompt Optimization
 
 ## Core Goal
