@@ -28,7 +28,7 @@ description: Use to verify, prepare, or publish a standalone MyFlow Pi plugin re
 
 按[插件 CI 诊断流程](../myflow-plugin-ci/SKILL.md#诊断失败)区分调度失败和测试错误。不要手动推送子树或标签补救。
 
-核对原运行的源 SHA、`publish` 作业状态、分发仓库的 `main` 和目标标签：
+核对原运行的源 SHA、`publish` 作业状态、分发仓库的 `main` 和目标标签。重试时不要求 MyFlow `main` 停在原提交。人工重试前，在仓库根目录运行 `node .github/scripts/check-release-inputs.mjs <插件名> <原发布完整SHA>`，检查原提交仍在远端 `main` 历史上，且插件和发布依赖未变。检查失败或已有该插件的新发布请求时停止。重试始终针对原运行，不用新提交替换已测试的提交。
 
 - **确认尚未分发**：托管运行器分配失败时，跟踪[自动重试](../../../wiki/tech/pi-plugin-release.md#发布调度失败时的自动重试)及原运行的新尝试。只有确认没有待执行的自动重试、原授权仍有效且满足 [CI 重试条件](../myflow-plugin-ci/SKILL.md#重试条件)时，才可人工重试原运行。
 - **已分发**：核验发布结果，不再重试。

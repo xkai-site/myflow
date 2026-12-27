@@ -26,8 +26,11 @@
 [Retry plugin release](../../.github/workflows/retry-plugin-release.yml) 只处理 `main` 上手动触发的插件发布，不处理普通 CI。Windows、Ubuntu 和 macOS 仍须全部通过，才会执行原工作流的 `publish`。
 
 - **只重试未分配到运行器的测试**。原运行必须是 `failure`，每次 `publish` 都已跳过。所有未通过的平台都必须没有运行器、没有执行步骤，且 GitHub 的错误注解明确说明托管运行器分配失败。仅有 `cancelled` 或容量不足提示不算。测试报错、人工取消和发布阶段失败均不自动重试。
-- **最多重试两次**。首次失败等待 5 分钟，第二次失败等待 15 分钟。等待结束时重新核对分发仓库、源 `main`、同一插件的最新发布请求和原运行的尝试次数。仅在版本未分发、请求仍有效时执行 `gh run rerun <ID> --failed`，保留成功平台的结果。人工重试也计入上限。
+- **允许无关提交**。等待前后都检查原提交是否仍在 MyFlow `main` 的历史中，并比较目标插件整个目录、`release-plugin.yml`、`test-plugin.yml`、发布用的检查脚本和 `pi-host/`。这些内容有变化就停止。其他插件源码、插件目录外的普通文档、普通 CI 和重试机制自身的变更不影响原发布。
+- **最多重试两次**。首次失败等待 5 分钟，第二次失败等待 15 分钟。等待结束时重新获取远端 `main`，核对分发仓库、同一插件的最新发布请求和原运行的尝试次数。仅在版本未分发、请求仍有效时执行 `gh run rerun <ID> --failed`，继续测试原提交，保留成功平台的结果。人工重试也计入上限。
 - **查看与停止**。在 Actions 中查看 `Retry plugin release` 的日志；等待期间可取消该检查来阻止下一次重试。重试后查看原 `Release one plugin` 的最新尝试，检查工作流成功本身不代表发布成功。超过上限、证据不足或检查出错时，按原运行的作业和注解人工排查，不要直接重新发起发布。
+
+人工排查时，在 MyFlow 仓库根目录运行 `node .github/scripts/check-release-inputs.mjs <插件名> <原发布完整SHA>`。它会从 `origin` 获取最新 `main`，使用与自动重试相同的[发布输入检查](../../.github/scripts/check-release-inputs.mjs)，不会重跑作业。检查通过只代表原提交仍适用，不代表故障原因和分发状态允许重试。更新发布流程的依赖时同步维护检查范围及测试。
 
 重试检查只使用本仓库的 `GITHUB_TOKEN`（`actions: write`、`checks: read`、`contents: read`），不使用分发 Token。等待期间占用一个 Ubuntu 运行器。
 

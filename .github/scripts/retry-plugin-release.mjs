@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
+import { fetchMain, releaseInputsMatch } from './check-release-inputs.mjs';
 
 const allocationFailure = 'The job was not acquired by Runner of type hosted even after multiple attempts';
 const platforms = ['windows-2025', 'ubuntu-24.04', 'macos-15'];
@@ -54,10 +55,10 @@ function api(path) {
 }
 
 // 等待期间可能已有人工重试、更新的发布请求或新的 main 提交。
-export function stillCurrent(run, get) {
+export function stillCurrent(run, checkedMain, get) {
   const releases = get('actions/workflows/release-plugin.yml/runs?branch=main&event=workflow_dispatch');
   const latest = releases.workflow_runs.find(item => item.display_title === run.display_title);
-  if (latest?.id !== run.id || get('git/ref/heads/main').object.sha !== run.head_sha) return false;
+  if (latest?.id !== run.id || get('git/ref/heads/main').object.sha !== checkedMain) return false;
   const current = get(`actions/runs/${run.id}`);
   return current.run_attempt === run.run_attempt && current.head_sha === run.head_sha &&
     current.status === 'completed' && current.conclusion === 'failure';
@@ -70,15 +71,22 @@ async function retry(run) {
   const minutes = retryMinutes(run.run_attempt, plugin, history.jobs, id => api(`check-runs/${id}/annotations`));
   if (!minutes) return console.log('Not an isolated hosted runner allocation failure. No retry.');
 
+  if (!releaseInputsMatch(plugin, run.head_sha, process.env.GITHUB_SHA)) {
+    return console.log('Original release inputs no longer match main. No retry.');
+  }
   console.log(`Waiting ${minutes} minutes before retrying failed jobs: ${run.html_url}`);
   await wait(minutes * 60_000);
-  const manifest = JSON.parse(readFileSync(`work/scripts/pi/${plugin}/package.json`, 'utf8'));
+  const main = fetchMain();
+  if (!releaseInputsMatch(plugin, run.head_sha, main)) {
+    return console.log('Release inputs changed during backoff. No retry.');
+  }
+  const manifest = JSON.parse(command('git', 'show', `${run.head_sha}:work/scripts/pi/${plugin}/package.json`));
   const url = `https://github.com/${process.env.GITHUB_REPOSITORY_OWNER}/${plugin}.git`;
   const refs = command('git', 'ls-remote', '--refs', '--sort=-v:refname', url, 'refs/heads/main', 'refs/tags/v*');
   if (manifest.name !== plugin || !unpublished(`v${manifest.version}`, refs)) {
     throw new Error('Cannot confirm an unpublished version. Check distribution main and tags.');
   }
-  if (!stillCurrent(run, api)) return console.log('Release superseded or already retried. No retry.');
+  if (!stillCurrent(run, main, api)) return console.log('Release superseded or already retried. No retry.');
   command('gh', 'run', 'rerun', String(run.id), '--failed');
   console.log(`Requested attempt ${run.run_attempt + 1}: ${run.html_url}`);
 }

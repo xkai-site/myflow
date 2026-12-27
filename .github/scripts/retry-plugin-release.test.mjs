@@ -60,27 +60,32 @@ test('distribution must be empty or have main at a strictly older latest tag', (
   assert.ok(!unpublished('v0.10.0', 'abc\trefs/tags/v0.9.0'));
 });
 
-test('a new dispatch, main change, manual retry or cancellation during backoff stops the retry', () => {
+test('pin the original run and the independently verified main, not necessarily the same commit', () => {
   const run = { id: 42, display_title: 'Release pi-skill-tools from main', head_sha: 'abc', run_attempt: 1 };
   const current = { ...run, status: 'completed', conclusion: 'failure' };
   const releases = [{ ...run, id: 43, display_title: 'Release pi-notification from main' }, run];
-  const main = { sha: run.head_sha };
+  const checkedMain = 'newer-but-equivalent';
+  const main = { sha: checkedMain };
   const get = path => {
     if (path === 'actions/runs/42') return current;
     if (path === 'git/ref/heads/main') return { object: main };
     assert.match(path, /^actions\/workflows\/release-plugin\.yml\/runs\?/);
     return { workflow_runs: releases };
   };
-  assert.ok(stillCurrent(run, get));
+  const eligible = () => stillCurrent(run, checkedMain, get);
+  assert.ok(eligible());
+  current.head_sha = checkedMain;
+  assert.ok(!eligible());
+  current.head_sha = run.head_sha;
   current.run_attempt++;
-  assert.ok(!stillCurrent(run, get));
+  assert.ok(!eligible());
   current.run_attempt--;
   current.conclusion = 'cancelled';
-  assert.ok(!stillCurrent(run, get));
+  assert.ok(!eligible());
   current.conclusion = 'failure';
-  main.sha = 'new';
-  assert.ok(!stillCurrent(run, get));
-  main.sha = run.head_sha;
+  main.sha = 'changed-after-check';
+  assert.ok(!eligible());
+  main.sha = checkedMain;
   releases.unshift({ ...run, id: 44 });
-  assert.ok(!stillCurrent(run, get));
+  assert.ok(!eligible());
 });

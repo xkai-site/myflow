@@ -137,13 +137,12 @@ test('only a failed main release can request a retry, without using the distribu
     "github.event.workflow_run.event == 'workflow_dispatch'",
     "github.event.workflow_run.path == '.github/workflows/release-plugin.yml'",
     'github.event.workflow_run.head_repository.full_name == github.repository',
-    'github.event.workflow_run.head_sha == github.sha',
     "github.event.workflow_run.conclusion == 'failure'",
     'github.event.workflow_run.run_attempt < 3',
   ].join(' && '));
   assert.doesNotMatch(JSON.stringify(source), /MYFLOW_RELEASE_TOKEN/);
   assert.deepEqual(retry.steps.find(step => step.uses?.startsWith('actions/checkout@')).with,
-    { 'persist-credentials': false });
+    { 'fetch-depth': 0, 'persist-credentials': false });
   assert.equal(retry.steps.at(-1).run, 'node .github/scripts/retry-plugin-release.mjs');
 });
 
