@@ -21,7 +21,8 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, w
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
-import { emailOptionProblems } from "./mail/options.ts";
+import { declarationProblems } from "./providers/catalog.ts";
+import { sameMailTarget } from "./mail/identity.ts";
 import { isPlainObject, mergePatch, removeArrayEntryField, removePath, removeProviderOption, type ConfigPatch } from "./patch.ts";
 import { validateHttpOptions } from "./providers/http.ts";
 
@@ -135,12 +136,7 @@ export function defaultConfig(): NotificationConfig {
         id: "email",
         type: "email",
         enabled: false,
-        options: {
-          transport: { type: "smtp", profile: "qq" },
-          from: "",
-          to: [],
-          subjectPrefix: "[Pi]",
-        },
+        options: defaultEmailOptions(),
       },
     ],
     // Maximum wait allowed inside `session_shutdown`: the exit path must stay short.
@@ -302,6 +298,15 @@ function checkRules(
   return result;
 }
 
+export function defaultEmailOptions() {
+  return { transport: { type: "smtp", profile: "qq" }, from: "", to: [] as string[], subjectPrefix: "[Pi]" };
+}
+
+function emailOptions(id: string, options: ConfigPatch = {}): ConfigPatch {
+  // 只有内置邮箱历史上默认使用 QQ。不能替其他稀疏声明选择外发目标。
+  return id === "email" ? { ...defaultEmailOptions(), ...options } : options;
+}
+
 function checkProviders(
   value: unknown,
   errors: ConfigProblem[],
@@ -339,8 +344,8 @@ function checkProviders(
       errors.push({ path: `${fieldPath}.options`, message: "必须是对象" });
       return;
     }
-    if (id === "email" && type === "email" && isPlainObject(options)) {
-      const problems = emailOptionProblems(options);
+    if (isPlainObject(options)) {
+      const problems = declarationProblems(type, options);
       for (const { field, message } of problems) {
         errors.push({ path: `${fieldPath}.options${field ? `.${field}` : ""}`, message });
       }
@@ -357,9 +362,7 @@ function checkProviders(
       id,
       type,
       enabled: typeof item.enabled === "boolean" ? item.enabled : id === "email" && type === "email" ? false : true,
-      options: id === "email" && type === "email"
-        ? mergePatch(defaults.find((provider) => provider.id === "email" && provider.type === "email")?.options ?? {}, options ?? {})
-        : (options as Record<string, unknown> | undefined) ?? {},
+      options: type === "email" ? emailOptions(id, options) : options ?? {},
     });
   });
   // Saving the first email field/switch creates an email-only sparse array. It must not
@@ -611,13 +614,14 @@ export function readUserConfigRaw(
  * user never touched keep following the factory defaults. A corrupt file is never
  * overwritten, because that would freeze the degraded result into the user defaults.
  */
-export function writeUserDefault(agentDir: string, patch: ConfigPatch | ((raw: ConfigPatch) => ConfigPatch)): ConfigWriteResult {
-  return updateUserDefaults(agentDir, (raw) => mergePatch(raw, typeof patch === "function" ? patch(raw) : patch));
+export function writeUserDefault(agentDir: string, patch: ConfigPatch | ((raw: ConfigPatch) => ConfigPatch),
+  validate?: (config: NotificationConfig, raw: ConfigPatch) => ConfigProblem[]): ConfigWriteResult {
+  return updateUserDefaults(agentDir, (raw) => mergePatch(raw, typeof patch === "function" ? patch(raw) : patch), false, validate);
 }
 
 /** Read once, build against the latest sparse file, validate everything, then rename once. */
 function updateUserDefaults(agentDir: string, transform: (raw: ConfigPatch) => ConfigPatch, skipUnchanged = false,
-  validate?: (config: NotificationConfig) => ConfigProblem[]): ConfigWriteResult {
+  validate?: (config: NotificationConfig, raw: ConfigPatch) => ConfigProblem[]): ConfigWriteResult {
   const file = userConfigPath(agentDir);
   const current = readUserConfigRaw(agentDir);
   if (!current.ok) return { ok: false, problems: current.problems };
@@ -627,7 +631,7 @@ function updateUserDefaults(agentDir: string, transform: (raw: ConfigPatch) => C
   catch { return { ok: false, problems: [{ path: file, message: "无法构建配置事务" }] }; }
   const merged = mergeConfig(defaultConfig(), sparse, file);
   if (merged.errors.length > 0) return { ok: false, problems: merged.errors };
-  const problems = validate?.(merged.config) ?? [];
+  const problems = validate?.(merged.config, base) ?? [];
   if (problems.length) return { ok: false, problems };
   if (!skipUnchanged || JSON.stringify(base) !== JSON.stringify(sparse)) {
     const written = atomicWriteConfig(agentDir, `${JSON.stringify(sparse, null, 2)}\n`);
@@ -646,14 +650,34 @@ function updateUserDefaults(agentDir: string, transform: (raw: ConfigPatch) => C
  */
 export type ConfigRemoval = { kind: "path"; path: string } | { kind: "provider"; id: string } | { kind: "providerOption"; id: string; optionPath: string };
 
+/** 只在目标改变时撤销旧开关；不能把会话对完整目标的确认用于单项保存拼出的另一目标。 */
+export function guardMailTarget(raw: unknown, candidate: ConfigPatch, id: string, confirmed?: ProviderConfig): void {
+  if (!isPlainObject(raw) || !Array.isArray(raw.providers) || !Array.isArray(candidate.providers)) return;
+  const previous = raw.providers.find(entry => entry?.id === id);
+  const next = candidate.providers.find(entry => entry?.id === id);
+  if (previous?.type !== "email" || next?.type !== "email") return;
+  const enabled = next.enabled === undefined ? id !== "email" : next.enabled === true;
+  if (!enabled) return;
+  const options = emailOptions(id, next.options);
+  if (sameMailTarget(emailOptions(id, previous.options), options)) return;
+  if (confirmed?.enabled && sameMailTarget(confirmed.options, options)) return;
+  next.enabled = false;
+}
+
 /** Optional application preflight sees the exact candidate before the atomic write. */
 export function deleteUserDefault(agentDir: string, removal: ConfigRemoval | readonly ConfigRemoval[],
   validate?: (config: NotificationConfig) => ConfigProblem[]): ConfigWriteResult {
   const removals = Array.isArray(removal) ? removal : [removal as ConfigRemoval];
-  return updateUserDefaults(agentDir, (raw) => removals.reduce((sparse, entry) => entry.kind === "path"
-    ? removePath(sparse, entry.path)
-    : entry.kind === "provider" ? removeArrayEntryField(sparse, "providers", entry.id, "enabled")
-      : removeProviderOption(sparse, entry.id, entry.optionPath), raw), true, validate);
+  return updateUserDefaults(agentDir, (raw) => {
+    const result = removals.reduce((sparse, entry) => entry.kind === "path"
+      ? removePath(sparse, entry.path)
+      : entry.kind === "provider" ? removeArrayEntryField(sparse, "providers", entry.id, "enabled")
+        : removeProviderOption(sparse, entry.id, entry.optionPath), raw);
+    for (const entry of removals) {
+      if (entry.kind === "providerOption") guardMailTarget(raw, result, entry.id);
+    }
+    return result;
+  }, true, validate);
 }
 
 /**

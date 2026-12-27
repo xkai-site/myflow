@@ -96,7 +96,7 @@ export function removeProviderOption(source: unknown, id: string, optionPath: st
   if (!isPlainObject(entry) || !isPlainObject(entry.options)) return clone;
   const options = removePath({ options: entry.options }, `options.${optionPath}`).options;
   if (isPlainObject(options)) entry.options = options;
-  if (isPlainObject(entry.options) && Object.keys(entry.options).length === 0) delete entry.options;
+  else delete entry.options;
   return clone;
 }
 

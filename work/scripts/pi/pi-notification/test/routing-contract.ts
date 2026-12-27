@@ -5,13 +5,16 @@ import * as settingState from "../src/settings-state.ts";
 import * as channels from "../src/channels.ts";
 import * as rules from "../src/rules.ts";
 import { createService } from "../src/service.ts";
+import { createRuntime } from "../src/runtime.ts";
 import type { CredentialStatus } from "../src/mail/credentials.ts";
 import type { NotificationConfig, NotificationRequest } from "../src/types.ts";
 
 const configuredCredential: CredentialStatus = { state: "configured", source: "environment", revision: 0, message: "fake configured" };
 
 const failures: { name: string; error: unknown }[] = [];
+let total = 0;
 async function step(name: string, run: () => void | Promise<void>): Promise<void> {
+  total++;
   try {
     await run();
     console.log(`  ✓ ${name}`);
@@ -34,6 +37,13 @@ const harness = (c: NotificationConfig) => {
   } } });
   return { service, sends };
 };
+function runtimeHarness(c: NotificationConfig) {
+  const h = harness(c);
+  let reads = 0;
+  const runtime = createRuntime({ config: c, service: h.service, now: () => 1000, instanceToken: "test",
+    log: { log() {}, record() {} }, isSilenced: () => false, readSessionCost: () => ++reads / 4 });
+  return { ...h, runtime, reads: () => reads };
+}
 {
   await step("legacy JSON explicit routes stay custom, even when equal to defaults", () => {
     const c = merged({ rules: { runCompleted: { channels: ["terminal"] }, runFailed: { channels: [] } } });
@@ -56,6 +66,80 @@ const harness = (c: NotificationConfig) => {
     assert.deepEqual(applied.problems, []);
     assert.deepEqual(rules.resolveChannels(applied.config, applied.config.rules.runCompleted), ["custom"]);
     assert.deepEqual(rules.resolveChannels(applied.config, applied.config.rules.runFailed), ["terminal", "email"]);
+  });
+  await step("length followed by abort uses the same warning floor for settings, cost and delivery", async () => {
+    const c = config.defaultConfig();
+    for (const rule of Object.values(c.rules)) rule.enabled = false;
+    c.rules.runAborted.enabled = true;
+    c.minLevel = "warning";
+    const h = runtimeHarness(c);
+    const { runtime } = h;
+    const status = () => channels.controlStatus(c, { restrictions: [], hasCredential: false }).label;
+    const settle = async () => {
+      const event = { sessionId: "test", at: 1000 };
+      runtime.handle({ ...event, kind: "run_started" });
+      runtime.handle({ ...event, kind: "assistant_message", assistant: { stopReason: "length" } });
+      runtime.handle({ ...event, kind: "run_settled", settled: { isIdle: true, aborted: true } });
+      await h.service.flush(1000);
+    };
+    try {
+      await settle();
+      assert.equal(h.reads(), 2);
+      assert.equal(h.sends[0].kind, "run_aborted");
+      assert.equal(h.sends[0].level, "warning");
+      assert.match(h.sends[0].title, /已中止.*\$0\.2500/);
+      assert.equal(status(), "通知已开启");
+      c.minLevel = "error";
+      await settle();
+      assert.equal(h.reads(), 3, "only the baseline is needed above the warning floor");
+      assert.match(status(), /等级筛选暂停/);
+      c.minLevel = "warning";
+      c.rules.runAborted.channels = [];
+      await settle();
+      assert.equal(h.reads(), 4, "an empty override does not inherit a cost consumer");
+      assert.equal(status(), "未选择接收方式");
+      assert.equal(h.sends.length, 1);
+    } finally { await h.service.dispose(); }
+  });
+  await step("only aggregate tool failures consume settlement cost on their own route", async () => {
+    for (const mode of ["immediate", "aggregate"] as const) {
+      const c = config.defaultConfig();
+      c.channels = [];
+      c.rules.toolFailed = { enabled: true, mode, threshold: 2, channels: ["terminal"], level: "warning" };
+      const h = runtimeHarness(c);
+      const { runtime } = h;
+      const event = { sessionId: "test", at: 1000 };
+      try {
+        runtime.handle({ ...event, kind: "run_started" });
+        for (const [index, toolName] of ["read", "bash", "read"].entries()) {
+          runtime.handle({ ...event, kind: "tool_finished", tool: { toolCallId: String(index), toolName, isError: true } });
+        }
+        await h.service.flush(1000);
+        assert.equal(h.sends.length, mode === "immediate" ? 1 : 0);
+        runtime.handle({ ...event, kind: "run_settled", settled: { isIdle: true } });
+        await h.service.flush(1000);
+        assert.equal(h.reads(), mode === "immediate" ? 1 : 2);
+        assert.equal(h.sends.length, 1);
+        assert.equal(h.sends[0].body, "累计失败 3 次");
+        assert.equal(h.sends[0].title.includes("$0.2500"), mode === "aggregate");
+      } finally { await h.service.dispose(); }
+    }
+  });
+  await step("tool thresholds are per tool immediately and combined only at settlement", () => {
+    const c = config.defaultConfig();
+    const rule = c.rules.toolFailed;
+    rule.threshold = 2;
+    const toolFailures = [{ toolName: "read", count: 1 }, { toolName: "bash", count: 2 }];
+    const input = { sessionId: "test", runId: "r", toolFailures };
+    rule.mode = "immediate";
+    assert.equal(rules.evaluateToolFailure({ ...input, toolName: "read" }, c), null);
+    assert.equal(rules.evaluateToolFailure({ ...input, toolName: "bash" }, c)?.body, "累计失败 3 次");
+    assert.equal(rules.evaluateToolFailure(input, c), null, "do not resend at settlement");
+    rule.mode = "aggregate";
+    assert.equal(rules.evaluateToolFailure({ ...input, toolName: "bash" }, c), null, "no immediate reminders");
+    assert.equal(rules.evaluateToolFailure(input, c)?.body, "累计失败 3 次");
+    rule.threshold = 4;
+    assert.equal(rules.evaluateToolFailure(input, c), null);
   });
   await step("manual test bypasses error threshold, ordinary bypassFilters does not", async () => {
     const c = config.defaultConfig();
@@ -96,4 +180,4 @@ const harness = (c: NotificationConfig) => {
   });
 }
 if (failures.length) process.exitCode = 1;
-console.log(`Routing: ${6 - failures.length}/6 passed`);
+console.log(`Routing: ${total - failures.length}/${total} passed`);

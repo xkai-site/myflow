@@ -13,14 +13,19 @@ fake.exports = { Entry: class {
   deletePassword() { throw new Error("Real credential vault disabled in tests"); }
 } };
 require.cache[id] = fake;
-if (process.platform === "linux") {
-  const accountHome = fs.mkdtempSync(path.join(os.tmpdir(), "pi-notify-test-account-"));
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-notify-test-account-"));
+  let accountHome = root;
+  exports.newAccount = () => { accountHome = fs.mkdtempSync(path.join(root, "user-")); };
   const userInfo = os.userInfo;
   os.userInfo = (options) => ({ ...userInfo(options), homedir: options?.encoding === "buffer" ? Buffer.from(accountHome) : accountHome });
   Module.syncBuiltinESMExports();
-  process.once("exit", () => fs.rmSync(accountHome, { recursive: true, force: true }));
+  process.once("exit", () => fs.rmSync(root, { recursive: true, force: true }));
 }
 delete process.env.PI_NOTIFY_QQ_SMTP_AUTH_CODE;
+for (const key of Object.keys(process.env)) {
+  if (/^PI_NOTIFY_SMTP_AUTH_/i.test(key)) delete process.env[key];
+}
 if (process.env.NOTIFY_TEST_NETWORK_LOG) {
   require("./loopback-delivery.cjs").guardWorkerFork(process.env.NOTIFY_TEST_NETWORK_LOG);
 }

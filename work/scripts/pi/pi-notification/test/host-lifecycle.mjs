@@ -1,4 +1,6 @@
-import "./fixtures/isolate-keyring.cjs";
+import { newAccount } from "./fixtures/isolate-keyring.cjs";
+import { credentialEnv } from "../src/mail/identity.ts";
+import { resolveMailTarget } from "../src/mail/profiles.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHmac } from "node:crypto";
@@ -192,10 +194,16 @@ async function waitForProbeEvent(host, ev, timeoutMs = 3000) {
 // the quiet interval. Wait for this run's receipts where the test asserts external IO.
 async function promptForReceipts(host, count) {
   return host.during(async () => {
-    const before = deliveries(readJsonl(host.pluginFile)).length;
+    const before = readJsonl(host.pluginFile).length;
     await host.session.prompt("offline delivery");
+    const records = () => readJsonl(host.pluginFile).slice(before);
+    // 预期静默却发生了提交时，等独立 Worker 完成，再检查 SMTP 并撤销测试环境。
+    if (count === 0) {
+      await host.drain();
+      count = records().find(row => row.event === "submit")?.channels.length ?? 0;
+    }
     const deadline = Date.now() + 5000;
-    while (deliveries(readJsonl(host.pluginFile)).length < before + count && Date.now() < deadline) await sleep(25);
+    while (deliveries(records()).length < count && Date.now() < deadline) await sleep(25);
   });
 }
 
@@ -1593,7 +1601,330 @@ function captureMail(label, expectedAuth, readVault = () => undefined) {
     restore() { cp.fork = fork; syncBuiltinESMExports(); },
   };
 }
+for (const builtin of [true, false]) await step(`旧配置：缺少 transport 的邮箱不外发、不抢占${builtin ? "内置" : "显式"} QQ 凭据`, async () => {
+  newAccount();
+  const label = `legacy-transport-${builtin}`;
+  const code = "fixture-legacy-only";
+  const capture = captureMail(label, code);
+  const owner = builtin ? "email" : "explicit";
+  const providers = [
+    { id: "work", type: "email", enabled: true, options: { from: builtin ? "sender@qq.com" : "another@qq.com", to: ["other@example.org"] } },
+    { id: owner, type: "email", enabled: true, options: { from: "sender@qq.com", to: ["local@example.org"],
+      ...(!builtin ? { transport: { type: "smtp", profile: "qq" } } : {}) } },
+  ];
+  try {
+    await withEnv({ PI_NOTIFY_QQ_SMTP_AUTH_CODE: code }, async () => {
+      const driver = createUiDriver();
+      const host = await makeHost({ label, extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", driver,
+        userConfig: { ...NO_COALESCE, channels: ["work", owner], content: { mode: "full" }, providers } });
+      try {
+        await host.useModel("probe-fake", "fake-model");
+        const delta = await promptForReceipts(host, 2);
+        assert.deepEqual(capture.messages().map(row => row.to), ["local@example.org"]);
+        assert.deepEqual(delta.deliveries.filter(row => row.skipped).map(row => [row.providerId, row.attempts]), [["work", 0]]);
+        driver.setKeys([{ row: "邮箱管理：work" }, K.enter]);
+        await host.command("/notify");
+        assert.match(driver.lastLines.join("\n"), /请选择邮件服务商/);
+        assert.deepEqual(host.readUserConfigRaw().providers, providers);
+      } finally { await host.dispose(); }
+    });
+  } finally { capture.restore(); }
+});
+
+await step("切换已有凭据的服务商并单项保存：新会话须重新开启才投递", async () => {
+  newAccount();
+  const code = "fixture-next-profile";
+  const capture = captureMail("switch-profile", code);
+  const from = "sender@qq.com";
+  const transport = { type: "smtp", profile: "163" };
+  const target = resolveMailTarget({ from, transport });
+  const options = { from, to: ["reader@example.org"] };
+  try {
+    await withEnv({ PI_NOTIFY_QQ_SMTP_AUTH_CODE: "fixture-original", [credentialEnv(target)]: code,
+      NOTIFY_TEST_TARGET: JSON.stringify(target) }, async () => {
+      const driver = createUiDriver();
+      const host = await makeHost({ label: "switch-profile", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", driver, persisted: true,
+        userConfig: { ...NO_COALESCE, channels: ["terminal", "email"], providers: [{ id: "email", type: "email", enabled: true, options }] } });
+      const run = async () => {
+        await host.useModel("probe-fake", "fake-model");
+        const delta = await promptForReceipts(host, 2);
+        return delta.deliveries.find(row => row.providerId === "email");
+      };
+      try {
+        driver.setKeys([{ row: "邮箱管理" }, K.enter, { row: "邮件服务商" }, K.enter, K.down, K.enter, { row: "邮件服务商" }, K.ctrlS]);
+        await host.command("/notify");
+        assert.equal((await run()).skipped, true);
+        await host.during(() => host.sessionRuntime.newSession());
+        const fresh = await run();
+        assert.deepEqual(capture.messages(), []);
+        assert.equal(fresh.skipped, true);
+        assert.deepEqual(host.readUserConfigRaw().providers, [{ id: "email", type: "email", enabled: false, options: { ...options, transport } }]);
+        driver.setKeys([{ row: "邮箱通知" }, K.enter]);
+        await host.command("/notify");
+        assert.equal((await run()).ok, true);
+        assert.deepEqual(capture.messages().map(row => row.to), options.to);
+      } finally { await host.dispose(); }
+    });
+  } finally { capture.restore(); }
+});
+
+// 两个目标都能认证。即使预期跳过，也给 Worker 配好对应的离线传输，避免把认证失败误判为未授权。
+async function withSessionMail(label, exercise) {
+  newAccount();
+  const from = "sender@163.com";
+  const relay = { type: "smtp", profile: "custom", host: "relay.example.org", port: 587, security: "starttls", username: "service" };
+  const preset = { type: "smtp", profile: "163" };
+  const target = transport => resolveMailTarget({ from, transport });
+  const defaults = (transport, enabled = false, to = "reader@example.org") => ({ ...NO_COALESCE, channels: ["terminal", "email"],
+    providers: [{ id: "email", type: "email", enabled, options: { from, to: [to], transport } }] });
+  const capture = captureMail(label, "unused");
+  try {
+    await withEnv({ [credentialEnv(target(relay))]: "fixture-relay", [credentialEnv(target(preset))]: "fixture-163" }, async () => {
+      const driver = createUiDriver();
+      const host = await makeHost({ label, extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", driver, persisted: true, userConfig: defaults(relay) });
+      const drive = async (...keys) => {
+        driver.setKeys(keys);
+        await host.command("/notify");
+      };
+      const toggle = () => drive({ row: "邮箱通知" }, K.enter);
+      const resume = async file => {
+        await host.during(() => host.sessionRuntime.newSession());
+        await host.during(() => host.sessionRuntime.switchSession(file));
+      };
+      const complete = async (transport, count) => {
+        await host.useModel("probe-fake", "fake-model");
+        const account = target(transport);
+        const accounts = { [from]: { ...account, environment: credentialEnv(account) } };
+        return withEnv({ NOTIFY_TEST_TARGET: JSON.stringify(account), NOTIFY_TEST_ACCOUNTS: JSON.stringify(accounts) },
+          () => promptForReceipts(host, count));
+      };
+      const run = async (transport, enabled, recipient = "reader@example.org", id = "email") => {
+        const before = capture.messages().length;
+        const result = await complete(transport, 2);
+        const receipt = result.deliveries.find(row => row.providerId === id);
+        assert.ok(result.deliveries.some(row => row.providerId === "terminal" && row.ok));
+        assert.deepEqual(capture.messages().slice(before).map(row => row.to), enabled ? [recipient] : [], target(transport).host);
+        assert.deepEqual([receipt.ok, receipt.skipped, receipt.attempts], enabled ? [true, false, 1] : [false, true, 0]);
+        if (!enabled) assert.match(receipt.error, /已关闭/);
+      };
+      const runSilent = async transport => {
+        const before = capture.messages().length;
+        const result = await complete(transport, 0);
+        assert.ok(result.probe.some(row => row.ev === "assistant_stop" && row.stopReason === "stop"));
+        assert.ok(result.probe.some(row => row.ev === "settled_exit"));
+        assert.deepEqual(capture.messages().slice(before).map(row => row.to), []);
+        assert.deepEqual(result.deliveries, []);
+        assert.equal(result.notifies, 0);
+        assert.ok(!result.plugin.some(row => row.event === "submit"));
+      };
+      try {
+        await exercise({ host, relay, preset, defaults, run, runSilent, drive, toggle, resume });
+      } finally { await host.dispose(); }
+    });
+  } finally { capture.restore(); }
+}
+
+for (const id of ["work", "secretary"]) {
+  await step(`动态渠道 ID ${id}：默认开启，明确关闭后恢复会话不重新投递`, () =>
+    withSessionMail(`mail-id-${id}`, async ({ host, relay, defaults, run, drive, resume }) => {
+      const raw = defaults(relay, true);
+      raw.channels = ["terminal", id];
+      raw.providers[0].id = id;
+      raw.providers.push({ id: "terminal", type: "terminal" });
+      host.writeUserConfig(raw);
+      await reloadViaUi(host);
+      await run(relay, true, "reader@example.org", id);
+      await drive({ row: `邮箱管理：${id}` }, K.enter, { row: id }, K.enter);
+      await run(relay, false, "reader@example.org", id);
+      await resume(host.session.sessionFile);
+      await run(relay, false, "reader@example.org", id);
+    }));
+}
+
+for (const path of ["Ctrl+R", "resume"]) {
+  await step(`${path}：新增同名异类渠道时隔离冲突，保留另一邮箱的关闭决定`, () =>
+    withSessionMail(`mail-conflict-${path}`, async ({ host, relay, defaults, run, drive, toggle, resume }) => {
+      const raw = defaults(relay, true);
+      raw.providers.push({ id: "terminal", type: "terminal" });
+      host.writeUserConfig(raw);
+      await reloadViaUi(host);
+      await run(relay, true);
+      await toggle();
+      await drive({ row: "邮箱管理" }, K.enter, { row: "添加邮箱账号" }, K.enter, { row: "163 邮箱" }, K.enter, "work", K.enter);
+      const file = host.session.sessionFile;
+      const reload = () => path === "resume" ? resume(file) : reloadViaUi(host);
+      const change = id => host.writeUserConfig({ ...raw, providers: [...raw.providers, { id, type: "debug" }] });
+      change("other");
+      await reload();
+      await run(relay, false);
+      change("work");
+      await reload();
+      await run(relay, false);
+      assert.match(await statusViaUi(host), /冲突/);
+      await toggle();
+      await run(relay, true);
+    }));
+}
+
+await step("最新快照含凭据字段时保留关闭，不复活上一份已授权的会话快照", () =>
+  withSessionMail("mail-invalid-latest", async ({ host, relay, run, toggle, resume }) => {
+    await toggle();
+    await run(relay, true);
+    host.session.sessionManager.appendCustomEntry("notify-session-overlay", {
+      sessionId: host.session.sessionId, patch: {}, providers: { email: false },
+      providerOptions: { work: { nested: [{ password: "fixture-do-not-echo" }] } },
+    });
+    await resume(host.session.sessionFile);
+    await run(relay, false);
+    const status = await statusViaUi(host);
+    assert.match(status, /快照/);
+    assert.doesNotMatch(status + fs.readFileSync(host.pluginFile, "utf8"), /fixture-do-not-echo/);
+  }));
+
+await step("历史失败规则损坏不妨碍关闭通知总开关，重读和恢复后仍静默并保留诊断", () =>
+  withSessionMail("mail-invalid-rule", async ({ host, relay, defaults, run, runSilent, drive, resume }) => {
+    const raw = defaults(relay, true);
+    host.writeUserConfig(raw);
+    await reloadViaUi(host);
+    await run(relay, true);
+    const file = host.session.sessionFile;
+    host.session.sessionManager.appendCustomEntry("notify-session-overlay", {
+      sessionId: host.session.sessionId, patch: { rules: { runFailed: { channels: null } } }, providers: {}, providerOptions: {},
+    });
+    await resume(file);
+    assert.match(await statusViaUi(host), /rules\.runFailed\.channels/);
+    await run(relay, true);
+    await drive({ row: "通知总开关" }, K.enter);
+    await runSilent(relay);
+    assert.doesNotMatch(host.driver.lastLines.join("\n"), /未应用通知总开关/);
+    await reloadViaUi(host);
+    await runSilent(relay);
+    await resume(file);
+    await runSilent(relay);
+    assert.match(await statusViaUi(host), /rules\.runFailed\.channels/);
+    await drive({ row: "通知总开关" }, K.enter);
+    assert.match(host.driver.lastLines.join("\n"), /未应用通知总开关/, "重新开启仍须通过配置校验");
+    await runSilent(relay);
+    assert.deepEqual(host.readUserConfigRaw(), raw);
+  }));
+
+await step("局部选项校验失败不恢复默认投递；有效的会话授权仍按会话收件人发送", () =>
+  withSessionMail("mail-invalid-options", async ({ host, relay, defaults, run, toggle, resume }) => {
+    const raw = defaults(relay, true);
+    raw.providers.push({ id: "terminal", type: "terminal" }, { ...raw.providers[0], id: "backup" });
+    host.writeUserConfig(raw);
+    await reloadViaUi(host);
+    await run(relay, true);
+    const file = host.session.sessionFile;
+    const append = data => host.session.sessionManager.appendCustomEntry("notify-session-overlay", {
+      sessionId: host.session.sessionId, patch: {}, ...data,
+    });
+    append({ providers: {}, providerOptions: { email: { to: ["invalid"] } } });
+    await resume(file);
+    await run(relay, false);
+    assert.match(await statusViaUi(host), /渠道已关闭/);
+    append({ providers: {}, providerOptions: {} });
+    await resume(file);
+    await toggle();
+    await run(relay, false);
+    await toggle();
+    const confirmed = host.session.sessionManager.getEntries().findLast(entry => entry.customType === "notify-session-overlay").data.providers;
+    append({ providers: confirmed, providerOptions: { backup: { transport: {} }, email: { to: ["new@example.org"] } } });
+    await resume(file);
+    await run(relay, true, "new@example.org");
+    await toggle();
+    await run(relay, false);
+  }));
+
+await step("会话 A 的开启不能授权会话 B 单项保存的新邮箱；重新开启与明确关闭均可跨会话恢复", () =>
+  withSessionMail("mail-session-switch", async ({ host, relay, preset, defaults, run, drive, toggle, resume }) => {
+    await toggle();
+    await run(relay, true);
+    const sessionA = host.session.sessionFile;
+    await host.during(() => host.sessionRuntime.newSession());
+    await drive({ row: "邮箱管理" }, K.enter, { row: "邮件服务商" }, K.enter, K.up, K.enter, { row: "邮件服务商" }, K.ctrlS);
+    assert.deepEqual(host.readUserConfigRaw().providers, defaults(preset).providers);
+    await run(preset, false);
+    await host.during(() => host.sessionRuntime.switchSession(sessionA));
+    await run(preset, false);
+    await toggle();
+    await run(preset, true);
+    await drive({ row: "邮箱通知" }, K.ctrlS);
+    assert.deepEqual(host.readUserConfigRaw().providers, defaults(preset, true).providers);
+    await toggle();
+    await run(preset, false);
+    host.writeUserConfig(defaults(relay, true));
+    await reloadViaUi(host);
+    await run(relay, false);
+    await resume(sessionA);
+    await run(relay, false);
+  }));
+
+await step("同目标恢复保留开启和新收件人；Ctrl+R 切换授权目标后须重新开启", () =>
+  withSessionMail("mail-session-reload", async ({ host, relay, preset, defaults, run, toggle, resume }) => {
+    await toggle();
+    await run(relay, true);
+    const sessionA = host.session.sessionFile;
+    const updated = defaults({ ...relay, host: relay.host.toUpperCase() }, false, "updated@example.org");
+    updated.providers[0].options.subjectPrefix = "[Updated]";
+    host.writeUserConfig(updated);
+    await resume(sessionA);
+    await run(relay, true, "updated@example.org");
+    host.writeUserConfig(defaults(preset));
+    await reloadViaUi(host);
+    await run(preset, false);
+    await toggle();
+    await resume(sessionA);
+    await run(preset, true);
+  }));
+
+await step("旧会话只有邮箱开启布尔值时不猜测目标，重新确认后才投递", () =>
+  withSessionMail("mail-session-legacy", async ({ host, relay, run, toggle, resume }) => {
+    await run(relay, false);
+    const sessionA = host.session.sessionFile;
+    host.session.sessionManager.appendCustomEntry("notify-session-overlay", {
+      sessionId: host.session.sessionId, patch: {}, providers: { email: true }, providerOptions: {},
+    });
+    await resume(sessionA);
+    await run(relay, false);
+    await toggle();
+    await run(relay, true);
+  }));
+
+await step("多账号：真实结算按独立规则并发投递，同服务商凭据互不通用，缺码只关闭该实例", async () => {
+  newAccount();
+  const capture = captureMail("multiple-accounts", "never-used");
+  const accounts = {};
+  const env = { PI_NOTIFY_QQ_SMTP_AUTH_CODE: "fixture-legacy-only" };
+  const providers = ["primary", "backup", "relay", "missing", "other-route"].map(id => {
+    const transport = id === "relay" ? { type: "smtp", profile: "custom", host: "mail.example.org", port: 587, security: "starttls", username: "service" }
+      : { type: "smtp", profile: "163" };
+    const options = { transport, from: `${id}@163.com`, to: [`${id}@example.org`] };
+    const target = resolveMailTarget(options);
+    const environment = credentialEnv(target);
+    accounts[options.from] = { environment, host: target.host, username: target.username };
+    if (id !== "missing") env[environment] = `fixture-${id}-only`;
+    return { id, type: "email", enabled: true, options };
+  });
+  const channels = ["primary", "backup", "relay", "missing"];
+  try {
+    await withEnv({ ...env, NOTIFY_TEST_ACCOUNTS: JSON.stringify(accounts) }, async () => {
+      const host = await makeHost({ label: "multiple-accounts", extensions: [PROBE_ENTRY, PLUGIN_ENTRY],
+        userConfig: { ...NO_COALESCE, channels: ["other-route"], providers, rules: { runCompleted: { channels } } } });
+      try {
+        await host.useModel("probe-fake", "fake-model");
+        const result = await promptForReceipts(host, channels.length);
+        assert.deepEqual(result.deliveries.filter(row => row.ok).map(row => row.providerId).sort(), ["backup", "primary", "relay"]);
+        assert.deepEqual(result.deliveries.filter(row => row.skipped).map(row => [row.providerId, row.attempts]), [["missing", 0]]);
+        assert.deepEqual(capture.messages().map(row => row.to).sort(), ["backup@example.org", "primary@example.org", "relay@example.org"]);
+        for (const code of Object.values(env)) assert.ok(!JSON.stringify(result.plugin).includes(code));
+      } finally { await host.dispose(); }
+    });
+  } finally { capture.restore(); }
+});
+
 await step("投递邮箱不在 Pi 读取凭据：缺码产生不可用回执，挂起的凭据读取受子进程时限控制", async () => {
+  newAccount();
   const binding = requireForTest("@napi-rs/keyring");
   const original = binding.Entry;
   let parentReads = 0;
@@ -1638,6 +1969,7 @@ await step("投递邮箱不在 Pi 读取凭据：缺码产生不可用回执，�
 // Both journeys enter through /notify and settle a real offline Agent session. Only the
 // external vault, DNS and SMTP edges are fixtures; no manual submission or route patch.
 for (const existing of [true, false]) await step(existing ? "邮箱旅程：修复 v0.2.3 未使用渠道" : "邮箱旅程：从空 Profile 连接并启用", async () => {
+  newAccount();
   const binding = requireForTest("@napi-rs/keyring"); // isolate-keyring preloaded before the plugin
   const original = binding.Entry;
   const code = "fixture-journey-only";
@@ -1733,6 +2065,7 @@ for (const existing of [true, false]) await step(existing ? "邮箱旅程：修�
 });
 
 await step("R 实际宿主：旧配置简要，显式完整仅邮件发送多轮工具后的最终回复", async () => {
+  newAccount();
   const capture = captureMail("content", "test-only");
   const finalReply = "\n# PRIVATE FINAL\n\n- list\n  - nested\n\n```js\n\tconst a = '<tag>';\n```\n\n" + "long paragraph\n".repeat(200) + "final tail\n";
   const config = {
@@ -2170,6 +2503,45 @@ await step("通知状态与规则通过通用投递接口连接渠道", () => {
 });
 
 await webhookHost.dispose();
+
+await step("Ctrl+R 重读等价配置：恢复缺密钥的 Webhook，保留另一渠道的熔断", async () => {
+  const base = `http://127.0.0.1:${hookPort}`;
+  const secretEnv = "PI_NOTIFY_TEST_RECOVER_SECRET";
+  const driver = createUiDriver();
+  const host = await makeHost({ label: "recover-hook", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", driver,
+    userConfig: { ...NO_COALESCE, channels: ["recover"], rules: { runCompleted: { channels: ["recover", "breaker"] } },
+      delivery: { maxRetries: 0, circuitBreakerFailures: 1 }, providers: [
+        { id: "recover", type: "webhook", options: { url: `${base}/recover`, secretEnv } },
+        { id: "breaker", type: "webhook", options: { url: `${base}/breaker` } },
+      ] } });
+  const start = hookRequests.length;
+  try {
+    await host.useModel("probe-fake", "fake-model");
+    hookStatus = 503;
+    const first = await promptForReceipts(host, 2);
+    assert.match(first.deliveries.find(row => row.providerId === "recover").error, /环境变量/);
+    assert.deepEqual(hookRequests.slice(start).map(row => row.url), ["/breaker"]);
+    hookStatus = 202;
+    await withEnv({ [secretEnv]: WEBHOOK_SECRET }, async () => {
+      await reloadViaUi(host);
+      const next = await promptForReceipts(host, 2);
+      assert.equal(next.deliveries.find(row => row.providerId === "breaker").attempts, 0);
+      driver.setKeys([K.ctrlT, K.esc]);
+      await host.command("/notify");
+      const deadline = Date.now() + 5000;
+      while (deliveries(readJsonl(host.pluginFile)).length < 5 && Date.now() < deadline) await sleep(25);
+      const posts = hookRequests.slice(start + 1);
+      assert.deepEqual(posts.map(row => row.url), ["/recover", "/recover"]);
+      assert.match(JSON.parse(posts[1].body).dedupeKey, /^manual:/);
+      for (const post of posts) {
+        assert.equal(post.headers["x-pi-notify-signature"], `sha256=${createHmac("sha256", WEBHOOK_SECRET).update(post.body).digest("hex")}`);
+      }
+    });
+  } finally {
+    hookStatus = 202;
+    await host.dispose();
+  }
+});
 
 // Machine API: real public hooks and real HTTP, independent of notification filtering.
 const machineConfig = {

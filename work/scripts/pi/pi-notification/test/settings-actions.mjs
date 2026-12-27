@@ -4,15 +4,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { channelActivation, controlStatus } from "../src/channels.ts";
+import { validateEmailOptions } from "../src/providers/email.ts";
+import { defaultConfig } from "../src/config.ts";
 import { createSettingsHost } from "../src/settings-actions.ts";
 import { createQqCredentials, CredentialStoreError, QQ_AUTH_ENV } from "../src/mail/credentials.ts";
 import { loadConfig, readUserConfigRaw, userConfigPath } from "../src/config.ts";
 import { buildSettingItems } from "../src/settings.ts";
-import { applyOverlay, emptyOverlay } from "../src/settings-state.ts";
+import { applyOverlay, emptyOverlay, overlayEntryData, overlayFromEntry } from "../src/settings-state.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "notify-actions-"));
 let serial = 0, passed = 0;
-function harness(raw, credentials = createQqCredentials({ check() {}, get: () => undefined, set() {}, delete() {} }, () => process.env[QQ_AUTH_ENV]), openUrl, runtimeGuard, diagnosticService) {
+function harness(raw, credentials = createQqCredentials({ check() {}, get: () => undefined, set() {}, delete() {} }, () => process.env[QQ_AUTH_ENV]), openUrl, runtimeGuard, diagnosticService, credentialsFor) {
   const dir = path.join(tmp, String(++serial));
   const file = userConfigPath(dir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -24,7 +27,7 @@ function harness(raw, credentials = createQqCredentials({ check() {}, get: () =>
   let declaration = structuredClone(declared());
   const current = () => { const config = declared(); return runtimeGuard ? runtimeGuard(config) : config; };
   const host = createSettingsHost({
-    credentials, openUrl,
+    credentials, credentialsFor, openUrl,
     config: current, configLoad: () => loadConfig({ agentDir: dir }), agentDir: () => dir, declared: () => declaration,
     log: { log() {}, record() {} }, sessionId: () => "test", isSilenced: () => silenced,
     service: () => {
@@ -40,6 +43,41 @@ function harness(raw, credentials = createQqCredentials({ check() {}, get: () =>
 }
 function step(name, run) { run(); passed++; console.log(`  ✓ ${name}`); }
 try {
+  step("An invalid custom mailbox is unavailable before activation and at delivery", () => {
+    const options = { from: "sender@qq.com", to: ["valid@example.org", "bad"], transport: { type: "smtp", profile: "qq" } };
+    const config = { ...defaultConfig(), channels: ["work"], providers: [{ id: "work", type: "email", enabled: true, options }] };
+    assert.ok(validateEmailOptions(options));
+    assert.equal(channelActivation(config, "work", true).kind, "blocked");
+    assert.equal(controlStatus(config, { restrictions: [], hasCredential: true }).tone, "error");
+  });
+  step("Account targets replace rather than merge; a pending connection cannot cross a host change", () => {
+    const vault = new Map();
+    const creds = target => createQqCredentials({
+      get: () => vault.get(target.host), set: value => vault.set(target.host, value),
+    }, () => undefined);
+    const h = harness({}, undefined, undefined, undefined, undefined, creds);
+    const relay = { type: "smtp", profile: "custom", host: "smtp.example.org", port: 587, security: "starttls", username: "service" };
+    assert.equal(h.host.configureEmail("work", { ...relay, pass: "private-test" }, true).ok, false);
+    assert.equal(h.host.configureEmail("work", relay, true).ok, true);
+    assert.equal(h.host.configureEmail("work", relay, true).ok, false);
+    const draft = h.host.prepareCredentialSave("work", "sender@example.com");
+    assert.equal(draft.kind, "direct");
+    const moved = { ...relay, host: "moved.example.org" };
+    assert.ok(h.host.configureEmail("work", moved, false).ok);
+    assert.equal(h.host.completeConnection(draft, "private-test", "sender@example.com", "work").ok, false);
+    assert.equal(vault.size, 0);
+    const plan = h.host.prepareCredentialSave("work", "sender@example.com");
+    assert.ok(h.host.completeConnection(plan, "private-test", "sender@example.com", "work").ok);
+    assert.equal(h.host.credentialState("work").state, "configured");
+    const restored = overlayFromEntry(overlayEntryData("test", h.overlay(), 0));
+    assert.deepEqual(applyOverlay(defaultConfig(), restored).config, h.current());
+    assert.ok(h.host.saveChanges([h.item("provider:work:transport"), h.item("provider:work:from")]).ok);
+    assert.equal(loadConfig({ agentDir: path.dirname(path.dirname(h.file)) }).config.providers.find(p => p.id === "terminal").enabled, true);
+    assert.ok(h.host.configureEmail("work", { type: "smtp", profile: "163" }, false).ok);
+    assert.deepEqual(h.item("provider:work:transport").read(h.current()), { type: "smtp", profile: "163" });
+    assert.equal(h.host.credentialState("work").state, "missing");
+    assert.doesNotMatch(JSON.stringify([h.host.userRaw(), h.overlay(), restored]), /private-test/);
+  });
   for (const behavior of ["absent", "opens", "unavailable", "throws"]) {
     const opened = [];
     const h = harness({}, undefined, behavior === "absent" ? undefined : async (url) => {
@@ -370,6 +408,118 @@ try {
     assert.equal(email.current().providers.find((p) => p.id === "email").enabled, false);
     const terminal = harness({ providers: [{ id: "terminal", type: "terminal", enabled: false }] }, credentials);
     assert.equal(terminal.host.restoreBuiltinDefault(terminal.item("provider:terminal")).ok, true, "other channels do not read email credentials");
+  });
+  step("授权身份变更关闭当前和默认开关，单项保存不夹带其他字段，重新确认仅适用于完整目标", () => {
+    const credentials = createQqCredentials({ check() {}, get: () => "fake-only", set() {}, delete() {} }, () => undefined);
+    const transport = { type: "smtp", profile: "custom", host: "smtp.example.org", port: 465, security: "tls", username: "bot" };
+    const options = { from: "a@example.org", to: ["reader@example.org"], transport };
+    const raw = { channels: ["work"], providers: [{ id: "work", type: "email", options }] };
+    for (const change of [{ from: "b@example.org" }, { host: "other.example.org" }, { port: 587 }, { security: "starttls" }, { username: "other" }]) {
+      const h = harness(raw, credentials);
+      const field = h.item(change.from ? "provider:work:from" : "provider:work:transport");
+      const changed = change.from ? change : { transport: { ...transport, ...change } };
+      assert.ok(h.host.setValue(h.item("provider:work:to"), ["other@example.org"]).ok);
+      assert.ok(h.host.emailDeclaredEnabled("work"));
+      const edit = change.from ? h.host.setValue(field, change.from) : h.host.configureEmail("work", changed.transport, false);
+      assert.ok(edit.ok);
+      assert.equal(h.host.emailDeclaredEnabled("work"), false);
+      assert.ok(h.host.saveDefault(field).ok);
+      assert.deepEqual(h.host.userRaw().providers, [{ ...raw.providers[0], enabled: false, options: { ...options, ...changed } }]);
+      assert.equal(harness(h.host.userRaw(), credentials).host.emailDeclaredEnabled("work"), false);
+    }
+    const h = harness(raw, credentials);
+    assert.ok(h.host.configureEmail("work", { ...transport, host: "SMTP.EXAMPLE.ORG" }, false).ok);
+    assert.ok(h.host.emailDeclaredEnabled("work"), "仅规范化主机名不改变身份");
+    const sender = h.item("provider:work:from");
+    const server = h.item("provider:work:transport");
+    assert.ok(h.host.setValue(sender, "b@example.org").ok);
+    assert.ok(h.host.configureEmail("work", { ...transport, username: "other" }, false).ok);
+    assert.ok(h.host.enableChannel("work").ok);
+    assert.ok(h.host.saveDefault(server).ok);
+    assert.equal(h.host.userRaw().providers[0].enabled, false, "磁盘上的混合目标未经确认");
+    assert.equal(h.host.saveDefault(h.item("provider:work")).ok, false, "只保存开关不能启用混合目标");
+    assert.equal(h.host.userRaw().providers[0].enabled, false);
+    assert.ok(h.host.saveChanges([h.item("provider:work"), sender]).ok);
+    assert.ok(harness(h.host.userRaw(), credentials).host.emailDeclaredEnabled("work"));
+  });
+  step("会话开启按最终授权身份逐邮箱生效，重读和无关保存不能把旧确认绑定给新账号", () => {
+    const credentials = createQqCredentials({ check() {}, get: () => "fixture-only", set() {}, delete() {} }, () => undefined);
+    const transport = { type: "smtp", profile: "custom", host: "relay.example.org", port: 465, security: "tls" };
+    const options = { from: "sender@example.org", to: ["reader@example.org"], transport };
+    const raw = { channels: ["work", "backup"], providers: ["work", "backup"].map(id => ({ id, type: "email", enabled: false, options })) };
+    const h = harness(raw, credentials);
+    assert.ok(h.host.enableChannel("work").ok);
+    assert.ok(h.host.setValue(h.item("provider:backup"), true).ok);
+    for (const changed of [{ from: "another@example.org" }, ...[{ host: "other.example.org" }, { port: 587 }, { security: "starttls" }, { username: "bot" }]
+      .map(fields => ({ transport: { ...transport, ...fields } }))]) {
+      const disk = structuredClone(raw);
+      disk.providers[0].options = { ...options, ...changed };
+      fs.writeFileSync(h.file, JSON.stringify(disk));
+      assert.ok(h.host.reload().ok);
+      assert.equal(h.host.emailDeclaredEnabled("work"), false);
+      assert.equal(h.host.emailDeclaredEnabled("backup"), true);
+      assert.ok(h.host.setValue(h.item("content.mode"), "full").ok);
+      assert.ok(h.host.saveDefault(h.item("content.mode")).ok);
+      assert.equal(h.host.emailDeclaredEnabled("work"), false);
+      assert.deepEqual(h.host.userRaw().providers, disk.providers);
+    }
+    const equivalent = structuredClone(raw);
+    equivalent.providers[0].options = { ...options, transport: { ...transport, username: options.from } };
+    fs.writeFileSync(h.file, JSON.stringify(equivalent));
+    assert.ok(h.host.reload().ok);
+    assert.equal(h.host.emailDeclaredEnabled("work"), true);
+    assert.ok(h.host.followUserDefault(h.item("provider:work")).ok);
+    assert.equal(h.host.emailDeclaredEnabled("work"), false);
+    assert.equal(h.overlay().providers.work, undefined);
+  });
+  step("恢复或保存开关不能把会话邮箱的授权转交给磁盘上的另一账号", () => {
+    const credentials = createQqCredentials({ check() {}, get: () => "fixture-only", set() {}, delete() {} }, () => undefined);
+    const options = { from: "a@example.org", to: ["reader@example.org"], transport: { type: "smtp", profile: "163" } };
+    const raw = { channels: ["work"], providers: [{ id: "work", type: "email", enabled: false, options }] };
+    const h = harness(raw, credentials);
+    const gate = h.item("provider:work");
+    assert.ok(h.host.setValue(h.item("provider:work:from"), "b@example.org").ok);
+    assert.ok(h.host.enableChannel("work").ok);
+    assert.equal(h.host.saveDefault(gate).ok, false);
+    assert.equal(h.host.restoreBuiltinDefault(gate).ok, false);
+    assert.deepEqual(h.host.userRaw(), raw);
+    assert.equal(h.host.emailDeclaredEnabled("work"), true);
+    assert.ok(h.host.followUserDefault(gate).ok);
+    raw.providers[0].enabled = true;
+    fs.writeFileSync(h.file, JSON.stringify(raw));
+    assert.ok(h.host.reload().ok);
+    assert.equal(h.host.emailDeclaredEnabled("work"), false, "磁盘开启的是 a，会话覆盖为 b，不能借用默认开关");
+  });
+  step("恢复默认发件人或内置服务商不能沿用另一目标的启用确认", () => {
+    const options = { from: "a@example.org", to: ["reader@example.org"], transport: { type: "smtp", profile: "163" } };
+    const credentials = createQqCredentials({ check() {}, get: () => "fake-only", set() {}, delete() {} }, () => undefined);
+    const h = harness({ channels: ["email"], providers: [{ id: "email", type: "email", enabled: true, options }] }, credentials);
+    const sender = h.item("provider:email:from");
+    assert.ok(h.host.setValue(sender, "b@example.org").ok);
+    assert.ok(h.host.enableChannel("email").ok);
+    assert.ok(h.host.followUserDefault(sender).ok);
+    assert.equal(h.host.emailDeclaredEnabled(), false);
+    assert.ok(h.host.enableChannel("email").ok);
+    assert.ok(h.host.restoreBuiltinDefault(h.item("provider:email:transport")).ok);
+    assert.equal(h.host.emailDeclaredEnabled(), false);
+    assert.equal(h.host.userRaw().providers[0].enabled, false);
+    assert.equal(h.host.userRaw().providers[0].options.transport, undefined);
+    const sparse = harness({ providers: [{ id: "email", type: "email", enabled: true, options: { transport: options.transport } }] }, credentials);
+    assert.ok(sparse.host.restoreBuiltinDefault(sparse.item("provider:email:transport")).ok);
+    assert.deepEqual(sparse.host.userRaw().providers, [{ id: "email", type: "email", enabled: false }]);
+  });
+  step("单项路由保存不引用只在会话中新增的账号，保留原有未知渠道", () => {
+    const h = harness({ channels: ["legacy", "terminal"] });
+    assert.ok(h.host.configureEmail("work", { type: "smtp", profile: "163" }, true).ok);
+    for (const id of ["channels", "rules.runCompleted.channels"]) {
+      const item = h.item(id);
+      assert.ok(h.host.setValue(item, ["terminal", "work"]).ok);
+      assert.equal(h.host.saveDefault(item).ok, false);
+      assert.deepEqual(h.host.userRaw(), { channels: ["legacy", "terminal"] });
+    }
+    assert.ok(h.host.setValue(h.item("channels"), ["legacy", "email"]).ok);
+    assert.ok(h.host.saveDefault(h.item("channels")).ok);
+    assert.deepEqual(h.host.userRaw().channels, ["legacy", "email"]);
   });
   step("Email gate single-save snapshots no addresses, credentials, routing or unrelated session values", () => {
     const credentials = createQqCredentials({ check() {}, get: () => "fake-save-only", set() {}, delete() {} }, () => undefined);

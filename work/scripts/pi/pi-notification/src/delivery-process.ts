@@ -54,7 +54,7 @@ export async function sendOutsidePi(attempt: Attempt, signal: AbortSignal, log: 
   }
 }
 
-export function externalNotifier(id: string, type: "webhook" | "email", options: Record<string, unknown>, log: Logger, timeoutMs: number): Notifier {
+export function externalNotifier(id: string, type: "webhook" | "email", options: Record<string, unknown>, log: Logger, timeoutMs: number | (() => number)): Notifier {
   const receipts = new Map<string, Set<string>>();
   return {
     id, type,
@@ -66,7 +66,8 @@ export function externalNotifier(id: string, type: "webhook" | "email", options:
       receipts.delete(key);
       receipts.set(key, accepted);
       if (receipts.size > 512) receipts.delete(receipts.keys().next().value!);
-      await sendOutsidePi({ type, id, options, request, timeoutMs, accepted: [...accepted] }, signal, log,
+      const budget = typeof timeoutMs === "function" ? timeoutMs() : timeoutMs;
+      await sendOutsidePi({ type, id, options, request, timeoutMs: budget, accepted: [...accepted] }, signal, log,
         recipient => accepted.add(recipient));
       receipts.delete(key);
     },

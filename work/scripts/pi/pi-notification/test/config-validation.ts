@@ -225,6 +225,12 @@ await step("C6c 邮箱默认关闭、稀疏 options 继承，旧用户 providers
 
 await step("C6d 逐项保存邮箱参数不丢本机渠道，显式关闭与自定义渠道语义保留", async () => {
   const settings = await import("../src/settings-state.ts");
+  const invalid = { from: "sender@qq.com", to: ["ok@example.org", "invalid"], transport: { type: "smtp", profile: "qq" } };
+  const custom = merge({ providers: [{ id: "work", type: "email", options: invalid }] });
+  assert.ok(custom.errors.some(problem => problem.path === "providers[0].options.to"), "自定义邮箱也必须拒绝整个非法列表");
+  const credential = merge({ providers: [{ id: "work", type: "email", options: { ...invalid, password: "never-log" } }] });
+  assert.ok(credential.errors.length);
+  assert.doesNotMatch(JSON.stringify(credential), /never-log/);
   const agentDir = cleanAgentDir("email-sparse-save");
   const options = [["from", "sender@qq.com"], ["to", ["recipient@example.org"]]] as const;
   for (const [field, value] of options) {

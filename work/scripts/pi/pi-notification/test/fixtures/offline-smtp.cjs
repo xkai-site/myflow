@@ -31,7 +31,25 @@ dns.lookup = async () => [{ address: "203.0.113.10", family: 4 }];
 Module.syncBuiltinESMExports();
 mail.createTransport = options => ({
   async sendMail(message) {
-    assert.equal(options.auth.pass, process.env.NOTIFY_TEST_EXPECTED_AUTH);
+    const accounts = process.env.NOTIFY_TEST_ACCOUNTS;
+    const expected = accounts ? JSON.parse(accounts)[message.from] : undefined;
+    if (accounts) assert.ok(expected);
+    const code = expected ? process.env[expected.environment] : process.env.NOTIFY_TEST_EXPECTED_AUTH;
+    assert.ok(code && options.auth.pass === code);
+    if (expected) {
+      assert.equal(options.auth.user, expected.username);
+      assert.equal(options.tls.servername, expected.host);
+    }
+    if (process.env.NOTIFY_TEST_TARGET) {
+      const target = JSON.parse(process.env.NOTIFY_TEST_TARGET);
+      assert.equal(options.tls.servername, target.host);
+      assert.equal(options.tls.rejectUnauthorized, true);
+      assert.equal(options.port, target.port);
+      assert.equal(options.secure, target.security === "tls");
+      assert.equal(options.requireTLS, target.security === "starttls");
+      assert.equal(options.auth.user, target.username);
+      assert.equal(message.from, target.from);
+    }
     const file = process.env.NOTIFY_TEST_SMTP_LOG;
     const rejectOnce = process.env.NOTIFY_TEST_REJECT_ONCE;
     const reject = rejectOnce === message.to && !readFileSync(file, "utf8").split("\n").some(line => line && JSON.parse(line).to === rejectOnce);

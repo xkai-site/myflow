@@ -16,12 +16,14 @@ import {
 } from "./config.ts";
 import { emailContent } from "./mail/content.ts";
 import { sanitize, sanitizeError } from "./log.ts";
-import { QQ_MAIL_URL, QQ_AUTH_HELP_URL, credentialModeLabel, type QqCredentials, type CredentialMode, type CredentialStatus, type CredentialIssue, type CredentialResult } from "./mail/credentials.ts";
+import { createMailCredentials, QQ_MAIL_URL, QQ_AUTH_HELP_URL, credentialModeLabel, type MailCredentials, type CredentialSavePlan, type CredentialMode, type CredentialStatus, type CredentialIssue, type CredentialResult } from "./mail/credentials.ts";
 import { createDefaultTerminalIo, selectTerminalChannel } from "./providers/terminal.ts";
 import { evaluateRunOutcome } from "./rules.ts";
-import { validateHttpOptions } from "./providers/http.ts";
+import { channelProblem } from "./providers/catalog.ts";
+import { mailProfiles, resolveMailTarget, type MailTarget } from "./mail/profiles.ts";
+import { credentialEnv, mailTargetId, sameMailTarget } from "./mail/identity.ts";
 import { buildSettingItems, channelLabel, type SettingItem, type SettingPatch, type SettingValue } from "./settings.ts";
-import { patchOperations, applyOverlay, applySettingPatch, settingSnapshot, settingUserFilePatch, itemRemovals, builtinDefaultValue, clearItemOverride, sessionOverrideValue, pendingPatch, type SessionOverlay } from "./settings-state.ts";
+import { validMailboxId, validateSettingsSave, patchOperations, applyOverlay, applySettingPatch, settingSnapshot, settingUserFilePatch, itemRemovals, builtinDefaultValue, clearItemOverride, sessionOverrideValue, pendingPatch, type SessionOverlay } from "./settings-state.ts";
 import { emailActivationIssue, channelActivation, controlStatus, emailReadiness, emailRequirement, emailTestBlockReason, type ChannelActivation } from "./channels.ts";
 import type { ApiSnapshot, Logger, NotificationConfig, NotificationService, RunOutcome, RunSummary, TestProgress } from "./types.ts";
 
@@ -35,9 +37,11 @@ export interface SettingsRestriction { label: string; reason: string }
 export interface SettingsTestResult extends ActionResult { unsubscribe?: () => void }
 export interface SettingsHost {
   config(): NotificationConfig;
-  emailDeclaredEnabled(): boolean;
+  emailDeclaredEnabled(id?: string): boolean;
+  configureEmail(id: string, transport: Record<string, unknown>, create: boolean): ActionResult;
+  completeConnection(plan: { save(value: string): ActionResult }, value: string, from: string | undefined, id: string): ActionResult;
   userRaw(): unknown;
-  runtimeState(): { degraded?: boolean; configError?: boolean; quiet?: boolean; terminalIssue?: string; channelIssues?: string[] };
+  runtimeState(): { degraded?: boolean; configError?: boolean; quiet?: boolean; terminalIssue?: string; channelIssues?: string[]; hasCredentialFor?(id: string): boolean };
   sessionOverride(item: SettingItem): unknown;
   restrictions(): SettingsRestriction[];
   setValue(item: SettingItem, value: ItemValue): ActionResult;
@@ -47,15 +51,16 @@ export interface SettingsHost {
   channelActivation(id: string): ChannelActivation;
   enableChannel(id: string, confirmUnified?: boolean): ActionResult;
   test(channels?: string[], onProgress?: (progress: TestProgress) => void): SettingsTestResult;
-  testEmail(onProgress?: (progress: TestProgress) => void): SettingsTestResult;
-  credentialState(): CredentialStatus;
-  localCredentialState(): CredentialStatus;
-  prepareCredentialSave: QqCredentials["prepareSave"];
-  credentialManagementIssue(): CredentialIssue | undefined;
-  credentialStorage?: NonNullable<QqCredentials["storage"]>;
-  selectCredentialStorage?(mode: CredentialMode): ActionResult;
-  saveCredential(value: string, expectedMode?: CredentialMode): ActionResult;
-  deleteCredential(expectedMode?: CredentialMode): ActionResult;
+  testEmail(onProgress?: (progress: TestProgress) => void, id?: string): SettingsTestResult;
+  credentialState(id?: string): CredentialStatus;
+  credentialEnvironment(id: string): string | undefined;
+  localCredentialState(id?: string): CredentialStatus;
+  prepareCredentialSave(id?: string, sender?: string): CredentialSavePlan;
+  credentialManagementIssue(id?: string): CredentialIssue | undefined;
+  credentialStorage?(id?: string): ReturnType<NonNullable<MailCredentials["storage"]>> | undefined;
+  selectCredentialStorage?(mode: CredentialMode, id?: string): ActionResult;
+  saveCredential(value: string, expectedMode?: CredentialMode, id?: string): ActionResult;
+  deleteCredential(expectedMode?: CredentialMode, id?: string): ActionResult;
   openQqSettings(destination?: "help"): ActionResult | Promise<ActionResult>;
   reload(): ActionResult;
   statusLines(): string[];
@@ -77,7 +82,8 @@ export function testBlockMessage(reason: string): string {
 }
 
 export interface SettingsDeps {
-  credentials: QqCredentials;
+  credentials: MailCredentials;
+  credentialsFor?(target: MailTarget): MailCredentials;
   /** Optional browser/link capability belongs to the host, never to the mail core. */
   openUrl?(url: string): Promise<boolean>;
   log: Logger;
@@ -110,10 +116,30 @@ export interface SettingsDeps {
  * in diagnostics, while the model receives only the unusable ids. */
 function channelProblems(config: NotificationConfig): Array<{ id: string; reason: string }> {
   return config.providers.flatMap((provider) => {
-    const reason = provider.type === "webhook" ? validateHttpOptions(provider.options)
-      : !["terminal", "email", "debug"].includes(provider.type) ? "未注册的接收方式类型" : undefined;
+    const reason = provider.type === "email" && emailRequirement(provider, true) ? undefined : channelProblem(provider);
     return reason ? [{ id: provider.id, reason }] : [];
   });
+}
+
+// No backend or legacy environment is available before an additional account has a sender.
+const unbound = createMailCredentials({
+  get: () => undefined, check() {},
+  set() { throw new Error("未指定发件地址"); },
+  delete() { throw new Error("未指定发件地址"); },
+}, () => undefined, undefined, "PI_NOTIFY_SMTP_AUTH_<账号标识>");
+
+function account(deps: SettingsDeps, config: NotificationConfig, id = "email", sender?: string): MailCredentials {
+  const provider = config.providers.find(entry => entry.id === id && entry.type === "email");
+  if (provider && !provider.options.transport) return unbound;
+  if (!provider || !deps.credentialsFor) return deps.credentials;
+  const from = sender ?? provider.options.from;
+  if (!from) return id === "email" && (provider.options.transport as { profile: string }).profile === "qq" ? deps.credentials : unbound;
+  return deps.credentialsFor(resolveMailTarget({ ...provider.options, from }));
+}
+
+function credentialAvailable(deps: SettingsDeps, config: NotificationConfig, id: string): boolean {
+  const provider = config.providers.find(entry => entry.id === id && entry.type === "email");
+  return !!provider && !emailRequirement(provider, true) && account(deps, config, id).status().state === "configured";
 }
 
 function formatStatus(deps: SettingsDeps): string {
@@ -123,21 +149,29 @@ function formatStatus(deps: SettingsDeps): string {
   const selection = selectTerminalChannel(createDefaultTerminalIo().environment());
 
   const email = config.providers.find((provider) => provider.id === "email");
-  const credential = deps.credentials.status();
+  const primary = account(deps, config);
+  const credential = primary.status();
   const emailConfigured = email?.enabled === true && emailRequirement(email, credential.state === "configured") === undefined;
   const lines: string[] = [];
   const effective = controlStatus(config, { restrictions: forcedOff(deps) ? [{ label: "强制静默", reason: "" }] : [],
-    hasCredential: credential.state === "configured", configError: load.errors.length > 0, degraded: load.degraded,
+    hasCredential: credential.state === "configured", hasCredentialFor: id => credentialAvailable(deps, config, id), configError: load.errors.length > 0, degraded: load.degraded,
     quiet: deps.service().isQuietHours(), terminalIssue: selection.channel === "none" ? selection.reason ?? "不可用" : undefined,
     channelIssues: channelProblems(config).map((entry) => entry.id) });
   lines.push(`pi-notification: ${effective.label}`);
   if (forcedOff(deps)) lines.push(`  限制来源：${[deps.isSilenced() ? "--no-notify" : "", isDisabledByEnv() ? "PI_NOTIFY_DISABLE" : ""].filter(Boolean).join("、")}`);
   const readiness = emailReadiness(config, credential);
   lines.push(`  邮箱：${readiness.label}；${readiness.usedBy} 类提醒使用邮箱。`);
+  for (const provider of config.providers) {
+    if (provider.type !== "email" || provider.id === "email") continue;
+    const status = account(deps, config, provider.id).status();
+    lines.push(`  邮箱 ${provider.id}：${emailReadiness(config, status, provider.id).label}；${status.message}`);
+  }
   lines.push("  诊断详情：");
   for (const issue of channelProblems(config)) lines.push(`  ${channelLabel(issue.id)}：${issue.reason}`);
   lines.push(`  规则/渠道: ${describeConfig(config)}`);
   if (deps.sessionId()) lines.push(`  会话: ${deps.sessionId()}${deps.isWaitingForUser?.() ? "（等待用户输入）" : ""}`);
+  for (const problem of load.errors) lines.push(`  ⚠ 配置错误 ${problem.path}: ${problem.message}`);
+  for (const problem of load.warnings) lines.push(`  提示 ${problem.path}: ${problem.message}`);
   // “Rule enabled” only means “passes the filter”; it is never a promise that a notification was
   // delivered, and no enabled channel is a state worth spelling out.
   const enabledProviders = config.providers.filter((provider) => provider.enabled);
@@ -151,10 +185,11 @@ function formatStatus(deps: SettingsDeps): string {
   const quiet = config.quietHours;
   lines.push(`  静默时段: ${quiet.start}–${quiet.end}（${!quiet.enabled ? "未开启" : deps.service().isQuietHours() ? "当前生效" : "当前未生效"}；本地时间；例外 ${quiet.exceptLevels.join(",") || "无"}）`);  lines.push(`  配置来源: ${load.sources.join(" → ")}${load.degraded ? "（已降级）" : ""}`);
   lines.push(`  用户默认: ${userConfigPath(deps.agentDir())}（未单独保存的项使用内置默认）`);
-  const storage = credential.source === "environment" ? undefined : deps.credentials.storage?.();
+  const storage = credential.source === "environment" ? undefined : primary.storage?.();
   if (storage) lines.push(`  凭据存储方式：${"mode" in storage ? credentialModeLabel[storage.mode] : storage.issue.message}`);
   const credentialStatus = credential.message;
-  lines.push(`  终端机制: ${selection.channel}${selection.reason ? `（${selection.reason}）` : ""}；邮箱 ${email?.enabled ? (emailConfigured ? "已启用且参数齐全" : "已启用但不可用") : "已关闭"}；QQ SMTP 授权码：${credentialStatus}`);
+  const profile = mailProfiles.find(entry => entry.id === (email?.options.transport as { profile?: string })?.profile);
+  lines.push(`  终端机制: ${selection.channel}${selection.reason ? `（${selection.reason}）` : ""}；邮箱 ${email?.enabled ? (emailConfigured ? "已启用且参数齐全" : "已启用但不可用") : "已关闭"}；${profile?.id === "qq" ? "QQ SMTP" : profile?.label ?? "SMTP"} 授权码：${credentialStatus}`);
   lines.push(
     `  投递统计: 成功 ${snapshot.delivered} / 失败 ${snapshot.failed} / 跳过 ${snapshot.skipped} / 去重 ${snapshot.deduped}`
     + ` / 合并 ${snapshot.coalesced} / 冷却 ${snapshot.cooled}`
@@ -183,8 +218,6 @@ function formatStatus(deps: SettingsDeps): string {
   // self-test submission and the real delivery counters. Placed after the session line so the
   // waiting state stays inside the first page.
   lines.push("  服务接受不代表实际送达，请检查接收端。");
-  for (const problem of load.errors) lines.push(`  ⚠ 配置错误 ${problem.path}: ${problem.message}`);
-  for (const problem of load.warnings) lines.push(`  提示 ${problem.path}: ${problem.message}`);
   return lines.map((line) => sanitizeError(line, Math.max(1, line.length))).join("\n");
 }
 
@@ -223,9 +256,9 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
     return list;
   };
 
-  const emailActivationMessage = (config = deps.config()) => emailActivationIssue(config, deps.credentials.status()) ?? "请先完成邮箱配置。";
-  const activation = (config: NotificationConfig, id: string) => channelActivation(config, id,
-    id === "email" && deps.credentials.status().state === "configured", channelProblems(config).map((entry) => entry.id));
+  const credentials = (id = "email", sender?: string) => account(deps, deps.config(), id, sender);
+  const emailActivationMessage = (id: string, config = deps.config()) => emailActivationIssue(config, () => account(deps, config, id).status(), id) ?? "请先完成邮箱配置。";
+  const activation = (config: NotificationConfig, id: string) => channelActivation(config, id, credentialAvailable(deps, config, id));
   /** The current declaration on one baseline: re-applying the overlay undoes runtime-only
    * downgrades, so “before” and “after” describe what the user declared, not what the host allows. */
   const declaredOn = (base: NotificationConfig) => applyOverlay(base, deps.overlay()).config;
@@ -235,29 +268,58 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
   const checkActivation = (next: NotificationConfig, explicitChannels: readonly string[] = [],
     before: NotificationConfig = deps.config()): ActionResult | undefined => {
     for (const provider of next.providers) {
-      if (!provider.enabled) continue;
-      const opening = !before.providers.find((entry) => entry.id === provider.id)?.enabled || explicitChannels.includes(provider.id);
-      const resumingEmail = provider.id === "email" && !before.enabled && next.enabled;
+      // 目标不完整时无法绑定开启覆盖，仍要向用户报告缺少的启用条件。
+      const explicit = explicitChannels.includes(provider.id);
+      if (!provider.enabled && !explicit) continue;
+      const opening = explicit || !before.providers.find((entry) => entry.id === provider.id)?.enabled;
+      const resumingEmail = provider.type === "email" && !before.enabled && next.enabled;
       if (!opening && !resumingEmail) continue;
       if (opening && forcedOff(deps)) return blocked("强制静默期间无法开启通知。");
       const plan = activation(next, provider.id);
       if (plan.kind === "blocked") return blocked(plan.message);
-      if (plan.kind === "email") return blocked(emailActivationMessage(next), "email");
+      if (plan.kind === "email") return blocked(emailActivationMessage(provider.id, next), "email");
     }
     return undefined;
   };
   const fromDisk = (overlay = deps.overlay()) => applyOverlay(loadConfig({ agentDir: deps.agentDir() }).config, overlay).config;
 
+  // 编辑、使用默认值和恢复内置值都可能改变授权身份。只关闭这次操作涉及的邮箱。
+  const applyItem = (base: NotificationConfig, next: SessionOverlay, id?: string) => {
+    const checked = applyOverlay(base, next);
+    // 重读时已隔离的异常渠道不能阻止用户关闭其他渠道，编辑该渠道本身仍须通过校验。
+    checked.problems = checked.problems.filter(problem => id === undefined
+      ? !problem.path.startsWith("providers.")
+      : problem.path === `providers.${id}.options`);
+    if (!id || checked.problems.length) return checked;
+    const before = deps.declared().providers.find(provider => provider.id === id);
+    const after = checked.config.providers.find(provider => provider.id === id);
+    if (before?.type === "email" && after?.type === "email" && !sameMailTarget(before.options, after.options)) {
+      next.providers = { ...next.providers, [id]: false };
+      // 空覆盖可能直接返回磁盘基线，不可就地修改。
+      const providers = checked.config.providers.map(provider => provider === after ? { ...after, enabled: false } : provider);
+      return { ...checked, config: { ...checked.config, providers } };
+    }
+    return checked;
+  };
+
   const applyPatch = (item: SettingItem, patch: SettingPatch): ActionResult => {
-    const next = applySettingPatch(deps.overlay(), item, patch);
-    const checked = applyOverlay(deps.declared(), next);
-    if (checked.problems.length) return failed(`未应用${item.label}。请检查配置。`, checked.problems.map((problem) => `${problem.path}: ${problem.message}`));
+    const next = applySettingPatch(deps.overlay(), deps.declared(), patch);
+    const checked = applyItem(deps.declared(), next, item.providerId);
+    // 仅关闭总开关不会新增外发权限。其他字段的旧错误仍由配置合成层隔离并报告。
+    const closing = patch.kind === "path" && patch.path === "enabled" && patch.value === false;
+    if (!closing && checked.problems.length) {
+      return failed(`未应用${item.label}。请检查配置。`, checked.problems.map((problem) => `${problem.path}: ${problem.message}`));
+    }
     const issue = checkActivation(checked.config,
       patchOperations(patch).flatMap((op) => op.kind === "providers" && op.value ? [op.id] : []), deps.declared());
     if (issue) return issue;
     deps.setOverlay(next);
     return { ok: true, message: "" };
   };
+
+  const savePatch = (current: NotificationConfig, patch: SettingPatch) => writeUserDefault(deps.agentDir(),
+    raw => settingUserFilePatch(raw, current, patch),
+    (saved, raw) => validateSettingsSave(raw, saved, current, patch));
 
   const sendTest = (channels: string[], onProgress?: (progress: TestProgress) => void) => {
     if (forcedOff(deps)) return blocked(testBlockMessage("silenced"));
@@ -273,18 +335,28 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
       : blocked(testBlockMessage(result.reason), result.reason === "disabled" || result.reason === "no_channels" || result.reason === "no_available_channels" ? "home" : "diagnostics");
   };
 
+  const connectionKey = (id: string, sender?: string) => {
+    const provider = deps.config().providers.find(entry => entry.id === id && entry.type === "email");
+    return provider && mailTargetId({ ...provider.options, from: sender ?? provider.options.from });
+  };
+  const changedTarget = (): CredentialResult => {
+    const message = "邮箱账号或服务器已变更，请重新连接。";
+    return { ok: false, message, issue: { code: "store_changed", stage: "prepare", message } };
+  };
+  let credentialRevision = 0;
   const logCredentialSave = (result: CredentialResult): CredentialResult => {
-    deps.log.record({ event: "notify_qq_credential_saved", ok: result.ok, ...(!result.ok ? { code: result.issue.code, stage: result.issue.stage } : {}) });
+    credentialRevision++;
+    deps.log.record({ event: "notify_mail_credential_saved", ok: result.ok, ...(!result.ok ? { code: result.issue.code, stage: result.issue.stage } : {}) });
     return result;
   };
 
   return {
     config: () => deps.config(),
     userRaw: () => deps.userRaw(),
-    emailDeclaredEnabled: () => deps.declared().providers.some((provider) => provider.id === "email" && provider.enabled),
+    emailDeclaredEnabled: (id = "email") => deps.declared().providers.some(provider => provider.id === id && provider.type === "email" && provider.enabled),
     runtimeState: () => {
       const terminal = selectTerminalChannel(createDefaultTerminalIo().environment());
-      return { degraded: deps.configLoad().degraded, configError: deps.configLoad().errors.length > 0, quiet: deps.service().isQuietHours(), channelIssues: channelProblems(deps.config()).map((entry) => entry.id),
+      return { hasCredentialFor: id => credentialAvailable(deps, deps.config(), id), degraded: deps.configLoad().degraded, configError: deps.configLoad().errors.length > 0, quiet: deps.service().isQuietHours(), channelIssues: channelProblems(deps.config()).map((entry) => entry.id),
         terminalIssue: terminal.channel === "none" ? terminal.reason ?? "不可用" : undefined };
     },
     sessionOverride: (item) => sessionOverrideValue(deps.overlay(), item),
@@ -303,7 +375,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
       const current = deps.config();
       const plan = activation(current, id);
       if (plan.kind === "blocked") return blocked(plan.message);
-      if (plan.kind === "email") return blocked(emailActivationMessage(), "email");
+      if (plan.kind === "email") return blocked(emailActivationMessage(id), "email");
       if (plan.kind === "routing") return blocked(plan.message, "email");
       if (plan.addUnified && !confirmUnified) return blocked("加入统一接收选择前需要确认。");
       const item = buildSettingItems(current).find((entry) => entry.providerId === id && !entry.providerOptionPath)!;
@@ -320,8 +392,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
         return blocked("强制静默期间不能保存通知总开关。");
       }
       const current = deps.config();
-      const patch = settingSnapshot(item, current);
-      const result = writeUserDefault(deps.agentDir(), (raw) => settingUserFilePatch(raw, current, patch));
+      const result = savePatch(current, settingSnapshot(item, current));
       if (!result.ok) {
         const problems = result.problems.map((problem) => sanitizeError(`${problem.path}: ${problem.message}`));
         deps.log.record({ event: "notify_default_write_failed", item: item.id, problems });
@@ -338,8 +409,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
         return blocked("强制静默期间不能保存通知总开关或开启接收方式。");
       }
       const current = deps.config();
-      const patch = pendingPatch(items, current);
-      const result = writeUserDefault(deps.agentDir(), (raw) => settingUserFilePatch(raw, current, patch));
+      const result = savePatch(current, pendingPatch(items, current));
       if (!result.ok) {
         deps.log.record({ event: "notify_defaults_write_failed", items: items.map((item) => item.id), problems: result.problems.map((problem) => sanitizeError(`${problem.path}: ${problem.message}`)) });
         return failed("保存失败：默认设置未改动，当前对话修改仍保留。请查看详情后重试。", result.problems.map((problem) => `${problem.path}: ${problem.message}`));
@@ -349,36 +419,74 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
       return { ok: true, message: "" };
     },
 
-    testEmail(onProgress) {
-      if (forcedOff(deps)) return blocked(testBlockMessage("silenced"));
-      const reason = emailTestBlockReason(deps.config(), () => deps.credentials.status());
-      if (reason) return blocked(`邮箱测试未发送：${reason}`, !deps.config().enabled ? "home" : "email");
-      return sendTest(["email"], onProgress);
+    configureEmail(id, transport, create) {
+      const existing = deps.config().providers.find(provider => provider.id === id);
+      if (create && (!validMailboxId(id) || existing)) return blocked("请输入未使用的渠道 ID：以字母开头，限 64 位字母、数字、下划线和连字符。");
+      if (!create && existing?.type !== "email") return blocked("邮箱渠道已变更，请重新打开设置。");
+      const next = structuredClone(deps.overlay());
+      if (create) {
+        next.mailboxes = [...(next.mailboxes ?? []), id];
+        next.providers[id] = false;
+      }
+      next.providerOptions = { ...next.providerOptions, [id]: { ...next.providerOptions[id], transport } };
+      const checked = applyItem(deps.declared(), next, id);
+      if (checked.problems.length) return blocked(checked.problems[0].message);
+      deps.setOverlay(next);
+      return { ok: true, message: "已设置邮件服务商，请确认账号和授权后开启。" };
     },
 
-    credentialState: () => deps.credentials.status(),
-    localCredentialState: () => deps.credentials.localStatus(),
-    prepareCredentialSave() {
-      const plan = deps.credentials.prepareSave();
-      return plan.kind === "blocked" ? plan : { ...plan, save: (value) => logCredentialSave(plan.save(value)) };
+    testEmail(onProgress, id = "email") {
+      if (forcedOff(deps)) return blocked(testBlockMessage("silenced"));
+      const reason = emailTestBlockReason(deps.config(), () => credentials(id).status(), id);
+      if (reason) return blocked(`邮箱测试未发送：${reason}`, !deps.config().enabled ? "home" : "email");
+      return sendTest([id], onProgress);
     },
-    credentialManagementIssue: () => deps.credentials.managementIssue(),
+
+    credentialState(id) {
+      const status = credentials(id).status();
+      return { ...status, revision: status.revision + credentialRevision };
+    },
+    credentialEnvironment(id) {
+      const provider = deps.config().providers.find(entry => entry.type === "email" && entry.id === id);
+      return provider?.options.transport && provider.options.from ? credentialEnv(resolveMailTarget(provider.options)) : undefined;
+    },
+    localCredentialState: (id) => credentials(id).localStatus(),
+    prepareCredentialSave(id = "email", sender) {
+      const plan = credentials(id, sender).prepareSave();
+      if (plan.kind === "blocked") return plan;
+      const target = connectionKey(id, sender);
+      return { ...plan, save(value) {
+        if (target !== connectionKey(id, sender)) return changedTarget();
+        return logCredentialSave(plan.save(value));
+      } };
+    },
+    completeConnection(plan, value, from, id) {
+      const item = buildSettingItems(deps.config()).find(entry => entry.id === `provider:${id}:from`);
+      if (!item) return blocked("邮箱渠道已变更，请重新连接。");
+      const result = plan.save(value);
+      if (!result.ok || !from || item.read(deps.config()) === from) return result;
+      const address = applyPatch(item, item.patch(from));
+      return address.ok ? result : { ...address, message: `授权码已保存，但发件邮箱未应用。${address.message}` };
+    },
+    credentialManagementIssue: id => credentials(id).managementIssue(),
     ...(deps.credentials.storage && deps.credentials.selectStorage ? {
-      credentialStorage: deps.credentials.storage,
-      selectCredentialStorage(mode: CredentialMode) {
-        const result = deps.credentials.selectStorage!(mode);
+      credentialStorage: (id?: string) => credentials(id).storage?.(),
+      selectCredentialStorage(mode: CredentialMode, id?: string) {
+        credentialRevision++;
+        const result = credentials(id).selectStorage!(mode);
         return result.ok ? result : blocked(result.message, "email");
       },
     } : {}),
 
-    saveCredential(value, expectedMode) {
-      const result = logCredentialSave(deps.credentials.save(value, expectedMode));
+    saveCredential(value, expectedMode, id) {
+      const result = logCredentialSave(credentials(id).save(value, expectedMode));
       return result.ok ? result : blocked(result.message, "email");
     },
 
-    deleteCredential(expectedMode) {
-      const result = deps.credentials.delete(expectedMode);
-      deps.log.record({ event: "notify_qq_credential_deleted", ok: result.ok, ...(!result.ok ? { code: result.issue.code, stage: result.issue.stage } : {}) });
+    deleteCredential(expectedMode, id) {
+      credentialRevision++;
+      const result = credentials(id).delete(expectedMode);
+      deps.log.record({ event: "notify_mail_credential_deleted", ok: result.ok, ...(!result.ok ? { code: result.issue.code, stage: result.issue.stage } : {}) });
       return result.ok ? result : blocked(result.message, "email");
     },
 
@@ -413,7 +521,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
     followUserDefault(item) {
       const next = clearItemOverride(deps.overlay(), item);
       const load = loadConfig({ agentDir: deps.agentDir() });
-      const checked = applyOverlay(load.config, next);
+      const checked = applyItem(load.config, next, item.providerId);
       const problems = [...load.errors, ...checked.problems];
       if (problems.length) return failed(`未恢复${item.label}。当前对话修改仍保留。`, problems.map((problem) => `${problem.path}: ${problem.message}`));
       const issue = checkActivation(checked.config, [], declaredOn(load.config));
@@ -433,9 +541,14 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
       let issue: ActionResult | undefined;
       // Validate the actual post-removal defaults inside the file transaction, before either layer changes.
       const result = deleteUserDefault(deps.agentDir(), itemRemovals(item, deps.config(), deps.overlay()), (base) => {
-        const checked = applyOverlay(base, next);
+        const checked = applyItem(base, next, item.providerId);
         if (checked.problems.length) return checked.problems;
-        issue = checkActivation(checked.config, [], before);
+        // 自定义邮箱删除 enabled 后默认开启。不能只检查会话中的账号，却在磁盘开启另一个账号。
+        if (item.providerId && !item.providerOptionPath && item.read(base) === true && item.read(checked.config) === false) {
+          issue = blocked("默认邮箱账号与当前授权目标不同，请先核对并保存账号。", "email");
+        } else {
+          issue = checkActivation(checked.config, [], before);
+        }
         return issue ? [{ path: item.userPath, message: issue.message }] : [];
       });
       if (issue) return issue;

@@ -1,4 +1,9 @@
-/** Transport-independent mail boundary; provider policy and SMTP implementation stay separate. */
+import type { MailCredentials } from "./credentials.ts";
+import { validateEmailOptions } from "./options.ts";
+import { resolveMailTarget, type MailTarget } from "./profiles.ts";
+import { createSmtpSender } from "./smtp.ts";
+export { SmtpCredentialError as MailCredentialError } from "./smtp.ts";
+
 export interface MailMessage {
   from: string;
   to: string;
@@ -14,21 +19,14 @@ export interface MailSender {
   dispose(): Promise<void>;
 }
 
-export type MailSenderFactory = (options: Record<string, unknown>, timeoutMs?: number) => MailSender;
-
-export function createMailSender(options: unknown, factory: MailSenderFactory, timeoutMs?: number): MailSender {
-  if (!options || typeof options !== "object" || Array.isArray(options)) return unusable("邮箱传输配置必须是对象");
-  const transport = (options as Record<string, unknown>).transport;
-  if (!transport || typeof transport !== "object" || Array.isArray(transport)) return unusable("缺少邮箱 transport 配置");
-  const { type, profile } = transport as Record<string, unknown>;
-  if (typeof type !== "string" || typeof profile !== "string") return unusable("邮箱 transport type/profile 无效");
-  return type === "smtp" && profile === "qq" ? factory(options as Record<string, unknown>, timeoutMs) : unusable(`不支持的邮箱传输：${type}/${profile}`);
-}
-
-function unusable(reason: string): MailSender {
-  return {
-    validate: () => reason,
-    async send() { throw new Error("邮箱传输不可用"); },
-    async dispose() {},
-  };
+/** Worker 信任边界：从同一份已校验目标选择传输和凭据，不接收主进程预先打开的凭据。 */
+export function createMailSender(
+  options: Record<string, unknown>,
+  credentialsFor: (target: MailTarget) => MailCredentials,
+  timeoutMs?: number,
+): MailSender {
+  const issue = validateEmailOptions(options);
+  if (issue) throw new Error(issue);
+  const target = resolveMailTarget(options);
+  return createSmtpSender(target, { credentials: credentialsFor(target), timeoutMs });
 }

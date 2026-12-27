@@ -36,7 +36,7 @@ function nativeFailure(error: unknown, stage?: "connect"): CredentialStoreError 
 }
 
 /** Lazy construction; on Linux require persistent Secret Service, not volatile keyutils. */
-export function systemCredentialStore(load: () => KeyringBinding = () => createRequire(import.meta.url)("@napi-rs/keyring")): CredentialStore {
+export function systemCredentialStore(load: () => KeyringBinding = () => createRequire(import.meta.url)("@napi-rs/keyring"), identity?: string): CredentialStore {
   let entry: NativeEntry | undefined;
   function connect(): NativeEntry {
     if (entry) return entry;
@@ -46,7 +46,7 @@ export function systemCredentialStore(load: () => KeyringBinding = () => createR
       if (typeof Entry !== "function") throw new Error("Missing keyring Entry export");
     } catch { throw new CredentialStoreError("native_load_failed", "load"); }
     try {
-      entry = new Entry(QQ_VAULT_SERVICE, QQ_VAULT_ACCOUNT, { linux: { store: "secret-service" } });
+      entry = new Entry(identity ? "pi-notification.smtp" : QQ_VAULT_SERVICE, identity ?? QQ_VAULT_ACCOUNT, { linux: { store: "secret-service" } });
       return entry;
     } catch (error) { throw nativeFailure(error, "connect"); }
   }

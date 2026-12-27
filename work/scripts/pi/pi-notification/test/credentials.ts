@@ -1,6 +1,12 @@
 /** Offline credential contracts. No SDK, native binding, SMTP, DNS or user configuration. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import os from "node:os";
+import { join } from "node:path";
+import { credentialsFor, draftCredentials, reserveLegacyAccount } from "../src/infrastructure/mail-accounts.ts";
+import { credentialEnv, credentialId } from "../src/mail/identity.ts";
+import { resolveMailTarget } from "../src/mail/profiles.ts";
 import { createQqCredentials, CredentialStoreError, QQ_AUTH_ENV, type CredentialResult, type CredentialStore } from "../src/mail/credentials.ts";
 import { systemCredentialStore, QQ_VAULT_SERVICE, QQ_VAULT_ACCOUNT } from "../src/infrastructure/keyring.ts";
 import { emailReadiness } from "../src/channels.ts";
@@ -264,5 +270,96 @@ step("Core and native boundary cannot import Pi or dispatch by platform; no home
   const native = fs.readFileSync(new URL("../src/infrastructure/keyring.ts", import.meta.url), "utf8");
   assert.doesNotMatch(core, /process\.|node:|pi-coding-agent|pi-tui|@napi-rs\/keyring|writeFile|encrypt/);
   assert.doesNotMatch(native, /process.platform|win32|explorer|writeFile|encrypt/);
+});
+step("A legacy QQ code binds once; each authorization target has its own system entry and injection", () => {
+  const require = createRequire(import.meta.url);
+  const moduleId = require.resolve("@napi-rs/keyring");
+  const previousBinding = require.cache[moduleId];
+  const entries = new Map<string, string>();
+  let reads = 0;
+  const legacy = `${QQ_VAULT_SERVICE}:${QQ_VAULT_ACCOUNT}`;
+  const home = fs.mkdtempSync(join(os.tmpdir(), "pi-notify-target-"));
+  const { userInfo } = os;
+  os.userInfo = (() => ({ ...userInfo(), homedir: home })) as typeof userInfo;
+  syncBuiltinESMExports();
+  require.cache[moduleId] = { loaded: true, exports: { Entry: class {
+    key: string;
+    constructor(service: string, account: string) { this.key = `${service}:${account}`; }
+    getPassword() { reads++; return entries.get(this.key) ?? null; }
+    setPassword(value: string) { entries.set(this.key, value); }
+    deletePassword() { entries.delete(this.key); }
+  } } } as NodeModule;
+  const first = resolveMailTarget({ transport: { type: "smtp", profile: "qq" }, from: "first@qq.com" });
+  const second = { ...first, username: "second@qq.com", from: "second@qq.com" };
+  const other = resolveMailTarget({ transport: { type: "smtp", profile: "163" }, from: "other@163.com" });
+  const custom = { ...first, profile: "custom" };
+  const targets = [first, second, other, custom, { ...first, host: "smtp.invalid" }, { ...first, port: 587 },
+    { ...first, security: "starttls" as const }, { ...first, username: "other-user" }, { ...first, from: "alias@qq.com" }];
+  const env = credentialEnv(custom);
+  try {
+    for (const target of targets) delete process.env[credentialEnv(target)];
+    delete process.env[QQ_AUTH_ENV];
+    assert.equal(new Set(targets.map(credentialId)).size, targets.length);
+    assert.match(env, /^PI_NOTIFY_SMTP_AUTH_[0-9A-F]{64}$/);
+    assert.equal(credentialsFor(first).status().state, "missing");
+    assert.deepEqual(fs.readdirSync(home), [], "no legacy secret or user write: no binding yet");
+    const stale = credentialsFor(second).prepareSave();
+    assert.equal(stale.kind, "direct");
+    entries.set(legacy, "fixture-old");
+    process.env[QQ_AUTH_ENV] = "fixture-legacy-injection";
+    reads = 0;
+    assert.equal(draftCredentials().status().source, "environment");
+    assert.equal(draftCredentials().read().value, undefined, "an incomplete draft has no authority to deliver");
+    assert.ok(credentialsFor(first).read().value === process.env[QQ_AUTH_ENV]);
+    assert.equal(reads, 0);
+    assert.equal(fs.readFileSync(join(home, ".pi-notification-qq-account"), "utf8"), credentialId(first));
+    assert.equal(stale.save("fixture-stale").ok, false);
+    for (const [index, target] of targets.entries()) {
+      if (index === 0) continue;
+      assert.equal(credentialsFor(target).status().state, "missing", "changed targets must not receive QQ credentials");
+      assert.equal(credentialsFor(target).save(`fixture-${index}`).ok, true);
+    }
+    delete process.env[QQ_AUTH_ENV];
+    assert.ok(credentialsFor(first).read().value === "fixture-old");
+    for (const [index, target] of targets.entries()) {
+      if (index > 0) assert.ok(credentialsFor(target).read().value === `fixture-${index}`);
+    }
+    process.env[env] = "fixture-scoped";
+    reads = 0;
+    assert.ok(credentialsFor(custom).read().value === process.env[env]);
+    process.env[env] = "invalid fixture";
+    assert.equal(credentialsFor(custom).read().value, undefined);
+    assert.match(credentialsFor(custom).status().message, new RegExp(env));
+    assert.equal(reads, 0);
+    delete process.env[env];
+    assert.equal(credentialsFor(second).delete().ok, true);
+    assert.equal(credentialsFor(second).status().state, "missing");
+    assert.ok(credentialsFor(first).read().value === "fixture-old");
+    assert.ok(credentialsFor(other).read().value === "fixture-2");
+    const pin = join(home, ".pi-notification-qq-account");
+    fs.unlinkSync(pin);
+    assert.ok(credentialsFor(first).read().value === "fixture-old", "legacy vault-only upgrade");
+    assert.equal(credentialsFor(second).status().state, "missing");
+    fs.unlinkSync(pin);
+    const transport = { type: "smtp", profile: "qq" };
+    assert.equal(reserveLegacyAccount([
+      { type: "email", id: "other", enabled: true, options: { transport, from: second.from } },
+      { type: "email", id: "email", enabled: false, options: { transport, from: first.from } },
+    ]), undefined);
+    assert.equal(credentialsFor(second).status().state, "missing", "disabled primary must bind before an overlay or additional account");
+    assert.ok(credentialsFor(first).read().value === "fixture-old");
+    fs.writeFileSync(pin, "broken");
+    assert.equal(credentialsFor(first).read().value, undefined, "a corrupted binding must fail closed");
+    assert.equal(credentialsFor(first).save("fixture-not-written").ok, false);
+    assert.ok(entries.get(legacy) === "fixture-old");
+  } finally {
+    delete process.env[env];
+    delete process.env[QQ_AUTH_ENV];
+    os.userInfo = userInfo;
+    syncBuiltinESMExports();
+    if (previousBinding) require.cache[moduleId] = previousBinding;
+    else delete require.cache[moduleId];
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 console.log(`Credentials: ${passed} passed`);

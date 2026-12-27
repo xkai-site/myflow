@@ -16,6 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { withReliability } from "../src/providers/decorators.ts";
 
 const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
 const serviceModule = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "service.ts")).href);
@@ -34,7 +35,7 @@ async function step(name, run) {
 }
 
 /** Injected clock, so cooldown and coalescing windows can be advanced deterministically. */
-function makeHarness({ mutateConfig, send, skip, validate, isSilenced } = {}) {
+function makeHarness({ mutateConfig, send, skip, validate, isSilenced, reliability } = {}) {
   const config = configModule.defaultConfig();
   if (mutateConfig) mutateConfig(config);
   let nowMs = 1_000_000;
@@ -44,26 +45,31 @@ function makeHarness({ mutateConfig, send, skip, validate, isSilenced } = {}) {
     log: () => {},
     record: (entry) => records.push(entry),
   };
+  const released = [];
+  const create = (id, type) => ({
+    id,
+    type,
+    ...(skip?.(id) ? { skipped: skip(id) } : {}),
+    validate: (raw) => validate?.(id, raw),
+    async send(req, signal) {
+      sends.push({ id, kind: req.kind, dedupeKey: req.dedupeKey, at: nowMs });
+      if (send) return send(req, signal, sends.length, id);
+    },
+    async dispose() { released.push(id); },
+  });
   const registry = {
     register: () => {},
-    create: (id, type) => ({
-      id,
-      type,
-      ...(skip?.(id) ? { skipped: skip(id) } : {}),
-      validate: (raw) => validate?.(id, raw),
-      async send(req, signal) {
-        sends.push({ id, kind: req.kind, dedupeKey: req.dedupeKey, at: nowMs });
-        if (send) return send(req, signal, sends.length, id);
-        return undefined;
-      },
-      async dispose() {},
-    }),
+    create(id, type) {
+      const notifier = create(id, type);
+      return reliability ? withReliability(notifier, () => reliability, log) : notifier;
+    },
   };
   const service = serviceModule.createService({ config, registry, log, now: () => nowMs, isSilenced });
   return {
     config,
     service,
     records,
+    released,
     sends,
     log,
     setTime(value) { nowMs = value; },
@@ -145,6 +151,133 @@ await step("全文仅交给邮箱；排队后切回简要时不再发送全文",
     pending.resolve();
     await h.service.dispose();
   }
+});
+
+const reliability = { attemptTimeoutMs: 1000, maxRetries: 0, retryDelayMs: 20, breakerFailures: 1, breakerCooldownMs: 30000 };
+
+await step("重新合并等价渠道、切换内容及修改其他渠道，都不重置熔断", async () => {
+  const h = makeHarness({ reliability, send() { throw new Error("fixture"); } });
+  const submit = async dedupeKey => {
+    h.service.submit(request({ dedupeKey }), { manualTest: true });
+    await h.settle();
+  };
+  await submit("trip");
+  h.config.content.mode = "full";
+  h.config.providers = structuredClone(h.config.providers);
+  h.service.updateProviders();
+  await submit("blocked");
+  h.config.providers = h.config.providers.filter(provider => provider.id !== "email");
+  h.service.updateProviders();
+  await submit("still-blocked");
+  assert.deepEqual(h.sends.map(row => row.dedupeKey), ["trip"]);
+  assert.deepEqual(h.records.filter(row => row.event === "delivery").map(row => row.attempts), [1, 0, 0]);
+  assert.deepEqual(h.released, []);
+  h.config.providers = [{ id: "terminal", type: "debug", enabled: true, options: {} }];
+  h.service.updateProviders();
+  await submit("replacement");
+  assert.equal(h.sends.at(-1).dedupeKey, "replacement");
+  await h.service.dispose();
+  assert.deepEqual(h.released, ["terminal", "terminal"]);
+});
+
+for (const change of ["options", "remove", "disable", "master"]) {
+  await step(`渠道变更后恢复（${change}）：撤销在途请求，不复活旧队列，不影响其他渠道`, async () => {
+    const pending = Promise.withResolvers();
+    const signals = {};
+    const h = makeHarness({
+      mutateConfig(config) {
+        config.providers.push({ id: "other", type: "debug", enabled: true, options: {} });
+      },
+      send(req, signal, _count, id) {
+        if (req.dedupeKey !== "active") return;
+        signals[id] = signal;
+        return pending.promise;
+      },
+    });
+    const send = dedupeKey => h.service.submit(request({ dedupeKey, channels: ["terminal", "other"] }), { manualTest: true });
+    send("active");
+    send("queued");
+    await nextTurn();
+    const initial = structuredClone(h.config.providers);
+    try {
+      if (change === "master") h.config.enabled = false;
+      if (change === "remove") h.config.providers = h.config.providers.filter(provider => provider.id !== "terminal");
+      if (change === "disable") h.config.providers.find(provider => provider.id === "terminal").enabled = false;
+      if (change === "options") h.config.providers.find(provider => provider.id === "terminal").options.target = "changed";
+      h.service.updateProviders();
+      h.config.enabled = true;
+      h.config.providers = initial;
+      h.service.updateProviders();
+      assert.equal(signals.terminal.aborted, true);
+      assert.equal(signals.other.aborted, change === "master");
+      pending.resolve();
+      await h.settle();
+      assert.deepEqual(h.sends.filter(row => row.dedupeKey === "queued").map(row => row.id), change === "master" ? [] : ["other"]);
+      assert.deepEqual(h.released.sort(), change === "master" ? ["other", "terminal"] : ["terminal"]);
+      send("fresh");
+      await h.settle();
+      assert.deepEqual(h.sends.slice(-2).map(row => [row.dedupeKey, row.id]), [["fresh", "terminal"], ["fresh", "other"]]);
+    } finally {
+      pending.resolve();
+      await h.service.dispose();
+    }
+  });
+}
+
+await step("在途全文被撤销时结果未知，不重试，不熔断简要投递", async () => {
+  const h = makeHarness({
+    mutateConfig(config) {
+      config.content.mode = "full";
+      config.providers.find(provider => provider.id === "email").enabled = true;
+    },
+    reliability: { ...reliability, maxRetries: 1 },
+    send(req, signal) {
+      if (req.details) return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    },
+  });
+  h.service.submit(request({ channels: ["email"], details: { finalReply: "PRIVATE" } }), { manualTest: true });
+  await nextTurn();
+  h.config.content.mode = "brief";
+  h.service.updateProviders();
+  h.service.submit(request({ channels: ["email"], dedupeKey: "brief" }), { manualTest: true });
+  await h.settle();
+  const deliveries = h.records.filter(row => row.event === "delivery");
+  assert.match(deliveries[0].error, /结果未知/);
+  assert.equal(deliveries[0].attempts, 1);
+  assert.equal(deliveries[1].ok, true);
+  assert.ok(!h.events().includes("circuit_open"));
+  assert.ok(!h.events().includes("delivery_retry"));
+  await h.service.dispose();
+});
+
+await step("全文退避中切回简要后再开启，不恢复旧全文或重试权限", async () => {
+  const h = makeHarness({
+    mutateConfig(config) {
+      config.content.mode = "full";
+      config.providers.find(provider => provider.id === "email").enabled = true;
+    },
+    reliability: { ...reliability, maxRetries: 1, breakerFailures: 0 },
+    send(req, _signal, index) {
+      if (index === 1) throw new Error("fixture failure");
+      assert.equal(req.details, undefined);
+    },
+  });
+  for (const dedupeKey of ["retry", "queued"]) {
+    h.service.submit(request({ dedupeKey, channels: ["email"], details: { finalReply: "PRIVATE" } }), { manualTest: true });
+  }
+  await nextTurn();
+  h.config.content.mode = "brief";
+  h.service.updateProviders();
+  h.config.content.mode = "full";
+  h.service.updateProviders();
+  await h.settle();
+  assert.deepEqual(h.sends.map(row => row.dedupeKey), ["retry", "queued"]);
+  const deliveries = h.records.filter(row => row.event === "delivery");
+  assert.match(deliveries[0].error, /fixture failure/);
+  assert.equal(deliveries[0].attempts, 1);
+  assert.equal(deliveries[1].ok, true);
+  assert.ok(!h.events().includes("delivery_retry"));
+  await h.service.dispose();
 });
 
 await step("门槛：enabled=false / minLevel / 空渠道列表都不投递", async () => {
@@ -449,6 +582,16 @@ await step("F 同消息多渠道有界并发，noop 计为跳过且终端不等�
   assert.equal(snapshot.skipped, 1);
   assert.equal(snapshot.byProvider.terminal.delivered, 1);
   assert.equal(snapshot.byProvider.disabled.skipped, 1);
+});
+
+await step("自定义渠道名与原型重名也可独立统计", async () => {
+  const h = makeHarness({ mutateConfig(config) {
+    config.providers.push({ id: "constructor", type: "debug", enabled: true, options: {} });
+  } });
+  h.service.submit(request({ channels: ["constructor", "terminal"] }));
+  await h.settle();
+  assert.deepEqual(h.service.snapshot().byProvider.constructor, { delivered: 1, failed: 0, skipped: 0 });
+  await h.service.dispose();
 });
 
 await step("T1 手动测试绕过等级/免打扰/频率但不绕过去重，逐请求进度完整", async () => {
