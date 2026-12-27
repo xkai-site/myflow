@@ -1,7 +1,7 @@
-import { getAgentDir, loadSkills, type ExtensionAPI, type Skill } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { DEFAULT_LIMIT, searchSkills, type SkillEntry } from "../src/search.ts";
-import { ALGORITHM_VERSION, registeredSkills, type RetrievalDetails } from "../src/skills.ts";
+import { ALGORITHM_VERSION, createSkillCatalog, type RetrievalDetails } from "../src/skills.ts";
 
 function formatMatch({ name, description, path }: SkillEntry): string {
   const summary = description.length > 200 ? description.slice(0, 200) + "…" : description;
@@ -9,27 +9,7 @@ function formatMatch({ name, description, path }: SkillEntry): string {
 }
 
 export default function retrieval(pi: ExtensionAPI) {
-  // getCommands() 不含调用标记。默认先于 Visibility 读取 Pi 的结构化元数据，不以提示词列表限定检索范围。
-  const disabledByPath = new Map<string, boolean>();
-  function rememberFlags(skills: Skill[]) {
-    for (const skill of skills) {
-      disabledByPath.set(skill.sourceInfo.path, skill.disableModelInvocation);
-    }
-  }
-
-  pi.on("before_agent_start", ({ systemPromptOptions }) => {
-    rememberFlags(systemPromptOptions.skills);
-  });
-
-  function retrievableSkills() {
-    const registered = registeredSkills(pi);
-    // 首轮前直接调用工具，或前置扩展移除了部分条目时，只让 Pi 补载缺失的注册入口。
-    const missing = registered.filter(skill => !disabledByPath.has(skill.path)).map(skill => skill.path);
-    if (missing.length) {
-      rememberFlags(loadSkills({ cwd: process.cwd(), agentDir: getAgentDir(), skillPaths: missing, includeDefaults: false }).skills);
-    }
-    return registered.filter(skill => disabledByPath.get(skill.path) === false);
-  }
+  const catalog = createSkillCatalog(pi);
 
   pi.registerTool({
     name: "skill_select",
@@ -45,7 +25,7 @@ export default function retrieval(pi: ExtensionAPI) {
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: `Maximum results (default ${DEFAULT_LIMIT}).` })),
     }),
     async execute(_id, { query, limit = DEFAULT_LIMIT }) {
-      const skills = retrievableSkills();
+      const skills = catalog().filter(skill => skill.disableModelInvocation === false);
       const matches = searchSkills(skills, query, limit);
       const text = matches.map(formatMatch).join("\n\n");
       return {

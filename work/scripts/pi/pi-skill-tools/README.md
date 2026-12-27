@@ -1,6 +1,6 @@
 # pi-skill-tools
 
-三个可独立加载的 Pi 扩展。Visibility 控制系统提示词里的全局 Skill 列表；Retrieval 用 `skill_select` 搜索已注册的 Skill；Feedback 在本地 Session 中记录检索和读取。手动调用仍用 Pi 的 `/skill:name`。
+三个可独立加载的 Pi 扩展。Visibility 分别控制全局和项目级 Skill 在系统提示词中的可见性；Retrieval 用 `skill_select` 搜索已注册的 Skill；Feedback 在本地 Session 中记录检索和读取。手动调用仍用 Pi 的 `/skill:name`。
 
 ## 安装
 
@@ -27,7 +27,27 @@ pi install ./work/scripts/pi/pi-skill-tools
 
 ## Visibility
 
-在当前 Pi 配置目录下创建 `config/skill-visibility.json`（默认 `~/.pi/agent/config/skill-visibility.json`）：
+输入 `/skill-visibility` 打开双栏界面。左栏是未加入黑名单的 Skill，右栏是黑名单。用 `←` `→` 或 `Tab` 切栏，`↑` `↓` 选择，`PgUp` / `PgDn` 翻页，`Esc` 退出。
+
+按 **Enter** 移动选中项。焦点临时跟随该项，不覆盖目标栏上次浏览的位置。切回原栏时选中原行的下一项，移走的是末项则选上一项。两栏分别记忆位置，排序变化后仍优先定位到之前选中的 Skill。
+
+- **`A` 切换自动保存**：默认 `Auto-save: ON`，移动后立即保存。关闭时只预览修改。设置在当前扩展实例中保留，`/reload` 或重启后恢复开启。重新开启时若有待保存项，需先确认。
+- **`C` 查看本次变更**：`+` 表示加入黑名单，`-` 表示移出。清单显示来源、`Pending`（待保存）和 `Saved`（已保存），可用方向键或翻页键滚动。按打开界面时的状态统计净变化，移回原栏会抵消；若是在撤回已保存的修改，撤回操作在保存前仍会列出。
+- **`S` 审核并保存**：检查待保存项，按 `Enter` 确认，`Esc` 返回继续编辑。直接退出时若仍有待保存项，可按 `Enter` 保存并退出、`D` 放弃待保存项并退出，或 `Esc` 返回。放弃不会回滚已保存的修改。
+
+| 来源或状态 | Enter 的效果 |
+| --- | --- |
+| `Global` 用户级（含全局包） | 更新全局名单，对同一 Pi 配置下的所有项目生效。 |
+| `Project` 项目级 | 只更新当前项目清单，不影响同名用户级 Skill。 |
+| 仅手动、调用标记未知 | 不可新增到黑名单；已有隐藏记录可移除，但不会强制显示或启用检索。 |
+| 临时资源 | 只读，不保存到项目清单。 |
+| 本项目隐藏但当前未加载 | 只可清除记录。不显示未加载的全局默认项。 |
+
+Pi 识别 `SKILL.md` 顶层的 `disable-model-invocation`，不是 `disable`。缺省或显式 `false` 都遵循上述黑名单；`true` 表示仅手动。上游标记变化不会清除已有选择：例如隐藏后改成仅手动，再改回 `false`，该 Skill 仍不常驻，但恢复可检索。修改上游文件后执行 `/reload`。
+
+### 全局与项目清单
+
+用户级 Skill 写入 `config/skill-visibility.json`（默认 `~/.pi/agent/config/skill-visibility.json`）。名单使用实际名称，不带 `/skill:`。编辑时保留未加载的名称和其他配置字段：
 
 ```json
 {
@@ -35,10 +55,14 @@ pi install ./work/scripts/pi/pi-skill-tools
 }
 ```
 
-- 使用 Skill 的实际名称，不是目录名或 `/skill:` 命令。仅对用户级 Skill 生效，包括全局 Package；项目和临时资源不受影响。
-- 未列入黑名单的 Skill 沿用 Pi 默认行为，包括上游的 `disable-model-invocation: true`。插件不会使原生隐藏项重新常驻。
-- 加载时读取一次。文件不存在或数组为空时不额外隐藏。无法读取、JSON 损坏或列表格式错误时，Pi 报告此入口加载失败，系统提示词按原生规则构建；修正后执行 `/reload`。插件不写回配置或 Skill 文件。
-- 只改 `before_agent_start` 的结构化提示词，不清除旧消息。隐藏不是权限控制：搜索结果、手动调用或显式读取仍会将相关内容带入会话。
+项目级 Skill 单独写入 Pi 用户配置目录 `config/skill-visibility/<项目根路径的 SHA-256>.json`，记录根路径和 `hidden` 名单，例如 `{"project:demo": true}`。以最近的 `.git` 目录或文件所在目录为根，同一工作树的子目录共享，非 Git 项目使用 Pi 工作目录。移动项目目录会使用新的清单。旧项目清单里的 `user:` 例外不再生效，也不会自动提升为全局设置；下次保存项目清单时清理。
+
+- 浏览、只读操作和未确认的手动修改不创建文件。只有首次保存项目级隐藏项才创建项目清单，保存移出最后一项的修改时删除。TUI 不改 Skill 文件或项目 `.gitignore`。默认清单在仓库外，若自行把 Pi 配置目录放进仓库，请自行忽略该目录。
+- 全局和项目名单在每轮开始时刷新，其他已打开的会话也会读取各自适用的新设置，无需 `/reload`。全局配置损坏会导致 Visibility 加载失败；运行中读取失败则沿用对应名单上一次有效的设置。项目清单损坏时新会话报告错误并仅使用全局名单。批量保存时每份清单分别写入一次；若部分失败，已保存项和待重试项会分开显示，不会覆盖损坏的清单。
+
+### 对话中何时生效
+
+移动和保存都不发起模型请求，也不向对话插入用户消息。保存后的下一次 `before_agent_start` 才过滤 `systemPromptOptions.skills`，不会中途改变正在执行的请求。以 Pi 1.12 为例，若 Skills 段有变化，Pi 在本轮用户消息前记录 `role: system` 的 `sections.skills` 更新；没有变化就不为此追加消息。支持中途系统消息的接口可以保留更新，不支持的接口会将其合并到开头，可能影响前缀缓存。旧消息不会被擦除，隐藏不是权限控制。
 
 ## Retrieval
 

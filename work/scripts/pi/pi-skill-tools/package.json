@@ -1,6 +1,6 @@
 {
   "name": "pi-skill-tools",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Filter, search and record skill retrievals and reads in local Pi sessions",
   "type": "module",
   "private": true,
@@ -12,6 +12,7 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
   "keywords": ["pi-package", "pi", "extension", "skills"],
