@@ -30,7 +30,7 @@ description: Use to verify, prepare, or publish a standalone MyFlow Pi plugin re
 
 核对原运行的源 SHA、`publish` 作业状态、分发仓库的 `main` 和目标标签：
 
-- **确认尚未分发**：仅在原发布授权仍有效且满足 [CI 重试条件](../myflow-plugin-ci/SKILL.md#重试条件)时，重试原运行。
+- **确认尚未分发**：托管运行器分配失败时，跟踪[自动重试](../../../wiki/tech/pi-plugin-release.md#发布调度失败时的自动重试)及原运行的新尝试。只有确认没有待执行的自动重试、原授权仍有效且满足 [CI 重试条件](../myflow-plugin-ci/SKILL.md#重试条件)时，才可人工重试原运行。
 - **已分发**：核验发布结果，不再重试。
 - **状态不明或不一致**：停止并报告实际情况。
 

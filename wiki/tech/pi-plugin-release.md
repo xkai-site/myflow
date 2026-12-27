@@ -21,6 +21,16 @@
 - 只有指定提交的该插件重新测试通过，发布作业才会运行。它用 `git subtree split` 保留插件子目录的 Git 历史，把该目录变成包根，确认分发提交根目录含有 `CHANGELOG.md`，再通过一次非强制的 `git push --atomic` 同时更新分发仓库的 `main` 和 `vX.Y.Z` 标签。重复或倒退版本、分支分叉、权限不足都不应强推；检查 Actions 日志，修复后再发布。成功的作业摘要记录源提交与分发提交。
 - 发布产物就是 Git 提交和标签，不需要 npm 发布、压缩包或额外的安装程序。依赖安装仍可从 npm 下载。
 
+## 发布调度失败时的自动重试
+
+[Retry plugin release](../../.github/workflows/retry-plugin-release.yml) 只处理 `main` 上手动触发的插件发布，不处理普通 CI。Windows、Ubuntu 和 macOS 仍须全部通过，才会执行原工作流的 `publish`。
+
+- **只重试未分配到运行器的测试**。原运行必须是 `failure`，每次 `publish` 都已跳过。所有未通过的平台都必须没有运行器、没有执行步骤，且 GitHub 的错误注解明确说明托管运行器分配失败。仅有 `cancelled` 或容量不足提示不算。测试报错、人工取消和发布阶段失败均不自动重试。
+- **最多重试两次**。首次失败等待 5 分钟，第二次失败等待 15 分钟。等待结束时重新核对分发仓库、源 `main`、同一插件的最新发布请求和原运行的尝试次数。仅在版本未分发、请求仍有效时执行 `gh run rerun <ID> --failed`，保留成功平台的结果。人工重试也计入上限。
+- **查看与停止**。在 Actions 中查看 `Retry plugin release` 的日志；等待期间可取消该检查来阻止下一次重试。重试后查看原 `Release one plugin` 的最新尝试，检查工作流成功本身不代表发布成功。超过上限、证据不足或检查出错时，按原运行的作业和注解人工排查，不要直接重新发起发布。
+
+重试检查只使用本仓库的 `GITHUB_TOKEN`（`actions: write`、`checks: read`、`contents: read`），不使用分发 Token。等待期间占用一个 Ubuntu 运行器。
+
 ## macOS 兼容性检查
 
 [Plugin macOS compatibility](../../.github/workflows/plugin-macos-compatibility.yml) 由 GitHub Actions 在北京时间每周日 04:17 调度，测试默认分支上的全部 Pi 插件。插件测试在 GitHub 托管的 `macos-15` 上运行，不需要本地定时任务或保持电脑开机。实际开始时间取决于运行器调度。
@@ -35,7 +45,7 @@ gh workflow run plugin-macos-compatibility.yml -R xkai-site/myflow --ref main -f
 
 ## 一次性授权
 
-MyFlow 的普通 `GITHUB_TOKEN` 只读本仓库，不能用于跨仓库推送。复用现有的 **fine-grained personal access token**；首次配置时选择资源所有者 `xkai-site` 并设置有效期：
+发布工作流的 `GITHUB_TOKEN` 只读本仓库，不能用于跨仓库推送。复用现有的 **fine-grained personal access token**；首次配置时选择资源所有者 `xkai-site` 并设置有效期：
 
 - Repository access 选 **Only select repositories**。只授权受管理的插件分发仓库，不选 MyFlow。接入时将对应分发仓库加入现有 Token 的授权范围；下架时移除该仓库的授权，避免旧工作流重跑时仍能写入。
 - Repository permissions 只需 **Contents: Read and write**；**Metadata: Read-only** 随附。无需 Actions、Workflows、Administration、Packages 或账号级权限。

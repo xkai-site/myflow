@@ -124,6 +124,29 @@ test('publishing requires successful tests including release-only validation', (
   assert.equal(publish.if ?? 'success()', 'success()');
 });
 
+test('only a failed main release can request a retry, without using the distribution token', () => {
+  const release = workflow('release-plugin');
+  assert.equal(release['run-name'], 'Release ${{ inputs.plugin }} from ${{ github.ref_name }}');
+  const source = workflow('retry-plugin-release');
+  assert.deepEqual(source.on, {
+    workflow_run: { workflows: [release.name], branches: ['main'], types: ['completed'] },
+  });
+  assert.deepEqual(source.permissions, { actions: 'write', checks: 'read', contents: 'read' });
+  const retry = source.jobs.retry;
+  assert.equal(retry.if, [
+    "github.event.workflow_run.event == 'workflow_dispatch'",
+    "github.event.workflow_run.path == '.github/workflows/release-plugin.yml'",
+    'github.event.workflow_run.head_repository.full_name == github.repository',
+    'github.event.workflow_run.head_sha == github.sha',
+    "github.event.workflow_run.conclusion == 'failure'",
+    'github.event.workflow_run.run_attempt < 3',
+  ].join(' && '));
+  assert.doesNotMatch(JSON.stringify(source), /MYFLOW_RELEASE_TOKEN/);
+  assert.deepEqual(retry.steps.find(step => step.uses?.startsWith('actions/checkout@')).with,
+    { 'persist-credentials': false });
+  assert.equal(retry.steps.at(-1).run, 'node .github/scripts/retry-plugin-release.mjs');
+});
+
 test('Image CI runs npm test on both platforms and propagates failures', () => {
   const source = workflow('image-ci');
   const job = source.jobs.test;
