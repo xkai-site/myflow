@@ -1182,8 +1182,14 @@ for (const mode of scheduledModes) test(`scheduled Worker: ${mode}`, async (t) =
     checkHistory();
     return;
   }
-  const diagnostics = await until(() => load(dir, "history")?.latest, "scheduled worker never checked observed windows");
+  // 启动时也是 waiting；首个请求后再次进入 waiting，才表明本轮历史已写完。
+  await until(() => {
+    if (!existsSync(events)) return undefined;
+    return load(dir, "status")?.phase === "waiting" ? true : undefined;
+  }, "scheduled worker never finished checking observed windows");
   const history = load(dir, "history")!;
+  const diagnostics = history.latest;
+  assert.ok(diagnostics, "scheduled worker did not record a result");
   assert.equal(history.executions.length, 1);
   const samples = history.observation?.samples ?? [];
   assert.equal(samples.length, 3);
