@@ -10,6 +10,7 @@ import {
   type ConfigPatch,
 } from "./patch.ts";
 import { mailTargetId, sameMailTarget } from "./mail/identity.ts";
+import { declarationProblems } from "./providers/catalog.ts";
 import type { NotificationConfig } from "./types.ts";
 import type { SettingItem, SettingPatch, SettingValue, SimpleSettingPatch } from "./settings.ts";
 
@@ -20,6 +21,8 @@ export interface SessionOverlay {
   providerOptions: Record<string, Record<string, unknown>>;
   /** Only explicitly added mailboxes may create a channel absent from disk. */
   mailboxes?: string[];
+  /** 只用于本次恢复的诊断，不写回会话。 */
+  recoveryWarning?: string;
 }
 export const SESSION_OVERLAY_ENTRY = "notify-session-overlay";
 export function emptyOverlay(): SessionOverlay {
@@ -27,6 +30,7 @@ export function emptyOverlay(): SessionOverlay {
 }
 export function isEmptyOverlay(overlay: SessionOverlay): boolean {
   return (
+    !overlay.recoveryWarning &&
     !overlay.mailboxes?.length &&
     !Object.keys(overlay.patch).length &&
     !Object.keys(overlay.providers).length &&
@@ -38,32 +42,76 @@ function notificationPatch(patch: ConfigPatch): ConfigPatch {
   return stripLegacyContent(allowed);
 }
 
-/** Session files are an external boundary. Empty snapshots must survive reload; API stays file-only. */
-export function overlayFromEntry(value: unknown): SessionOverlay | undefined {
+const UNREADABLE = "无法可靠读取会话快照，已关闭本对话通知，请核对后重新开启。";
+
+export function unreadableOverlay(previous?: SessionOverlay): SessionOverlay {
+  const providers = Object.fromEntries(Object.keys(previous?.providers ?? {}).map(id => [id, false]));
+  return { patch: { enabled: false }, providers, providerOptions: {}, recoveryWarning: UNREADABLE };
+}
+
+/** 两个映射的键是渠道 ID，只有值是配置。无原型字典也能原样接收文件中已有的特殊 ID。 */
+export function overlayFromEntry(value: unknown, previous?: SessionOverlay): SessionOverlay | undefined {
   if (!isPlainObject(value)) return undefined;
-  const rawPatch = isPlainObject(value.patch) ? stripLegacyContent(value.patch) : {};
-  if (containsCredentialKey({ ...value, patch: rawPatch })) return undefined;
-  const patch = notificationPatch(rawPatch);
-  const providers: SessionOverlay["providers"] = {};
-  if (isPlainObject(value.providers)) {
-    for (const [id, gate] of Object.entries(value.providers)) {
-      if (typeof gate === "boolean") providers[id] = gate;
-      else if (isPlainObject(gate)) {
-        const target = gate.mailTarget;
-        providers[id] = typeof target === "string" && /^[A-F0-9]{64}$/.test(target) ? { mailTarget: target } : false;
+  const { providers: gates, providerOptions: options, mailboxes, patch: raw, ...metadata } = value;
+  const rawPatch = isPlainObject(raw) ? stripLegacyContent(raw) : {};
+  let damaged = containsCredentialKey(metadata) || containsCredentialKey(rawPatch);
+  if (damaged && !previous) return undefined;
+  const allowed = notificationPatch(rawPatch);
+  const unsafePatch = damaged && containsCredentialKey(allowed);
+  const patch = unsafePatch ? {} : allowed;
+  const providers: SessionOverlay["providers"] = Object.create(null);
+  const providerOptions: SessionOverlay["providerOptions"] = Object.create(null);
+  const unreadable = !isPlainObject(raw) || unsafePatch || !isPlainObject(gates)
+    || (options !== undefined && !isPlainObject(options)) || (mailboxes !== undefined && !Array.isArray(mailboxes));
+  if (isPlainObject(gates)) {
+    for (const [id, gate] of Object.entries(gates)) {
+      if (typeof gate === "boolean") {
+        providers[id] = gate;
+        continue;
       }
+      const unsafe = containsCredentialKey(gate);
+      if (!unsafe && isPlainObject(gate) && typeof gate.mailTarget === "string" && /^[A-F0-9]{64}$/.test(gate.mailTarget)) {
+        providers[id] = { mailTarget: gate.mailTarget };
+        continue;
+      }
+      if (unsafe && !previous) return undefined;
+      damaged = true;
+      if (previous || isPlainObject(gate)) providers[id] = false;
     }
   }
-  const providerOptions: SessionOverlay["providerOptions"] = {};
-  if (isPlainObject(value.providerOptions)) {
-    for (const [id, options] of Object.entries(value.providerOptions))
-      if (isPlainObject(options)) providerOptions[id] = options;
+  if (isPlainObject(options)) {
+    for (const [id, fields] of Object.entries(options)) {
+      if (isPlainObject(fields) && !containsCredentialKey(fields)) {
+        providerOptions[id] = fields;
+        continue;
+      }
+      if (!previous) return undefined;
+      damaged = true;
+      providers[id] = false;
+    }
   }
-  if (value.mailboxes !== undefined) {
-    if (!Array.isArray(value.mailboxes) || !value.mailboxes.every(validMailboxId)) return undefined;
-    return { patch, providers, providerOptions, mailboxes: value.mailboxes };
+  const validIds: string[] = [];
+  if (Array.isArray(mailboxes)) {
+    for (const id of mailboxes) {
+      if (validMailboxId(id)) validIds.push(id);
+      else {
+        if (!previous) return undefined;
+        damaged = true;
+        if (typeof id === "string") providers[id] = false;
+      }
+    }
+  } else if (!previous && mailboxes !== undefined) return undefined;
+
+  // 损坏的快照不是“撤销最后一次修改”。缺失的旧开关只可用于收紧权限，不回放旧账号或开启授权。
+  if (previous && (damaged || unreadable)) {
+    for (const id of Object.keys(previous.providers)) providers[id] ??= false;
+    if (previous.patch.enabled === false || unreadable) patch.enabled = false;
   }
-  return { patch, providers, providerOptions };
+  const result: SessionOverlay = { patch, providers: { ...providers }, providerOptions: { ...providerOptions } };
+  if (Array.isArray(mailboxes)) result.mailboxes = validIds;
+  if (previous && unreadable) result.recoveryWarning = UNREADABLE;
+  else if (previous && damaged) result.recoveryWarning = "会话快照含无效或敏感字段，已忽略异常项并关闭无法确认的渠道，请核对。";
+  return result;
 }
 export function overlayEntryData(sessionId: string | undefined, overlay: SessionOverlay, at: number) {
   return {
@@ -78,18 +126,20 @@ export function overlayEntryData(sessionId: string | undefined, overlay: Session
 /** Fork/clone entries belong to the old session. Each matching entry is a complete snapshot. */
 export function restoreOverlayFromEntries(entries: readonly unknown[], sessionId: string | undefined): SessionOverlay {
   let overlay = emptyOverlay();
-  if (sessionId === undefined) return overlay;
+  if (sessionId === undefined) return unreadableOverlay();
   for (const entry of entries) {
     if (!isPlainObject(entry) || entry.type !== "custom" || entry.customType !== SESSION_OVERLAY_ENTRY) continue;
-    if (!isPlainObject(entry.data) || entry.data.sessionId !== sessionId) continue;
-    const restored = overlayFromEntry(entry.data);
-    if (restored) overlay = restored;
+    if (!isPlainObject(entry.data) || typeof entry.data.sessionId !== "string") {
+      overlay = unreadableOverlay(overlay);
+      continue;
+    }
+    if (entry.data.sessionId === sessionId) overlay = overlayFromEntry(entry.data, overlay) ?? unreadableOverlay(overlay);
   }
   return overlay;
 }
 export function validMailboxId(id: unknown): id is string {
   return typeof id === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(id)
-    && !(id in Object.prototype) && !containsCredentialKey({ [id]: true });
+    && !(id in Object.prototype);
 }
 
 export function applyOverlay(
@@ -97,39 +147,50 @@ export function applyOverlay(
   overlay: SessionOverlay
 ): { config: NotificationConfig; problems: ConfigProblem[]; warnings?: ConfigProblem[] } {
   if (isEmptyOverlay(overlay)) return { config: base, problems: [] };
-  const raw = notificationPatch(overlay.patch);
-  if (overlay.mailboxes?.length || Object.keys(overlay.providerOptions).length) {
-    const declarations = [...base.providers];
-    for (const id of overlay.mailboxes ?? []) {
-      const existing = declarations.find(provider => provider.id === id);
-      if (!existing) declarations.push({ id, type: "email", enabled: false, options: {} });
-      else if (existing.type !== "email") return { config: base, problems: [{ path: "providers", message: "邮箱 ID 与其他渠道冲突" }] };
-    }
-    raw.providers = declarations.map(provider => {
-      const { id } = provider;
-      const options = Object.hasOwn(overlay.providerOptions, id) ? overlay.providerOptions[id] : undefined;
-      return {
-        ...provider,
-        // An SMTP target is atomic. Changing profile must not keep the old host or auth user.
-        ...(options ? { options: provider.type === "email" ? { ...provider.options, ...options } : mergePatch(provider.options, options) } : {}),
-      };
-    });
+  const { config, errors, warnings } = mergeConfig(base, notificationPatch(overlay.patch), SESSION_OVERLAY_ENTRY);
+  if (overlay.recoveryWarning) warnings.push({ path: SESSION_OVERLAY_ENTRY, message: overlay.recoveryWarning });
+  // mergeConfig 已保留合法字段。无法判定路由、规则或总开关时，不能用更宽松的默认值代替。
+  for (const problem of errors) {
+    const [group, key] = problem.path.split(".");
+    if (group === "channels") config.channels = [];
+    else if (group === "content") config.content.mode = "brief";
+    else if (group === "rules" && key && Object.hasOwn(config.rules, key)) config.rules[key as keyof typeof config.rules].enabled = false;
+    else if (group !== "coalesce" && group !== "delivery" && group !== "shutdownFlushMs") config.enabled = false;
   }
-  const merged = mergeConfig(base, raw, SESSION_OVERLAY_ENTRY);
-  if (merged.errors.length) return { config: base, problems: merged.errors };
 
-  // 在合并并校验完地址和连接参数后比较实际目标。不能用本次加载的目标补签旧记录。
-  const warnings: ConfigProblem[] = [];
-  for (const provider of merged.config.providers) {
-    const { id, type, options } = provider;
+  // 渠道声明在磁盘层已校验。逐个合并会话选项，禁止一个冲突使其他开关回退到磁盘值。
+  const mailboxes = new Set(overlay.mailboxes);
+  for (const id of mailboxes) {
+    if (!config.providers.some(provider => provider.id === id)) config.providers.push({ id, type: "email", enabled: false, options: {} });
+  }
+  for (const provider of config.providers) {
+    const { id, type } = provider;
     const gate = Object.hasOwn(overlay.providers, id) ? overlay.providers[id] : undefined;
+    const fields = Object.hasOwn(overlay.providerOptions, id) ? overlay.providerOptions[id] : undefined;
+    if (type !== "email" && (mailboxes.has(id) || typeof gate === "object" || fields)) {
+      provider.enabled = false;
+      errors.push({ path: `providers.${id}.options`, message: "会话邮箱与默认渠道类型冲突，已关闭该渠道，请核对渠道 ID。" });
+      continue;
+    }
+    if (fields) {
+      // transport 必须整体替换，不能继承旧主机或认证用户名。
+      const options = { ...provider.options, ...fields };
+      const issues = declarationProblems(type, options);
+      if (issues.length) {
+        provider.enabled = false;
+        for (const issue of issues) errors.push({ path: `providers.${id}.options`, message: `渠道已关闭：${issue.message}` });
+        continue;
+      }
+      provider.options = options;
+    }
+    const { options } = provider;
     if (type !== "email" || gate === false) {
       if (gate !== undefined) provider.enabled = gate === true;
       continue;
     }
     if (gate === undefined) {
       // 沿用默认开关时，单独覆盖的参数也不能借用另一目标的开启状态。
-      if (!provider.enabled || !Object.hasOwn(overlay.providerOptions, id)) continue;
+      if (!provider.enabled || !fields) continue;
       const original = base.providers.find(entry => entry.id === id);
       if (original && sameMailTarget(original.options, options)) continue;
     } else if (gate !== true && gate.mailTarget === mailTargetId(options)) {
@@ -139,7 +200,7 @@ export function applyOverlay(
     provider.enabled = false;
     warnings.push({ path: `providers.${id}.enabled`, message: "无法确认本对话已授权当前邮箱目标，请核对后重新开启。" });
   }
-  return { config: merged.config, problems: [], warnings };
+  return { config, problems: errors, warnings };
 }
 
 export function sessionOverrideValue(overlay: SessionOverlay, item: SettingItem): unknown {
@@ -194,20 +255,19 @@ export function applySettingPatch(overlay: SessionOverlay, current: Notification
   const next = structuredClone(overlay);
   for (const operation of patchOperations(patch)) {
     if (operation.kind === "path") next.patch = setPatchPath(next.patch, operation.path, operation.value);
-    else if (operation.kind === "providerOption")
-      next.providerOptions[operation.id] = setPatchPath(
-        next.providerOptions[operation.id] ?? {},
-        operation.optionPath,
-        operation.value
-      );
-    else {
-      const provider = current.providers.find(entry => entry.id === operation.id);
-      if (operation.value && provider?.type === "email") {
+    else if (operation.kind === "providerOption") {
+      const { id, optionPath, value } = operation;
+      const fields = Object.hasOwn(next.providerOptions, id) ? next.providerOptions[id] : {};
+      next.providerOptions = { ...next.providerOptions, [id]: setPatchPath(fields, optionPath, value) };
+    } else {
+      const { id, value } = operation;
+      const provider = current.providers.find(entry => entry.id === id);
+      let gate: SessionOverlay["providers"][string] = value;
+      if (value && provider?.type === "email") {
         const mailTarget = mailTargetId(provider.options);
-        next.providers[operation.id] = mailTarget ? { mailTarget } : false;
-      } else {
-        next.providers[operation.id] = operation.value;
+        gate = mailTarget ? { mailTarget } : false;
       }
+      next.providers = { ...next.providers, [id]: gate };
     }
   }
   return next;

@@ -1685,17 +1685,18 @@ async function withSessionMail(label, exercise) {
         await host.during(() => host.sessionRuntime.newSession());
         await host.during(() => host.sessionRuntime.switchSession(file));
       };
-      const run = async (transport, enabled, recipient = "reader@example.org") => {
+      const run = async (transport, enabled, recipient = "reader@example.org", id = "email") => {
         await host.useModel("probe-fake", "fake-model");
         const before = capture.messages().length;
         const account = target(transport);
         const accounts = { [from]: { ...account, environment: credentialEnv(account) } };
         const result = await withEnv({ NOTIFY_TEST_TARGET: JSON.stringify(account), NOTIFY_TEST_ACCOUNTS: JSON.stringify(accounts) },
           () => promptForReceipts(host, 2));
-        const receipt = result.deliveries.find(row => row.providerId === "email");
+        const receipt = result.deliveries.find(row => row.providerId === id);
         assert.ok(result.deliveries.some(row => row.providerId === "terminal" && row.ok));
         assert.deepEqual(capture.messages().slice(before).map(row => row.to), enabled ? [recipient] : [], account.host);
         assert.deepEqual([receipt.ok, receipt.skipped, receipt.attempts], enabled ? [true, false, 1] : [false, true, 0]);
+        if (!enabled) assert.match(receipt.error, /已关闭/);
       };
       try {
         await exercise({ host, relay, preset, defaults, run, drive, toggle, resume });
@@ -1703,6 +1704,91 @@ async function withSessionMail(label, exercise) {
     });
   } finally { capture.restore(); }
 }
+
+for (const id of ["work", "secretary"]) {
+  await step(`动态渠道 ID ${id}：默认开启，明确关闭后恢复会话不重新投递`, () =>
+    withSessionMail(`mail-id-${id}`, async ({ host, relay, defaults, run, drive, resume }) => {
+      const raw = defaults(relay, true);
+      raw.channels = ["terminal", id];
+      raw.providers[0].id = id;
+      raw.providers.push({ id: "terminal", type: "terminal" });
+      host.writeUserConfig(raw);
+      await reloadViaUi(host);
+      await run(relay, true, "reader@example.org", id);
+      await drive({ row: `邮箱管理：${id}` }, K.enter, { row: id }, K.enter);
+      await run(relay, false, "reader@example.org", id);
+      await resume(host.session.sessionFile);
+      await run(relay, false, "reader@example.org", id);
+    }));
+}
+
+for (const path of ["Ctrl+R", "resume"]) {
+  await step(`${path}：新增同名异类渠道时隔离冲突，保留另一邮箱的关闭决定`, () =>
+    withSessionMail(`mail-conflict-${path}`, async ({ host, relay, defaults, run, drive, toggle, resume }) => {
+      const raw = defaults(relay, true);
+      raw.providers.push({ id: "terminal", type: "terminal" });
+      host.writeUserConfig(raw);
+      await reloadViaUi(host);
+      await run(relay, true);
+      await toggle();
+      await drive({ row: "邮箱管理" }, K.enter, { row: "添加邮箱账号" }, K.enter, { row: "163 邮箱" }, K.enter, "work", K.enter);
+      const file = host.session.sessionFile;
+      const reload = () => path === "resume" ? resume(file) : reloadViaUi(host);
+      const change = id => host.writeUserConfig({ ...raw, providers: [...raw.providers, { id, type: "debug" }] });
+      change("other");
+      await reload();
+      await run(relay, false);
+      change("work");
+      await reload();
+      await run(relay, false);
+      assert.match(await statusViaUi(host), /冲突/);
+      await toggle();
+      await run(relay, true);
+    }));
+}
+
+await step("最新快照含凭据字段时保留关闭，不复活上一份已授权的会话快照", () =>
+  withSessionMail("mail-invalid-latest", async ({ host, relay, run, toggle, resume }) => {
+    await toggle();
+    await run(relay, true);
+    host.session.sessionManager.appendCustomEntry("notify-session-overlay", {
+      sessionId: host.session.sessionId, patch: {}, providers: { email: false },
+      providerOptions: { work: { nested: [{ password: "fixture-do-not-echo" }] } },
+    });
+    await resume(host.session.sessionFile);
+    await run(relay, false);
+    const status = await statusViaUi(host);
+    assert.match(status, /快照/);
+    assert.doesNotMatch(status + fs.readFileSync(host.pluginFile, "utf8"), /fixture-do-not-echo/);
+  }));
+
+await step("局部选项校验失败不恢复默认投递；有效的会话授权仍按会话收件人发送", () =>
+  withSessionMail("mail-invalid-options", async ({ host, relay, defaults, run, toggle, resume }) => {
+    const raw = defaults(relay, true);
+    raw.providers.push({ id: "terminal", type: "terminal" }, { ...raw.providers[0], id: "backup" });
+    host.writeUserConfig(raw);
+    await reloadViaUi(host);
+    await run(relay, true);
+    const file = host.session.sessionFile;
+    const append = data => host.session.sessionManager.appendCustomEntry("notify-session-overlay", {
+      sessionId: host.session.sessionId, patch: {}, ...data,
+    });
+    append({ providers: {}, providerOptions: { email: { to: ["invalid"] } } });
+    await resume(file);
+    await run(relay, false);
+    assert.match(await statusViaUi(host), /渠道已关闭/);
+    append({ providers: {}, providerOptions: {} });
+    await resume(file);
+    await toggle();
+    await run(relay, false);
+    await toggle();
+    const confirmed = host.session.sessionManager.getEntries().findLast(entry => entry.customType === "notify-session-overlay").data.providers;
+    append({ providers: confirmed, providerOptions: { backup: { transport: {} }, email: { to: ["new@example.org"] } } });
+    await resume(file);
+    await run(relay, true, "new@example.org");
+    await toggle();
+    await run(relay, false);
+  }));
 
 await step("会话 A 的开启不能授权会话 B 单项保存的新邮箱；重新开启与明确关闭均可跨会话恢复", () =>
   withSessionMail("mail-session-switch", async ({ host, relay, preset, defaults, run, drive, toggle, resume }) => {

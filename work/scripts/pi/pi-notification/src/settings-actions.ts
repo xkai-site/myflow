@@ -170,6 +170,8 @@ function formatStatus(deps: SettingsDeps): string {
   for (const issue of channelProblems(config)) lines.push(`  ${channelLabel(issue.id)}：${issue.reason}`);
   lines.push(`  规则/渠道: ${describeConfig(config)}`);
   if (deps.sessionId()) lines.push(`  会话: ${deps.sessionId()}${deps.isWaitingForUser?.() ? "（等待用户输入）" : ""}`);
+  for (const problem of load.errors) lines.push(`  ⚠ 配置错误 ${problem.path}: ${problem.message}`);
+  for (const problem of load.warnings) lines.push(`  提示 ${problem.path}: ${problem.message}`);
   // “Rule enabled” only means “passes the filter”; it is never a promise that a notification was
   // delivered, and no enabled channel is a state worth spelling out.
   const enabledProviders = config.providers.filter((provider) => provider.enabled);
@@ -216,8 +218,6 @@ function formatStatus(deps: SettingsDeps): string {
   // self-test submission and the real delivery counters. Placed after the session line so the
   // waiting state stays inside the first page.
   lines.push("  服务接受不代表实际送达，请检查接收端。");
-  for (const problem of load.errors) lines.push(`  ⚠ 配置错误 ${problem.path}: ${problem.message}`);
-  for (const problem of load.warnings) lines.push(`  提示 ${problem.path}: ${problem.message}`);
   return lines.map((line) => sanitizeError(line, Math.max(1, line.length))).join("\n");
 }
 
@@ -286,11 +286,15 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
   // 编辑、使用默认值和恢复内置值都可能改变授权身份。只关闭这次操作涉及的邮箱。
   const applyItem = (base: NotificationConfig, next: SessionOverlay, id?: string) => {
     const checked = applyOverlay(base, next);
+    // 重读时已隔离的异常渠道不能阻止用户关闭其他渠道，编辑该渠道本身仍须通过校验。
+    checked.problems = checked.problems.filter(problem => id === undefined
+      ? !problem.path.startsWith("providers.")
+      : problem.path === `providers.${id}.options`);
     if (!id || checked.problems.length) return checked;
     const before = deps.declared().providers.find(provider => provider.id === id);
     const after = checked.config.providers.find(provider => provider.id === id);
     if (before?.type === "email" && after?.type === "email" && !sameMailTarget(before.options, after.options)) {
-      next.providers[id] = false;
+      next.providers = { ...next.providers, [id]: false };
       // 空覆盖可能直接返回磁盘基线，不可就地修改。
       const providers = checked.config.providers.map(provider => provider === after ? { ...after, enabled: false } : provider);
       return { ...checked, config: { ...checked.config, providers } };
@@ -420,7 +424,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
         next.mailboxes = [...(next.mailboxes ?? []), id];
         next.providers[id] = false;
       }
-      next.providerOptions[id] = { ...next.providerOptions[id], transport };
+      next.providerOptions = { ...next.providerOptions, [id]: { ...next.providerOptions[id], transport } };
       const checked = applyItem(deps.declared(), next, id);
       if (checked.problems.length) return blocked(checked.problems[0].message);
       deps.setOverlay(next);

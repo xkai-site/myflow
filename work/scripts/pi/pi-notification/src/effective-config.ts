@@ -10,6 +10,8 @@ export function effectiveConfig(disk: ConfigLoadResult, overlay: SessionOverlay,
   const { config: declared, problems, warnings: overlayWarnings = [] } = applyOverlay(disk.config, overlay);
   const warnings = [...disk.warnings, ...problems, ...overlayWarnings];
   const providers = declared.providers.map(provider => {
+    // 文件降级时只允许原有的本机回退，不能由会话新增邮箱重建外发渠道。
+    if (disk.degraded && provider.type !== "terminal") return { ...provider, enabled: false };
     if (!activatingEmail(current, declared, provider)) return provider;
     const issue = emailActivationIssue(declared, () => status(provider), provider.id);
     if (!issue) return provider;
@@ -17,5 +19,5 @@ export function effectiveConfig(disk: ConfigLoadResult, overlay: SessionOverlay,
     return { ...provider, enabled: false };
   });
   const config = { ...declared, enabled: declared.enabled && !isDisabledByEnv(), providers };
-  return { declared, load: { ...disk, config, warnings }, ignoredOverlay: problems.length > 0 };
+  return { declared, load: { ...disk, config, warnings } };
 }

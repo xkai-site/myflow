@@ -32,6 +32,7 @@ import {
   isEmptyOverlay,
   overlayEntryData,
   restoreOverlayFromEntries,
+  unreadableOverlay,
   type SessionOverlay,
 } from "../src/settings-state.ts";
 import type { AssistantStopReason, CompactionReason, Notifier, NotificationConfig, SignalEvent, UIPromptKind } from "../src/types.ts";
@@ -180,7 +181,6 @@ export default function piNotification(pi: ExtensionAPI): void {
   /** Copies a re-merged config into the in-memory object the service and lifecycle already hold. */
   function adoptConfig(next: ConfigLoadResult, reason: string): void {
     const snapshot = resolveConfig(next);
-    if (snapshot.ignoredOverlay) log.log("warning", "本对话覆盖已失效，已忽略（详见状态总览）");
     ({ declared, load } = snapshot);
     // Preserve the root reference shared by the lifecycle, runtime and scheduler.
     Object.assign(config, load.config);
@@ -215,14 +215,11 @@ export default function piNotification(pi: ExtensionAPI): void {
    * The filtering rules, including entries copied by `/fork`, live in `restoreOverlayFromEntries`
    * and are covered by unit tests.
    */
-  function restoreOverlay(ctx: ExtensionContext, sessionId: string): void {
+  function restoreOverlay(ctx: ExtensionContext, sessionId: string | undefined): void {
     try {
       overlay = restoreOverlayFromEntries(ctx.sessionManager.getEntries(), sessionId);
-    } catch (error) {
-      overlay = emptyOverlay();
-      log.log("warning", "恢复本对话覆盖失败（已忽略）", {
-        error: error instanceof Error ? error.message : String(error),
-      });
+    } catch {
+      overlay = unreadableOverlay();
     }
   }
 
@@ -245,6 +242,7 @@ export default function piNotification(pi: ExtensionAPI): void {
   /** Enter in the UI: write the overlay, persist a session entry, then re-apply the effective config. */
   function setOverlay(next: SessionOverlay): void {
     overlay = next;
+    delete overlay.recoveryWarning;
     persistOverlay();
     adoptConfig(loadConfig({ agentDir: getAgentDir() }), "session_overlay");
   }
@@ -302,8 +300,8 @@ export default function piNotification(pi: ExtensionAPI): void {
 
   pi.on("session_start", (event, ctx) => {
     guard("session_start", () => {
-      const sessionId = sessionIdOf(ctx) ?? "unknown";
-      currentSessionId = sessionId;
+      currentSessionId = sessionIdOf(ctx);
+      const sessionId = currentSessionId ?? "unknown";
       sessionContext = ctx;
       try {
         sessionName = pi.getSessionName() || undefined;
@@ -318,7 +316,7 @@ export default function piNotification(pi: ExtensionAPI): void {
         projectName = undefined;
       }
 
-      restoreOverlay(ctx, sessionId);
+      restoreOverlay(ctx, currentSessionId);
       reloadConfig(ctx, `session_start:${event.reason}`);
       runtime.handle({ kind: "session_started", sessionId, at: Date.now(), reason: event.reason,
         labels: { sessionName, projectName }, settled: { isIdle: isIdleOf(ctx) } });

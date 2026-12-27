@@ -20,6 +20,8 @@ const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
 const patch = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "patch.ts")).href);
 const settings = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "settings.ts")).href);
 import * as settingState from "../src/settings-state.ts";
+import { effectiveConfig } from "../src/effective-config.ts";
+import { mailTargetId } from "../src/mail/identity.ts";
 import * as channels from "../src/channels.ts";
 const config = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "config.ts")).href);
 const uiModel = await import(pathToFileURL(path.join(PLUGIN_DIR, "src", "ui-model.ts")).href);
@@ -133,6 +135,81 @@ await step("S1 overlay 形状防御：空 overlay 与非法条目", () => {
     providers: { b: true },
     providerOptions: {},
   }, "非对象 patch 归一为空，字符串不能当作渠道开关");
+});
+
+function sessionSnapshot(data) {
+  return { type: "custom", customType: settingState.SESSION_OVERLAY_ENTRY, data: { sessionId: "s", patch: {}, providers: {}, ...data } };
+}
+
+await step("渠道 ID 是动态键：允许敏感词和已有特殊 ID，值内的凭据字段仍拒绝且不进入新快照或诊断", () => {
+  for (const id of ["secretary", "token", "credential-box", "password", "authCode", "__proto__", "constructor", "财务.通知"]) {
+    const options = { from: "sender@example.org", transport: { type: "smtp", profile: "163" } };
+    const disk = config.mergeConfig(config.defaultConfig(), { providers: [{ id, type: "email", options }] }, "user");
+    assert.deepEqual(disk.errors, []);
+    const item = settings.buildSettingItems(disk.config).find(row => row.id === `provider:${id}`);
+    const overlay = settingState.applySettingPatch(settingState.emptyOverlay(), disk.config, item.patch(false));
+    overlay.providerOptions = { [id]: { subjectPrefix: "[test]" } };
+    const data = settingState.overlayEntryData("s", overlay, 1);
+    assert.deepEqual(settingState.overlayFromEntry(data), overlay);
+    const restored = settingState.restoreOverlayFromEntries([sessionSnapshot(data)], "s");
+    const result = settingState.applyOverlay(disk.config, restored);
+    const provider = result.config.providers.find(entry => entry.id === id);
+    assert.equal(provider.enabled, false, id);
+    assert.equal(provider.options.subjectPrefix, "[test]");
+    for (const field of ["password", "authCode", "secret", "credential", "token"]) {
+      const bad = { ...data, providerOptions: { [id]: { nested: [{ [field]: "fixture-private" }] } } };
+      assert.equal(settingState.overlayFromEntry(bad), undefined);
+      const safe = settingState.restoreOverlayFromEntries([sessionSnapshot(bad)], "s");
+      assert.equal(safe.providers[id], false);
+      assert.doesNotMatch(JSON.stringify([settingState.overlayEntryData("s", safe, 2), settingState.applyOverlay(disk.config, safe)]), /fixture-private/);
+    }
+  }
+  assert.ok(settingState.validMailboxId("secretary"));
+  assert.equal(settingState.validMailboxId("__proto__"), false);
+});
+
+await step("异常快照只从历史收紧开关，不复用旧的开启、账号或内容；新的完整空快照仍能清除覆盖", () => {
+  const older = sessionSnapshot({ providers: { email: false, work: true }, patch: { content: { mode: "full" } } });
+  const damaged = sessionSnapshot({ providers: { backup: "false" }, mailboxes: ["secretary", 42], patch: { minLevel: "warning" } });
+  const foreign = sessionSnapshot({ sessionId: "fork", providers: { email: true } });
+  const restored = settingState.restoreOverlayFromEntries([older, damaged, foreign], "s");
+  assert.deepEqual(restored.providers, { email: false, work: false, backup: false });
+  assert.deepEqual(restored.patch, { minLevel: "warning" });
+  assert.deepEqual(restored.mailboxes, ["secretary"]);
+  assert.match(restored.recoveryWarning, /快照/);
+  for (const corrupt of [{ providers: [] }, { patch: null }, { providerOptions: "broken" }]) {
+    const broken = sessionSnapshot(corrupt);
+    const closed = settingState.restoreOverlayFromEntries([older, broken], "s");
+    assert.equal(closed.patch.enabled, false);
+    assert.equal(closed.providers.email, false);
+    assert.equal(closed.providers.work, false);
+    assert.match(closed.recoveryWarning, /关闭本对话通知/);
+    assert.deepEqual(settingState.restoreOverlayFromEntries([older, broken, sessionSnapshot({})], "s"), settingState.emptyOverlay());
+  }
+});
+
+await step("局部合并错误隔离：保留有效规则、渠道关闭及授权目标检查，不扩大路由或正文权限", () => {
+  const options = { from: "a@example.org", transport: { type: "smtp", profile: "163" }, to: ["reader@example.org"] };
+  const providers = ["email", "work", "other"].map(id => ({ id, type: "email", enabled: true, options }));
+  const base = config.mergeConfig(config.defaultConfig(), { providers, content: { mode: "full" } }, "test").config;
+  const overlay = {
+    patch: { content: { mode: 42 }, rules: { runFailed: { channels: null }, runCompleted: { channels: ["other"] } } },
+    providers: { email: false, work: { mailTarget: mailTargetId({ ...options, from: "b@example.org" }) } },
+    providerOptions: { other: { subjectPrefix: "[ok]" } },
+  };
+  const result = settingState.applyOverlay(base, overlay);
+  assert.equal(result.problems.length, 2);
+  assert.equal(result.config.content.mode, "brief");
+  assert.equal(result.config.rules.runFailed.enabled, false);
+  assert.deepEqual(result.config.rules.runCompleted.channels, ["other"]);
+  assert.deepEqual(result.config.providers.map(provider => provider.enabled), [false, false, true]);
+  assert.equal(result.config.providers[2].options.subjectPrefix, "[ok]");
+  assert.ok(base.providers.every(provider => provider.enabled));
+  const added = { mailboxes: ["other"], providers: { other: { mailTarget: mailTargetId(options) } },
+    providerOptions: { other: options }, patch: { rules: { runFailed: { channels: ["other"] } } } };
+  const disk = { config: config.degradedConfig(), degraded: true, warnings: [] };
+  const effective = effectiveConfig(disk, added, base, () => assert.fail("文件降级时不应读取邮箱凭据"));
+  assert.deepEqual(effective.load.config.providers.filter(p => p.enabled).map(p => p.id), ["terminal"]);
 });
 
 await step("历史会话只拒绝无法核实的邮箱开启，保留关闭、非邮箱开关和其他设置", () => {
