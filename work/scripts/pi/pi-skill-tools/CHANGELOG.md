@@ -2,9 +2,17 @@
 
 ## [Unreleased]
 
+## [0.4.0]
+
 ### Added
 
+- `skill-visibility list` 新增 `visibility` 字段，支持用 `--visible`、`--hidden` 或 `--read-only` 按界面分组筛选。
 - 使用 `skill-visibility --help` 查看命令语法和生效范围。
+
+### Changed
+
+- `/skill-visibility` 的 `Visible` 和 `Hidden` 双栏只显示可调整的 Skill。按 `R` 查看只读项及其原有隐藏记录。上游解除仅手动限制后，Skill 会按原有选择回到对应栏。
+- `list` 的 `editable` 现在表示能否调整提示词可见性。只读项即使保留了隐藏记录，也会返回 `editable: false`。要判断是否在黑名单中，请查看 `denied`。
 
 ## [0.3.0]
 

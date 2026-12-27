@@ -1,11 +1,11 @@
 import { writeFileSync } from "node:fs";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { visibilityApi } from "./visibility-api.ts";
+import type { visibilityApi, VisibilityFilter } from "./visibility-api.ts";
 
 const bin = fileURLToPath(new URL("../bin", import.meta.url));
 
-const help = `skill-visibility list [NAME...] [--descriptions]
+const help = `skill-visibility list [NAME...] [--visible|--hidden|--read-only] [--descriptions]
 skill-visibility apply [--hide NAME...] [--restore NAME...]
 
 Exact names only. JSON output. Global changes affect all projects.
@@ -28,10 +28,17 @@ export function addVisibilityBin() {
 export function visibilityCommand(input: string, api: ReturnType<typeof visibilityApi>) {
   const [command, ...args] = input.trim().split(/\s+/);
   if (command === "list") {
-    const names = args.filter(arg => arg !== "--descriptions");
-    const unknown = names.find(name => name.startsWith("-"));
-    if (unknown) throw new Error(`Unknown list option: ${unknown}`);
-    return api.list(names, args.includes("--descriptions"));
+    const names: string[] = [];
+    let section: VisibilityFilter | undefined;
+    for (const arg of args) {
+      if (arg === "--descriptions") continue;
+      if (arg === "--visible" || arg === "--hidden" || arg === "--read-only") {
+        if (section) throw new Error("Choose only one of --visible, --hidden or --read-only");
+        section = arg.slice(2) as VisibilityFilter;
+      } else if (arg.startsWith("-")) throw new Error(`Unknown list option: ${arg}`);
+      else names.push(arg);
+    }
+    return api.list(names, args.includes("--descriptions"), section);
   }
   if (command !== "apply" || !args.length) {
     throw new Error("Expected list or apply with options. Run skill-visibility --help for usage.");

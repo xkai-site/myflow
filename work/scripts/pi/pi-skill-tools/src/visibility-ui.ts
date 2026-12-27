@@ -1,17 +1,13 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { getSelectPageIndex, matchesKey, replaceControlCharacters, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { CatalogSkill } from "./skills.ts";
-import { readOnly, visibilityApi, type VisibilityRow as Row } from "./visibility-api.ts";
+import { visibilityApi, type VisibilityRow as Row } from "./visibility-api.ts";
 import type { GlobalVisibility, ProjectVisibility } from "./visibility-policy.ts";
 
 const sources = { user: "Global", project: "Project", temporary: "Temporary" };
 
-function label(skill: Row) {
-  const tags = [sources[skill.scope]];
-  if (skill.unloaded) tags.push("unloaded");
-  else if (skill.disableModelInvocation === true) tags.push("manual only");
-  else if (skill.disableModelInvocation === undefined) tags.push("unknown");
-  return `${replaceControlCharacters(skill.name)} [${tags.join(", ")}]`;
+function label(skill: Row, tag = sources[skill.scope]) {
+  return `${replaceControlCharacters(skill.name)} [${tag}]`;
 }
 
 type Review = "changes" | "exit" | "enable";
@@ -24,27 +20,32 @@ export function manageVisibility(
   autoSave: boolean,
 ) {
   const title = `Skill visibility | ${replaceControlCharacters(project.root)}`;
-  const { rows, denied: isDenied, changes } = visibilityApi(catalog, global, project);
+  const { rows, status, changes } = visibilityApi(catalog, global, project);
 
-  function columnsForProject() {
-    const available: Row[] = [];
-    const restricted: Row[] = [];
-    const denied: Row[] = [];
-    for (const skill of rows()) {
-      if (isDenied(skill)) denied.push(skill);
-      else if (readOnly(skill)) restricted.push(skill);
-      else available.push(skill);
+  function listsForProject() {
+    const columns: Row[][] = [[], []];
+    const groups: Record<string, Row[]> = { "Manual only": [], Temporary: [], Unknown: [], Unloaded: [] };
+    // 先按能否调整可见性分组，避免把仅手动 Skill 的旧隐藏记录当成可恢复项。
+    for (const skill of rows().sort((a, b) => a.name.localeCompare(b.name))) {
+      const { visibility, editable } = status(skill);
+      if (editable) columns[visibility === "hidden" ? 1 : 0].push(skill);
+      else if (visibility === "unloaded") groups.Unloaded.push(skill);
+      else if (skill.scope === "temporary") groups.Temporary.push(skill);
+      else if (visibility === "manual-only") groups["Manual only"].push(skill);
+      else groups.Unknown.push(skill);
     }
-    const byName = (a: Row, b: Row) => a.name.localeCompare(b.name);
-    return [available.sort(byName).concat(restricted.sort(byName)), denied.sort(byName)];
+    const restricted = Object.entries(groups).flatMap(([name, skills]) =>
+      skills.map(skill => ({ skill, heading: `${name} (${skills.length})` })),
+    );
+    return { columns, restricted };
   }
 
   return ctx.ui.custom<boolean>((tui, theme, keys, done) => {
     let review: Review | undefined;
     let offset = 0;
-    let columns = columnsForProject();
-    const first = columns[0][0];
-    let active = columns[1].length && (!first || readOnly(first)) ? 1 : 0;
+    let { columns, restricted } = listsForProject();
+    let readOnlyIndex: number | undefined;
+    let active = !columns[0].length && columns[1].length ? 1 : 0;
     const cursor: (number | undefined)[] = [];
     cursor[active] = 0;
     // Enter 临时跟随移动项，目标栏已有的浏览位置只在手动导航时更新。
@@ -61,7 +62,7 @@ export function manageVisibility(
     }
 
     function move(skill: Row) {
-      if (skill.scope === "temporary" || (active === 0 && readOnly(skill))) return;
+      if (skill.scope === "temporary") return;
       try {
         changes.move(skill.scope, skill.name, active === 0, autoSave);
       } catch (cause) {
@@ -70,7 +71,7 @@ export function manageVisibility(
       }
 
       const previous = columns;
-      columns = columnsForProject();
+      ({ columns, restricted } = listsForProject());
       for (const [side, rows] of columns.entries()) {
         const index = cursor[side];
         if (index === undefined || !rows.length) {
@@ -83,16 +84,12 @@ export function manageVisibility(
           cursor[side] = restored;
           continue;
         }
-        // 原项移走后留在原行；末项则选上一行，避免跳到只读区。
-        const lastEditable = side === 0 ? rows.findLastIndex(row => !readOnly(row)) : rows.length - 1;
-        cursor[side] = Math.min(index, lastEditable >= 0 ? lastEditable : rows.length - 1);
+        // 原项移走后留在原行；末项则选上一行。
+        cursor[side] = Math.min(index, rows.length - 1);
       }
-      followed = undefined;
-      if (!skill.unloaded) {
-        active = 1 - active;
-        followed = columns[active].indexOf(skill);
-        cursor[active] ??= followed;
-      }
+      active = 1 - active;
+      followed = columns[active].indexOf(skill);
+      cursor[active] ??= followed;
     }
 
     function column(side: number, height: number) {
@@ -100,7 +97,7 @@ export function manageVisibility(
       const index = selectedIndex(side);
       const start = Math.max(0, Math.min(index - Math.floor(height / 2), rows.length - height));
       const count = rows.length > height ? `${index + 1}/${rows.length}` : rows.length;
-      const heading = `${side === 0 ? "Not denied" : "Denylist"} (${count})`;
+      const heading = `${side === 0 ? "Visible" : "Hidden"} (${count})`;
       const lines = [side === active ? theme.fg("accent", theme.bold(heading)) : theme.fg("muted", heading)];
       if (!rows.length) lines.push(theme.fg("dim", "  (empty)"));
       for (const [row, skill] of rows.slice(start, start + height).entries()) {
@@ -111,6 +108,37 @@ export function manageVisibility(
         lines.push(`${marker} ${focused ? theme.fg("accent", `› ${text}`) : `  ${text}`}`);
       }
       return lines;
+    }
+
+    function readOnlyInput(data: string, index: number) {
+      if (keys.matches(data, "tui.select.cancel") || matchesKey(data, "r")) readOnlyIndex = undefined;
+      else if (keys.matches(data, "tui.select.up")) readOnlyIndex = Math.max(0, index - 1);
+      else if (keys.matches(data, "tui.select.down")) readOnlyIndex = Math.min(restricted.length - 1, index + 1);
+      else readOnlyIndex = getSelectPageIndex(keys, data, index, restricted.length, pageSize()) ?? index;
+    }
+
+    function readOnlyLines(width: number, index: number) {
+      const height = pageSize();
+      const start = Math.max(0, Math.min(index - Math.floor(height / 2), restricted.length - height));
+      const count = restricted.length > height ? `${index + 1}/${restricted.length}` : restricted.length;
+      const lines = [theme.bold(`Read-only skills (${count})`)];
+      let section = "";
+      for (const [row, { skill, heading }] of restricted.slice(start, start + height).entries()) {
+        if (heading !== section) {
+          lines.push(theme.fg("muted", heading));
+          section = heading;
+        }
+        const { visibility, denied } = status(skill);
+        let tag = sources[skill.scope];
+        if (skill.scope === "temporary") {
+          if (visibility === "manual-only") tag = "Manual only";
+          else tag = visibility === "visible" ? "Visible" : "Unknown";
+        }
+        const text = label(skill, tag) + (denied ? " [Denylisted]" : "");
+        lines.push(start + row === index ? theme.fg("accent", `› ${text}`) : `  ${text}`);
+      }
+      lines.push(...wrapTextWithAnsi(theme.fg("muted", "↑↓ Browse   Esc Back"), width));
+      return lines.map(line => truncateToWidth(line, width, "…"));
     }
 
     function openReview(mode: Review) {
@@ -167,6 +195,7 @@ export function manageVisibility(
 
     return {
       render(width) {
+        if (readOnlyIndex !== undefined) return readOnlyLines(width, readOnlyIndex);
         if (review) return reviewLines(width);
         const height = Math.min(pageSize(), Math.max(1, columns[0].length, columns[1].length));
         const left = column(0, height);
@@ -185,15 +214,22 @@ export function manageVisibility(
         let status = "";
         if (pending) status = theme.fg("warning", `S Review & save (${pending})`);
         else if (entries.length) status = theme.fg("success", "Saved");
-        const selected = columns[active][selectedIndex(active)];
-        const enter = selected && (active === 1 || !readOnly(selected)) ? "Enter Move" : "Read-only";
+        const info = [`A Auto-save: ${state}`, `C Changes: ${entries.length}${summary}`];
+        if (restricted.length) info.push(`R Read-only: ${restricted.length}`);
+        if (status) info.push(status);
+        const enter = columns[active].length ? "Enter Move   " : "";
         if (error) lines.push(theme.fg("error", error));
-        lines.push(...wrapTextWithAnsi(`A Auto-save: ${state}   C Changes: ${entries.length}${summary}   ${status}`, width));
-        lines.push(...wrapTextWithAnsi(theme.fg("muted", `↑↓ Select   ←→/Tab Switch   ${enter}   Esc Close`), width));
+        lines.push(...wrapTextWithAnsi(info.join("   "), width));
+        lines.push(...wrapTextWithAnsi(theme.fg("muted", `↑↓ Select   ←→/Tab Switch   ${enter}Esc Close`), width));
         return lines.map(line => truncateToWidth(line, width, "…"));
       },
       handleInput(data) {
         error = "";
+        if (readOnlyIndex !== undefined) {
+          readOnlyInput(data, readOnlyIndex);
+          tui.requestRender();
+          return;
+        }
         if (review) {
           reviewInput(data);
           tui.requestRender();
@@ -209,6 +245,7 @@ export function manageVisibility(
           if (!autoSave && changes.entries.some(entry => entry.pending)) openReview("enable");
           else autoSave = !autoSave;
         } else if (matchesKey(data, "c") || matchesKey(data, "s")) openReview("changes");
+        else if (matchesKey(data, "r") && restricted.length) readOnlyIndex = 0;
         else if (matchesKey(data, "left")) switchTo(0);
         else if (matchesKey(data, "right")) switchTo(1);
         else if (matchesKey(data, "tab")) switchTo(1 - active);

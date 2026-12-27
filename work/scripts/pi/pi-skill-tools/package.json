@@ -1,6 +1,6 @@
 {
   "name": "pi-skill-tools",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Filter, search and record skill retrievals and reads in local Pi sessions",
   "type": "module",
   "private": true,

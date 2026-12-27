@@ -192,12 +192,12 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
     write(settings, JSON.stringify({ packages: [packageRoot, fixture], defaultProjectTrust: "always" }));
     const bash = sdk.createBashTool(cwd);
     const help = await bash.execute("help", { command: "skill-visibility --help" });
-    assert.match(help.content[0].text, /skill-visibility list .*--descriptions/);
+    assert.match(help.content[0].text, /skill-visibility list .*--visible\|--hidden\|--read-only.*--descriptions/);
     assert.match(help.content[0].text, /skill-visibility apply .*--hide .*--restore/);
     const response = await bash.execute("list", { command: "skill-visibility list project-demo default-demo" });
     assert.deepEqual(JSON.parse(response.content[0].text), [
-      { name: "default-demo", scope: "global", denied: false, editable: true },
-      { name: "project-demo", scope: "project", denied: false, editable: true },
+      { name: "default-demo", scope: "global", visibility: "visible", denied: false, editable: true },
+      { name: "project-demo", scope: "project", visibility: "visible", denied: false, editable: true },
     ]);
     assert.deepEqual(session.messages, before);
 
@@ -209,8 +209,8 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
       assert.equal(result.status, status, `${result.error ?? ""} ${result.stderr} ${result.stdout}`);
       return JSON.parse(result.stdout);
     }
-    const details = run("pi", ["-p", "--no-session", "--skill-visibility", "list package-demo --descriptions"]);
-    assert.deepEqual(details, [{ name: "package-demo", scope: "global", denied: false, editable: true, description }]);
+    const details = run("pi", ["-p", "--no-session", "--skill-visibility", "list package-demo --visible --descriptions"]);
+    assert.deepEqual(details, [{ name: "package-demo", scope: "global", visibility: "visible", denied: false, editable: true, description }]);
     const failed = run("skill-visibility", ["apply", "--hide", "project-demo", "native-hidden", "unknown"], 1);
     assert.deepEqual(failed.rejected, [
       { name: "native-hidden", reason: "read-only" }, { name: "unknown", reason: "unknown skill" },
@@ -277,22 +277,36 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
     const enter = "\r";
     const left = "\x1b[D";
     const right = "\x1b[C";
+    const esc = "\x1b";
     const before = session.messages.slice();
     rmSync(config);
-    const [empty, , temporary, , manualOnly] = await open(up, enter, up, enter);
-    assert.match(empty, /Not denied \(8\).*Denylist \(0\)/);
-    assert.match(empty, /project-demo \[Project\]/);
+    const [empty, last, restricted, , , temporary, back] = await open(up, "r", enter, down, down, esc);
+    assert.match(empty, /Visible \(5\).*Hidden \(0\)/);
+    assert.match(empty, /R Read-only: 3/);
     assert.match(empty, /enabled-demo \[Global\]/);
-    assert.doesNotMatch(empty, /not-a-skill/);
-    assert.match(temporary, /› temporary-demo \[Temporary\]/);
-    assert.match(manualOnly, /› native-hidden \[Global, manual only\]/);
+    assert.doesNotMatch(empty, /not-a-skill|temporary-demo|native-hidden|dual-blocked/);
+    assert.match(last, /› project-demo \[Project\]/);
+    assert.match(restricted, /Manual only \(2\)\n› dual-blocked \[Global\]\n  native-hidden \[Global\]/);
+    assert.match(temporary, /Temporary \(1\)\n› temporary-demo \[Visible\]/);
+    assert.doesNotMatch(temporary, /Clear denylist|Enter Move/);
+    assert.equal(back, last);
     assert.equal(existsSync(policies), false);
     assert.equal(existsSync(config), false);
 
     assert.match(empty, /Enter Move/);
     assert.match(empty, /Auto-save: ON/);
     assert.doesNotMatch(empty, /Enter: Hide|Enter: Restore/);
-    const esc = "\x1b";
+    await t.test("read-only entries scroll without moving or changing either column", async () => {
+      terminal.terminal.rows = 10;
+      const frames = await open(down, "r", "\x1b[6~", "x", "r");
+      terminal.terminal.rows = 24;
+      assert.match(frames[2], /Read-only skills \(1\/3\)/);
+      assert.match(frames[3], /Read-only skills \(3\/3\)/);
+      assert.match(frames[3], /› temporary-demo/);
+      assert.equal(frames[3], frames[4]);
+      assert.equal(frames[1], frames[5]);
+      assert.equal(existsSync(config), false);
+    });
 
     await t.test("manual changes stay in the UI until confirmed; exit offers discard", async () => {
       const frames = await open("a", enter, left, enter, left, down, down, enter, "s", esc, esc, "d");
@@ -365,7 +379,15 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
     // 上游改为仅手动再恢复时，先前的隐藏选择仍在，检索独立跟随 metadata。
     addSkill(agentDir, "enabled-demo", "Fixture enabled", "disable-model-invocation: true\n");
     await session.reload();
-    assert.match((await open())[0], /│\s+enabled-demo \[Global, manual only\]/);
+    const [main, , record, unchanged, afterX, backToMain] = await open("r", down, enter, "x", esc);
+    assert.match(main, /Visible \(4\).*Hidden \(0\)/);
+    assert.doesNotMatch(main, /enabled-demo/);
+    assert.match(record, /› enabled-demo \[Global\] \[Denylisted\]/);
+    assert.doesNotMatch(record, /Clear denylist|Removal pending/);
+    assert.equal(record, unchanged);
+    assert.equal(afterX, record);
+    assert.equal(backToMain, main);
+    assert.deepEqual(JSON.parse(readFileSync(config, "utf8")).denylist, ["enabled-demo"]);
     const result = await session.getToolDefinition("skill_select").execute("check", { query: "enabled-demo" });
     assert.equal(result.details.total, catalog.length - 1);
     assert.ok(!result.details.candidates.includes("enabled-demo"));
@@ -374,7 +396,8 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
     await session.prompt("After metadata change");
     assert.deepEqual(listedSkills(prompt), visible);
     await checkRetrievalScope();
-    await open("\t", enter);
+    const [restored] = await open("\t", enter);
+    assert.match(restored, /│\s+enabled-demo \[Global\]/);
     assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { denylist: [] });
 
     // 在两边都浏览过，再在排序靠前的位置插入条目。切回时仍选中原来的条目。
@@ -416,6 +439,18 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
     write(config, global);
     await session.prompt("After a global restore");
     assert.deepEqual(listedSkills(prompt), expected);
+
+    await t.test("unloaded project records are informational only, even with auto-save off", async () => {
+      const policy = JSON.stringify({ hidden: { "project:project-demo": true, "project:missing": true } });
+      write(file, policy);
+      const frames = await open("a", "r", down, down, down, "x", enter, esc, "a");
+      assert.match(frames[5], /Unloaded \(1\)\n› missing \[Project\] \[Denylisted\]/);
+      assert.equal(frames[6], frames[5]);
+      assert.equal(frames[7], frames[5]);
+      assert.equal(frames[8], frames[1]);
+      assert.match(frames[9], /Auto-save: ON.*Changes: 0/);
+      assert.equal(readFileSync(file, "utf8"), policy);
+    });
 
     const [, , , failed] = await open(right, () => write(file, "{"), enter);
     assert.match(failed, /Save failed/);

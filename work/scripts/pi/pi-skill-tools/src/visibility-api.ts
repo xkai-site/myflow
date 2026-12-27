@@ -6,7 +6,9 @@ export type VisibilityRow = Pick<CatalogSkill, "name" | "scope" | "description" 
   unloaded?: boolean;
 };
 
-export function readOnly(skill: VisibilityRow) {
+export type VisibilityFilter = "visible" | "hidden" | "read-only";
+
+function readOnly(skill: VisibilityRow) {
   return skill.scope === "temporary" || skill.disableModelInvocation !== false;
 }
 
@@ -27,6 +29,17 @@ export function visibilityApi(catalog: CatalogSkill[], global: GlobalVisibility,
     return skill.scope !== "temporary" && changes.denied(skill.scope, skill.name);
   }
 
+  // 上游限制决定当前可见性，黑名单只记录用户选择。临时项即使可见也不能调整。
+  function status(skill: VisibilityRow) {
+    const hidden = denied(skill);
+    let visibility: "visible" | "hidden" | "manual-only" | "unknown" | "unloaded";
+    if (skill.unloaded) visibility = "unloaded";
+    else if (skill.disableModelInvocation === true) visibility = "manual-only";
+    else if (skill.disableModelInvocation === undefined) visibility = "unknown";
+    else visibility = hidden ? "hidden" : "visible";
+    return { visibility, denied: hidden, editable: !readOnly(skill) };
+  }
+
   function rows() {
     const skills: VisibilityRow[] = [...catalog];
     // 未加载的项目记录可以清除。其他项目可能仍需要未加载的全局记录，不在这里展示。
@@ -38,21 +51,18 @@ export function visibilityApi(catalog: CatalogSkill[], global: GlobalVisibility,
     return skills;
   }
 
-  function list(names: string[] = [], descriptions = false) {
+  function list(names: string[] = [], descriptions = false, section?: VisibilityFilter) {
     const filter = new Set(names);
     return rows()
       .filter(skill => !filter.size || filter.has(skill.name))
       .sort((a, b) => a.name.localeCompare(b.name))
-      .map(skill => {
-        const hidden = denied(skill);
-        return {
-          ...target(skill),
-          denied: hidden,
-          editable: hidden || !readOnly(skill),
-          ...(skill.unloaded && { unloaded: true }),
-          ...(descriptions && !skill.unloaded && { description: skill.description }),
-        };
-      });
+      .map(skill => ({
+        ...target(skill),
+        ...status(skill),
+        ...(skill.unloaded && { unloaded: true }),
+        ...(descriptions && !skill.unloaded && { description: skill.description }),
+      }))
+      .filter(skill => !section || (skill.editable ? skill.visibility : "read-only") === section);
   }
 
   function apply(hide: string[], restore: string[]) {
@@ -96,5 +106,5 @@ export function visibilityApi(catalog: CatalogSkill[], global: GlobalVisibility,
     return result;
   }
 
-  return { rows, denied, changes, list, apply };
+  return { rows, status, changes, list, apply };
 }

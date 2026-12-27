@@ -27,13 +27,30 @@ function setup(t: TestContext) {
 test("list filters exact names, omits paths and only includes descriptions on request", t => {
   const { agent, api } = setup(t);
   assert.deepEqual(visibilityCommand("list alpha alpha Beta missing", api), [
-    { name: "alpha", scope: "global", denied: false, editable: true },
+    { name: "alpha", scope: "global", visibility: "visible", denied: false, editable: true },
   ]);
   assert.deepEqual(visibilityCommand("list --descriptions temp manual", api), [
-    { name: "manual", scope: "global", denied: false, editable: false, description: "About manual" },
-    { name: "temp", scope: "temporary", denied: false, editable: false, description: "About temp" },
+    { name: "manual", scope: "global", visibility: "manual-only", denied: false, editable: false, description: "About manual" },
+    { name: "temp", scope: "temporary", visibility: "visible", denied: false, editable: false, description: "About temp" },
   ]);
   assert.equal(existsSync(agent), false);
+});
+
+test("list filters match the two editable columns and the read-only page", t => {
+  const { global, project, api } = setup(t);
+  global.save([{ name: "manual", hidden: true }]);
+  project.save([{ name: "beta", hidden: true }, { name: "gone", hidden: true }]);
+  assert.deepEqual(visibilityCommand("list --visible", api), api.list(["alpha"]));
+  assert.deepEqual(visibilityCommand("list --hidden", api), [
+    { name: "beta", scope: "project", visibility: "hidden", denied: true, editable: true },
+  ]);
+  assert.deepEqual(visibilityCommand("list --read-only", api), api.list(["manual", "gone", "temp", "unknown"]));
+  assert.deepEqual(visibilityCommand("list --read-only alpha manual --descriptions", api), [
+    { name: "manual", scope: "global", visibility: "manual-only", denied: true, editable: false, description: "About manual" },
+  ]);
+  assert.equal(api.list(["unknown"])[0].visibility, "unknown");
+  assert.equal(api.list().length, 6);
+  assert.throws(() => visibilityCommand("list --visible --hidden", api), /only one/);
 });
 
 test("invalid arguments and rejected batches leave no draft or file behind", t => {
@@ -60,7 +77,7 @@ test("restore can clear manual and unloaded entries, but never guesses between s
   global.save([{ name: "manual", hidden: true }, { name: "other", hidden: true }]);
   project.save([{ name: "alpha", hidden: true }, { name: "gone", hidden: true }]);
   assert.deepEqual(api.list(["other", "gone"]), [
-    { name: "gone", scope: "project", denied: true, editable: true, unloaded: true },
+    { name: "gone", scope: "project", visibility: "unloaded", denied: true, editable: false, unloaded: true },
   ]);
   assert.deepEqual(api.apply([], ["alpha"]).rejected, [{ name: "alpha", reason: "ambiguous scope" }]);
   assert.deepEqual(api.apply([], ["manual", "gone"]).restored, [
