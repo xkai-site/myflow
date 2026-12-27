@@ -1662,6 +1662,103 @@ await step("切换已有凭据的服务商并单项保存：新会话须重新�
   } finally { capture.restore(); }
 });
 
+// 两个目标都能认证。即使预期跳过，也给 Worker 配好对应的离线传输，避免把认证失败误判为未授权。
+async function withSessionMail(label, exercise) {
+  newAccount();
+  const from = "sender@163.com";
+  const relay = { type: "smtp", profile: "custom", host: "relay.example.org", port: 587, security: "starttls", username: "service" };
+  const preset = { type: "smtp", profile: "163" };
+  const target = transport => resolveMailTarget({ from, transport });
+  const defaults = (transport, enabled = false, to = "reader@example.org") => ({ ...NO_COALESCE, channels: ["terminal", "email"],
+    providers: [{ id: "email", type: "email", enabled, options: { from, to: [to], transport } }] });
+  const capture = captureMail(label, "unused");
+  try {
+    await withEnv({ [credentialEnv(target(relay))]: "fixture-relay", [credentialEnv(target(preset))]: "fixture-163" }, async () => {
+      const driver = createUiDriver();
+      const host = await makeHost({ label, extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", driver, persisted: true, userConfig: defaults(relay) });
+      const drive = async (...keys) => {
+        driver.setKeys(keys);
+        await host.command("/notify");
+      };
+      const toggle = () => drive({ row: "邮箱通知" }, K.enter);
+      const resume = async file => {
+        await host.during(() => host.sessionRuntime.newSession());
+        await host.during(() => host.sessionRuntime.switchSession(file));
+      };
+      const run = async (transport, enabled, recipient = "reader@example.org") => {
+        await host.useModel("probe-fake", "fake-model");
+        const before = capture.messages().length;
+        const account = target(transport);
+        const accounts = { [from]: { ...account, environment: credentialEnv(account) } };
+        const result = await withEnv({ NOTIFY_TEST_TARGET: JSON.stringify(account), NOTIFY_TEST_ACCOUNTS: JSON.stringify(accounts) },
+          () => promptForReceipts(host, 2));
+        const receipt = result.deliveries.find(row => row.providerId === "email");
+        assert.ok(result.deliveries.some(row => row.providerId === "terminal" && row.ok));
+        assert.deepEqual(capture.messages().slice(before).map(row => row.to), enabled ? [recipient] : [], account.host);
+        assert.deepEqual([receipt.ok, receipt.skipped, receipt.attempts], enabled ? [true, false, 1] : [false, true, 0]);
+      };
+      try {
+        await exercise({ host, relay, preset, defaults, run, drive, toggle, resume });
+      } finally { await host.dispose(); }
+    });
+  } finally { capture.restore(); }
+}
+
+await step("会话 A 的开启不能授权会话 B 单项保存的新邮箱；重新开启与明确关闭均可跨会话恢复", () =>
+  withSessionMail("mail-session-switch", async ({ host, relay, preset, defaults, run, drive, toggle, resume }) => {
+    await toggle();
+    await run(relay, true);
+    const sessionA = host.session.sessionFile;
+    await host.during(() => host.sessionRuntime.newSession());
+    await drive({ row: "邮箱管理" }, K.enter, { row: "邮件服务商" }, K.enter, K.up, K.enter, { row: "邮件服务商" }, K.ctrlS);
+    assert.deepEqual(host.readUserConfigRaw().providers, defaults(preset).providers);
+    await run(preset, false);
+    await host.during(() => host.sessionRuntime.switchSession(sessionA));
+    await run(preset, false);
+    await toggle();
+    await run(preset, true);
+    await drive({ row: "邮箱通知" }, K.ctrlS);
+    assert.deepEqual(host.readUserConfigRaw().providers, defaults(preset, true).providers);
+    await toggle();
+    await run(preset, false);
+    host.writeUserConfig(defaults(relay, true));
+    await reloadViaUi(host);
+    await run(relay, false);
+    await resume(sessionA);
+    await run(relay, false);
+  }));
+
+await step("同目标恢复保留开启和新收件人；Ctrl+R 切换授权目标后须重新开启", () =>
+  withSessionMail("mail-session-reload", async ({ host, relay, preset, defaults, run, toggle, resume }) => {
+    await toggle();
+    await run(relay, true);
+    const sessionA = host.session.sessionFile;
+    const updated = defaults({ ...relay, host: relay.host.toUpperCase() }, false, "updated@example.org");
+    updated.providers[0].options.subjectPrefix = "[Updated]";
+    host.writeUserConfig(updated);
+    await resume(sessionA);
+    await run(relay, true, "updated@example.org");
+    host.writeUserConfig(defaults(preset));
+    await reloadViaUi(host);
+    await run(preset, false);
+    await toggle();
+    await resume(sessionA);
+    await run(preset, true);
+  }));
+
+await step("旧会话只有邮箱开启布尔值时不猜测目标，重新确认后才投递", () =>
+  withSessionMail("mail-session-legacy", async ({ host, relay, run, toggle, resume }) => {
+    await run(relay, false);
+    const sessionA = host.session.sessionFile;
+    host.session.sessionManager.appendCustomEntry("notify-session-overlay", {
+      sessionId: host.session.sessionId, patch: {}, providers: { email: true }, providerOptions: {},
+    });
+    await resume(sessionA);
+    await run(relay, false);
+    await toggle();
+    await run(relay, true);
+  }));
+
 await step("多账号：真实结算按独立规则并发投递，同服务商凭据互不通用，缺码只关闭该实例", async () => {
   newAccount();
   const capture = captureMail("multiple-accounts", "never-used");

@@ -442,6 +442,54 @@ try {
     assert.ok(h.host.saveChanges([h.item("provider:work"), sender]).ok);
     assert.ok(harness(h.host.userRaw(), credentials).host.emailDeclaredEnabled("work"));
   });
+  step("会话开启按最终授权身份逐邮箱生效，重读和无关保存不能把旧确认绑定给新账号", () => {
+    const credentials = createQqCredentials({ check() {}, get: () => "fixture-only", set() {}, delete() {} }, () => undefined);
+    const transport = { type: "smtp", profile: "custom", host: "relay.example.org", port: 465, security: "tls" };
+    const options = { from: "sender@example.org", to: ["reader@example.org"], transport };
+    const raw = { channels: ["work", "backup"], providers: ["work", "backup"].map(id => ({ id, type: "email", enabled: false, options })) };
+    const h = harness(raw, credentials);
+    assert.ok(h.host.enableChannel("work").ok);
+    assert.ok(h.host.setValue(h.item("provider:backup"), true).ok);
+    for (const changed of [{ from: "another@example.org" }, ...[{ host: "other.example.org" }, { port: 587 }, { security: "starttls" }, { username: "bot" }]
+      .map(fields => ({ transport: { ...transport, ...fields } }))]) {
+      const disk = structuredClone(raw);
+      disk.providers[0].options = { ...options, ...changed };
+      fs.writeFileSync(h.file, JSON.stringify(disk));
+      assert.ok(h.host.reload().ok);
+      assert.equal(h.host.emailDeclaredEnabled("work"), false);
+      assert.equal(h.host.emailDeclaredEnabled("backup"), true);
+      assert.ok(h.host.setValue(h.item("content.mode"), "full").ok);
+      assert.ok(h.host.saveDefault(h.item("content.mode")).ok);
+      assert.equal(h.host.emailDeclaredEnabled("work"), false);
+      assert.deepEqual(h.host.userRaw().providers, disk.providers);
+    }
+    const equivalent = structuredClone(raw);
+    equivalent.providers[0].options = { ...options, transport: { ...transport, username: options.from } };
+    fs.writeFileSync(h.file, JSON.stringify(equivalent));
+    assert.ok(h.host.reload().ok);
+    assert.equal(h.host.emailDeclaredEnabled("work"), true);
+    assert.ok(h.host.followUserDefault(h.item("provider:work")).ok);
+    assert.equal(h.host.emailDeclaredEnabled("work"), false);
+    assert.equal(h.overlay().providers.work, undefined);
+  });
+  step("恢复或保存开关不能把会话邮箱的授权转交给磁盘上的另一账号", () => {
+    const credentials = createQqCredentials({ check() {}, get: () => "fixture-only", set() {}, delete() {} }, () => undefined);
+    const options = { from: "a@example.org", to: ["reader@example.org"], transport: { type: "smtp", profile: "163" } };
+    const raw = { channels: ["work"], providers: [{ id: "work", type: "email", enabled: false, options }] };
+    const h = harness(raw, credentials);
+    const gate = h.item("provider:work");
+    assert.ok(h.host.setValue(h.item("provider:work:from"), "b@example.org").ok);
+    assert.ok(h.host.enableChannel("work").ok);
+    assert.equal(h.host.saveDefault(gate).ok, false);
+    assert.equal(h.host.restoreBuiltinDefault(gate).ok, false);
+    assert.deepEqual(h.host.userRaw(), raw);
+    assert.equal(h.host.emailDeclaredEnabled("work"), true);
+    assert.ok(h.host.followUserDefault(gate).ok);
+    raw.providers[0].enabled = true;
+    fs.writeFileSync(h.file, JSON.stringify(raw));
+    assert.ok(h.host.reload().ok);
+    assert.equal(h.host.emailDeclaredEnabled("work"), false, "磁盘开启的是 a，会话覆盖为 b，不能借用默认开关");
+  });
   step("恢复默认发件人或内置服务商不能沿用另一目标的启用确认", () => {
     const options = { from: "a@example.org", to: ["reader@example.org"], transport: { type: "smtp", profile: "163" } };
     const credentials = createQqCredentials({ check() {}, get: () => "fake-only", set() {}, delete() {} }, () => undefined);

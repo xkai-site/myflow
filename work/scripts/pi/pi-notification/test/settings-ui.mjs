@@ -60,7 +60,7 @@ function harness(raw, options = {}) {
     restrictions: () => options.restrictions ?? [],
     setValue(item, value) {
       calls.set.push({ id: item.id, value });
-      const next = settingState.applySettingPatch(overlay, item, item.patch(value));
+      const next = settingState.applySettingPatch(overlay, effective(), item.patch(value));
       const checked = settingState.applyOverlay(config.loadConfig({ agentDir: dir }).config, next);
       if (checked.problems.length) return { ok: false, message: "输入有误，未应用" };
       overlay = next;
@@ -73,7 +73,7 @@ function harness(raw, options = {}) {
       const item = settings.buildSettingItems(effective()).find((item) => item.providerId === id && !item.providerOptionPath);
       const patch = { kind: "compound", operations: [{ kind: "providers", id, value: true },
         ...(plan.addUnified ? [{ kind: "path", path: "channels", value: [...effective().channels, id] }] : [])] };
-      overlay = settingState.applySettingPatch(overlay, item, patch);
+      overlay = settingState.applySettingPatch(overlay, effective(), patch);
       calls.set.push({ id: item.id, value: true });
       return { ok: true, message: "" };
     },

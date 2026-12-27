@@ -21,7 +21,7 @@ import { createDefaultTerminalIo, selectTerminalChannel } from "./providers/term
 import { evaluateRunOutcome } from "./rules.ts";
 import { channelProblem } from "./providers/catalog.ts";
 import { mailProfiles, resolveMailTarget, type MailTarget } from "./mail/profiles.ts";
-import { credentialEnv, credentialId, sameMailTarget } from "./mail/identity.ts";
+import { credentialEnv, mailTargetId, sameMailTarget } from "./mail/identity.ts";
 import { buildSettingItems, channelLabel, type SettingItem, type SettingPatch, type SettingValue } from "./settings.ts";
 import { validMailboxId, validateSettingsSave, patchOperations, applyOverlay, applySettingPatch, settingSnapshot, settingUserFilePatch, itemRemovals, builtinDefaultValue, clearItemOverride, sessionOverrideValue, pendingPatch, type SessionOverlay } from "./settings-state.ts";
 import { emailActivationIssue, channelActivation, controlStatus, emailReadiness, emailRequirement, emailTestBlockReason, type ChannelActivation } from "./channels.ts";
@@ -268,8 +268,10 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
   const checkActivation = (next: NotificationConfig, explicitChannels: readonly string[] = [],
     before: NotificationConfig = deps.config()): ActionResult | undefined => {
     for (const provider of next.providers) {
-      if (!provider.enabled) continue;
-      const opening = !before.providers.find((entry) => entry.id === provider.id)?.enabled || explicitChannels.includes(provider.id);
+      // 目标不完整时无法绑定开启覆盖，仍要向用户报告缺少的启用条件。
+      const explicit = explicitChannels.includes(provider.id);
+      if (!provider.enabled && !explicit) continue;
+      const opening = explicit || !before.providers.find((entry) => entry.id === provider.id)?.enabled;
       const resumingEmail = provider.type === "email" && !before.enabled && next.enabled;
       if (!opening && !resumingEmail) continue;
       if (opening && forcedOff(deps)) return blocked("强制静默期间无法开启通知。");
@@ -297,7 +299,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
   };
 
   const applyPatch = (item: SettingItem, patch: SettingPatch): ActionResult => {
-    const next = applySettingPatch(deps.overlay(), item, patch);
+    const next = applySettingPatch(deps.overlay(), deps.declared(), patch);
     const checked = applyItem(deps.declared(), next, item.providerId);
     if (checked.problems.length) return failed(`未应用${item.label}。请检查配置。`, checked.problems.map((problem) => `${problem.path}: ${problem.message}`));
     const issue = checkActivation(checked.config,
@@ -327,8 +329,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
 
   const connectionKey = (id: string, sender?: string) => {
     const provider = deps.config().providers.find(entry => entry.id === id && entry.type === "email");
-    const from = sender ?? provider?.options.from;
-    return provider?.options.transport && from ? credentialId(resolveMailTarget({ ...provider.options, from })) : undefined;
+    return provider && mailTargetId({ ...provider.options, from: sender ?? provider.options.from });
   };
   const changedTarget = (): CredentialResult => {
     const message = "邮箱账号或服务器已变更，请重新连接。";
@@ -534,7 +535,12 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
       const result = deleteUserDefault(deps.agentDir(), itemRemovals(item, deps.config(), deps.overlay()), (base) => {
         const checked = applyItem(base, next, item.providerId);
         if (checked.problems.length) return checked.problems;
-        issue = checkActivation(checked.config, [], before);
+        // 自定义邮箱删除 enabled 后默认开启。不能只检查会话中的账号，却在磁盘开启另一个账号。
+        if (item.providerId && !item.providerOptionPath && item.read(base) === true && item.read(checked.config) === false) {
+          issue = blocked("默认邮箱账号与当前授权目标不同，请先核对并保存账号。", "email");
+        } else {
+          issue = checkActivation(checked.config, [], before);
+        }
         return issue ? [{ path: item.userPath, message: issue.message }] : [];
       });
       if (issue) return issue;

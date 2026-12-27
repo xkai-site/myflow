@@ -132,7 +132,26 @@ await step("S1 overlay 形状防御：空 overlay 与非法条目", () => {
     patch: {},
     providers: { b: true },
     providerOptions: {},
-  }, "非对象 patch 归一为空，providers 只保留布尔值");
+  }, "非对象 patch 归一为空，字符串不能当作渠道开关");
+});
+
+await step("历史会话只拒绝无法核实的邮箱开启，保留关闭、非邮箱开关和其他设置", () => {
+  const base = config.defaultConfig();
+  const email = base.providers.find(provider => provider.id === "email");
+  email.enabled = true;
+  email.options.from = "sender@qq.com";
+  email.options.to = ["reader@example.org"];
+  base.providers.find(provider => provider.id === "terminal").enabled = false;
+  for (const gate of [true, false, { mailTarget: "invalid" }]) {
+    const restored = settingState.overlayFromEntry({ patch: { content: { mode: "full" } }, providers: { email: gate, terminal: true } });
+    const applied = settingState.applyOverlay(base, restored);
+    assert.equal(applied.config.providers.find(provider => provider.id === "email").enabled, false);
+    assert.equal(applied.config.providers.find(provider => provider.id === "terminal").enabled, true);
+    assert.equal(applied.config.content.mode, "full");
+    assert.deepEqual(applied.problems, []);
+    if (gate === true) assert.match(applied.warnings[0].message, /重新开启/);
+  }
+  assert.equal(email.enabled, true, "不得改写默认声明");
 });
 
 await step("S2 hasUserDefault / userDefaultValue：按路径存在性判断，不靠与出厂默认比较", () => {
@@ -350,7 +369,7 @@ await step("历史会话覆盖仅清理废弃内容字段，保留明确选择�
   assert.equal(settingState.applyOverlay(config.defaultConfig(), overlay).config.content.mode, "brief");
 
   const item = itemOf("content.mode");
-  const updated = settingState.applySettingPatch(overlay, item, item.patch("full"));
+  const updated = settingState.applySettingPatch(overlay, config.defaultConfig(), item.patch("full"));
   const saved = settingState.overlayEntryData("s", updated, 1);
   assert.deepEqual(saved.patch, { ...overlay.patch, content: { mode: "full" } });
   assert.deepEqual(settingState.overlayFromEntry(saved), updated);
@@ -409,7 +428,7 @@ await step("S14 复合项保存有效混合状态，不统一、不泄漏其他�
   assert.equal(item.read(current), "mixed");
   const saved = settingState.settingUserFilePatch({}, current, settingState.settingSnapshot(item, current));
   assert.deepEqual(saved, { rules: { runFailed: { enabled: true }, compactFailed: { enabled: false } } });
-  const next = settingState.applySettingPatch(settingState.emptyOverlay(), item, item.patch(false));
+  const next = settingState.applySettingPatch(settingState.emptyOverlay(), current, item.patch(false));
   assert.equal(settingState.applyOverlay(current, next).config.rules.runFailed.enabled, false);
   assert.equal(settingState.clearItemOverride(next, item).patch.rules, undefined);
 });
@@ -417,12 +436,12 @@ await step("S14 复合项保存有效混合状态，不统一、不泄漏其他�
 await step("S15 接收多选只修改路由，保存和恢复不改变独立渠道开关", () => {
   const current = config.defaultConfig();
   const item = itemOf("channels");
-  let overlay = settingState.applySettingPatch(settingState.emptyOverlay(), item, item.patch(["terminal", "email"]));
+  let overlay = settingState.applySettingPatch(settingState.emptyOverlay(), current, item.patch(["terminal", "email"]));
   let effective = settingState.applyOverlay(current, overlay).config;
   assert.equal(effective.providers.find((p) => p.id === "email").enabled, false);
   assert.deepEqual(effective.channels, ["terminal", "email"]);
   assert.equal(effective.rules.runFailed.channels, "inherit");
-  overlay = settingState.applySettingPatch(overlay, itemOf("provider:email"), itemOf("provider:email").patch(false));
+  overlay = settingState.applySettingPatch(overlay, effective, itemOf("provider:email").patch(false));
   const restored = settingState.clearItemOverride(overlay, item);
   assert.equal(restored.providers.email, false, "专业页显式禁用归属于自身");
   assert.equal(restored.patch.channels, undefined);
@@ -438,7 +457,7 @@ await step("S15 接收多选只修改路由，保存和恢复不改变独立渠�
 
 await step("S16 显式归一只修改六个 channels；旧元数据不猜测归属", () => {
   const item = itemOf("routes.unify");
-  const overlay = settingState.applySettingPatch({ ...settingState.emptyOverlay(), patch: { rules: { runFailed: { enabled: false, level: "warning", channels: [] } } } }, item, item.patch("inherit"));
+  const overlay = settingState.applySettingPatch({ ...settingState.emptyOverlay(), patch: { rules: { runFailed: { enabled: false, level: "warning", channels: [] } } } }, config.defaultConfig(), item.patch("inherit"));
   assert.equal(overlay.patch.rules.runFailed.enabled, false);
   assert.equal(overlay.patch.rules.runFailed.level, "warning");
   assert.equal(Object.keys(overlay.patch.rules).length, 6);
@@ -456,7 +475,7 @@ await step("S17 邮箱批量补丁只写已审查叶字段，不快照无关渠�
   const find = (id) => items.find((item) => item.id === id);
   let overlay = settingState.emptyOverlay();
   for (const [id, value] of [["channels", ["terminal", "email"]], ["provider:email:from", "fake@qq.com"], ["provider:terminal", false], ["provider:debug", false]]) {
-    overlay = settingState.applySettingPatch(overlay, find(id), find(id).patch(value));
+    overlay = settingState.applySettingPatch(overlay, base, find(id).patch(value));
   }
   const current = settingState.applyOverlay(base, overlay).config;
   const pending = uiModel.pendingSettings(current, raw, (item) => settingState.sessionOverrideValue(overlay, item), "email");
