@@ -194,10 +194,16 @@ async function waitForProbeEvent(host, ev, timeoutMs = 3000) {
 // the quiet interval. Wait for this run's receipts where the test asserts external IO.
 async function promptForReceipts(host, count) {
   return host.during(async () => {
-    const before = deliveries(readJsonl(host.pluginFile)).length;
+    const before = readJsonl(host.pluginFile).length;
     await host.session.prompt("offline delivery");
+    const records = () => readJsonl(host.pluginFile).slice(before);
+    // 预期静默却发生了提交时，等独立 Worker 完成，再检查 SMTP 并撤销测试环境。
+    if (count === 0) {
+      await host.drain();
+      count = records().find(row => row.event === "submit")?.channels.length ?? 0;
+    }
     const deadline = Date.now() + 5000;
-    while (deliveries(readJsonl(host.pluginFile)).length < before + count && Date.now() < deadline) await sleep(25);
+    while (deliveries(records()).length < count && Date.now() < deadline) await sleep(25);
   });
 }
 
@@ -1685,21 +1691,34 @@ async function withSessionMail(label, exercise) {
         await host.during(() => host.sessionRuntime.newSession());
         await host.during(() => host.sessionRuntime.switchSession(file));
       };
-      const run = async (transport, enabled, recipient = "reader@example.org", id = "email") => {
+      const complete = async (transport, count) => {
         await host.useModel("probe-fake", "fake-model");
-        const before = capture.messages().length;
         const account = target(transport);
         const accounts = { [from]: { ...account, environment: credentialEnv(account) } };
-        const result = await withEnv({ NOTIFY_TEST_TARGET: JSON.stringify(account), NOTIFY_TEST_ACCOUNTS: JSON.stringify(accounts) },
-          () => promptForReceipts(host, 2));
+        return withEnv({ NOTIFY_TEST_TARGET: JSON.stringify(account), NOTIFY_TEST_ACCOUNTS: JSON.stringify(accounts) },
+          () => promptForReceipts(host, count));
+      };
+      const run = async (transport, enabled, recipient = "reader@example.org", id = "email") => {
+        const before = capture.messages().length;
+        const result = await complete(transport, 2);
         const receipt = result.deliveries.find(row => row.providerId === id);
         assert.ok(result.deliveries.some(row => row.providerId === "terminal" && row.ok));
-        assert.deepEqual(capture.messages().slice(before).map(row => row.to), enabled ? [recipient] : [], account.host);
+        assert.deepEqual(capture.messages().slice(before).map(row => row.to), enabled ? [recipient] : [], target(transport).host);
         assert.deepEqual([receipt.ok, receipt.skipped, receipt.attempts], enabled ? [true, false, 1] : [false, true, 0]);
         if (!enabled) assert.match(receipt.error, /已关闭/);
       };
+      const runSilent = async transport => {
+        const before = capture.messages().length;
+        const result = await complete(transport, 0);
+        assert.ok(result.probe.some(row => row.ev === "assistant_stop" && row.stopReason === "stop"));
+        assert.ok(result.probe.some(row => row.ev === "settled_exit"));
+        assert.deepEqual(capture.messages().slice(before).map(row => row.to), []);
+        assert.deepEqual(result.deliveries, []);
+        assert.equal(result.notifies, 0);
+        assert.ok(!result.plugin.some(row => row.event === "submit"));
+      };
       try {
-        await exercise({ host, relay, preset, defaults, run, drive, toggle, resume });
+        await exercise({ host, relay, preset, defaults, run, runSilent, drive, toggle, resume });
       } finally { await host.dispose(); }
     });
   } finally { capture.restore(); }
@@ -1760,6 +1779,33 @@ await step("最新快照含凭据字段时保留关闭，不复活上一份已�
     const status = await statusViaUi(host);
     assert.match(status, /快照/);
     assert.doesNotMatch(status + fs.readFileSync(host.pluginFile, "utf8"), /fixture-do-not-echo/);
+  }));
+
+await step("历史失败规则损坏不妨碍关闭通知总开关，重读和恢复后仍静默并保留诊断", () =>
+  withSessionMail("mail-invalid-rule", async ({ host, relay, defaults, run, runSilent, drive, resume }) => {
+    const raw = defaults(relay, true);
+    host.writeUserConfig(raw);
+    await reloadViaUi(host);
+    await run(relay, true);
+    const file = host.session.sessionFile;
+    host.session.sessionManager.appendCustomEntry("notify-session-overlay", {
+      sessionId: host.session.sessionId, patch: { rules: { runFailed: { channels: null } } }, providers: {}, providerOptions: {},
+    });
+    await resume(file);
+    assert.match(await statusViaUi(host), /rules\.runFailed\.channels/);
+    await run(relay, true);
+    await drive({ row: "通知总开关" }, K.enter);
+    await runSilent(relay);
+    assert.doesNotMatch(host.driver.lastLines.join("\n"), /未应用通知总开关/);
+    await reloadViaUi(host);
+    await runSilent(relay);
+    await resume(file);
+    await runSilent(relay);
+    assert.match(await statusViaUi(host), /rules\.runFailed\.channels/);
+    await drive({ row: "通知总开关" }, K.enter);
+    assert.match(host.driver.lastLines.join("\n"), /未应用通知总开关/, "重新开启仍须通过配置校验");
+    await runSilent(relay);
+    assert.deepEqual(host.readUserConfigRaw(), raw);
   }));
 
 await step("局部选项校验失败不恢复默认投递；有效的会话授权仍按会话收件人发送", () =>

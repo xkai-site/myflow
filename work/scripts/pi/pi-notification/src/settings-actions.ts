@@ -305,7 +305,11 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
   const applyPatch = (item: SettingItem, patch: SettingPatch): ActionResult => {
     const next = applySettingPatch(deps.overlay(), deps.declared(), patch);
     const checked = applyItem(deps.declared(), next, item.providerId);
-    if (checked.problems.length) return failed(`未应用${item.label}。请检查配置。`, checked.problems.map((problem) => `${problem.path}: ${problem.message}`));
+    // 仅关闭总开关不会新增外发权限。其他字段的旧错误仍由配置合成层隔离并报告。
+    const closing = patch.kind === "path" && patch.path === "enabled" && patch.value === false;
+    if (!closing && checked.problems.length) {
+      return failed(`未应用${item.label}。请检查配置。`, checked.problems.map((problem) => `${problem.path}: ${problem.message}`));
+    }
     const issue = checkActivation(checked.config,
       patchOperations(patch).flatMap((op) => op.kind === "providers" && op.value ? [op.id] : []), deps.declared());
     if (issue) return issue;
