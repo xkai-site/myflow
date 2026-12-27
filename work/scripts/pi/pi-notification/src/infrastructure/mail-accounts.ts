@@ -38,7 +38,7 @@ function legacyOwner(claim?: string): string | undefined {
 
 /** 优先绑定用户文件里的旧 QQ 账号（包括暂时关闭的渠道），不让会话覆盖或数组顺序抢占旧凭据。 */
 export function reserveLegacyAccount(providers: readonly ProviderConfig[]): string | undefined {
-  const accounts = providers.filter(entry => entry.type === "email" && entry.options.from)
+  const accounts = providers.filter(entry => entry.type === "email" && entry.options.transport && entry.options.from)
     .map(entry => ({ id: entry.id, target: resolveMailTarget(entry.options) }))
     .filter(entry => legacyTarget(entry.target));
   const primary = accounts.find(entry => entry.id === "email") ?? accounts[0];

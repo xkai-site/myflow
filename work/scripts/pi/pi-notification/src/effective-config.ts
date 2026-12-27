@@ -11,7 +11,7 @@ export function effectiveConfig(disk: ConfigLoadResult, overlay: SessionOverlay,
   const warnings = [...disk.warnings, ...problems];
   const providers = declared.providers.map(provider => {
     if (!activatingEmail(current, declared, provider)) return provider;
-    const issue = emailActivationIssue(declared, status(provider), provider.id);
+    const issue = emailActivationIssue(declared, () => status(provider), provider.id);
     if (!issue) return provider;
     warnings.push({ path: `providers.${provider.id}.enabled`, message: `邮箱未开启：${issue}` });
     return { ...provider, enabled: false };

@@ -49,8 +49,8 @@ export function createDeliveryChannels(
     channels = new Map();
     for (const provider of source ?? []) {
       const current = previous.get(provider.id);
-      // 配置合并通常生成全新对象。按声明值决定是否沿用实例及其熔断状态。
-      const channel = current && isDeepStrictEqual(current.definition, provider)
+      // 等价声明保留正常实例和熔断状态；降级占位符可能因环境恢复而重新可用。
+      const channel = current && !current.notifier?.skipped && isDeepStrictEqual(current.definition, provider)
         ? current
         : { definition: structuredClone(provider), lifetime: new AbortController() };
       channels.set(provider.id, channel);

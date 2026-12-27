@@ -677,11 +677,24 @@ try {
     }
     assert.equal(vault.size, 2);
     row(h, "保存为默认设置", true);
+    assert.match(h.frame().join("\n"), /统一接收选择：本机通知、backup/);
+    assert.doesNotMatch(h.frame().join("\n"), /work/);
     confirm(h);
     assert.ok(!h.raw().providers.some((p) => p.id === "work"), "保存邮箱页不夹带另一账号");
     const saved = h.raw().providers.find((p) => p.id === "backup");
     assert.equal(saved.options.transport.profile, "163");
     assert.equal(saved.options.from, "backup@163.com");
+    assert.equal(saved.enabled, true);
+    assert.deepEqual(h.raw().channels, ["terminal", "backup"]);
+    assert.deepEqual(h.host.config().channels, ["terminal", "work", "backup"], "局部保存不改变会话路由");
+    const fresh = harness(h.raw(), { realActions: true, credentialsFor });
+    assert.ok(fresh.host.configureEmail("work", saved.options.transport, true).ok);
+    for (const [field, value] of [["from", "work@163.com"], ["to", ["new@example.org"]]]) {
+      const item = settings.buildSettingItems(fresh.host.config()).find(entry => entry.id === `provider:work:${field}`);
+      assert.ok(fresh.host.setValue(item, value).ok);
+    }
+    assert.deepEqual(fresh.host.channelActivation("work"), { kind: "ready", addUnified: true });
+    assert.equal(fresh.host.enableChannel("work").ok, false, "同名新账号仍须确认加入路由");
     assert.doesNotMatch(JSON.stringify(h.raw()), /fake-only/);
     row(h, "断开连接", true);
     assert.doesNotMatch(h.frame().join(""), /QQ/);

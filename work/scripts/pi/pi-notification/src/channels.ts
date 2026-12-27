@@ -6,9 +6,11 @@ import type { CredentialStatus } from "./mail/credentials.ts";
 import type { NotificationConfig } from "./types.ts";
 
 type Provider = NotificationConfig["providers"][number];
-export type EmailRequirement = "from" | "to" | "credential";
+export type EmailRequirement = "transport" | "from" | "to" | "credential";
 export function emailRequirement(provider: Provider | undefined, hasCredential: boolean): EmailRequirement | undefined {
-  return !provider?.options.from
+  return provider && !provider.options.transport
+    ? "transport"
+    : !provider?.options.from
     ? "from"
     : !Array.isArray(provider.options.to) || !provider.options.to.length
     ? "to"
@@ -17,12 +19,16 @@ export function emailRequirement(provider: Provider | undefined, hasCredential: 
     : undefined;
 }
 /** Shared preflight for every explicit email enable operation. */
-export function emailActivationIssue(config: NotificationConfig, credential: CredentialStatus, id = "email"): string | undefined {
+export function emailActivationIssue(config: NotificationConfig, credential: () => CredentialStatus, id = "email"): string | undefined {
   const provider = config.providers.find(entry => entry.id === id && entry.type === "email");
-  const missing = emailRequirement(provider, credential.state === "configured");
+  const missing = emailRequirement(provider, true);
+  if (missing === "transport") return "请先选择邮件服务商（缺少 transport）。";
   if (missing === "from") return "请填写发件邮箱地址。";
   if (missing === "to") return "请填写收件邮箱地址。";
-  return channelProblem(provider!) ?? (missing ? credential.message : undefined);
+  const problem = channelProblem(provider!);
+  if (problem) return problem;
+  const status = credential();
+  return status.state === "configured" ? undefined : status.message;
 }
 
 export function activatingEmail(current: NotificationConfig, next: NotificationConfig, provider: Provider): boolean {
@@ -48,6 +54,8 @@ export function emailReadiness(config: NotificationConfig, credential: Credentia
   const missing = emailRequirement(provider, hasCredential);
   const label = !provider
     ? "未配置"
+    : missing === "transport"
+    ? "未选择邮件服务商"
     : missing === "from"
     ? "缺发件地址"
     : missing === "to"
@@ -75,7 +83,7 @@ export function emailTestBlockReason(config: NotificationConfig, credential: () 
   if (!config.enabled) return "通知总开关已关闭，请先开启通知。";
   const provider = config.providers.find(entry => entry.id === id && entry.type === "email");
   if (!provider?.enabled) return "请先开启邮箱通知。";
-  return emailActivationIssue(config, credential(), id);
+  return emailActivationIssue(config, credential, id);
 }
 
 function availability(config: NotificationConfig, id: string, hasCredential: boolean, terminalIssue?: string, issues: readonly string[] = []) {
@@ -99,7 +107,7 @@ export function channelState(
 ): string {
   const labels = {
     missing: "未配置", disabled: "关闭", noop: "不发送", unavailable: "开启（不可用）",
-    from: "开启（缺发件地址）", to: "开启（缺收件地址）", credential: "开启（授权码不可用）",
+    transport: "开启（未选择邮件服务商）", from: "开启（缺发件地址）", to: "开启（缺收件地址）", credential: "开启（授权码不可用）",
     ready: "开启", unused: "开启（未使用）",
   };
   return labels[availability(config, id, hasCredential, terminalIssue, channelIssues)];
@@ -159,7 +167,7 @@ export function channelActivation(
   if (!provider || channelIssues.includes(id))
     return { kind: "blocked", message: "此接收方式暂不可用。请查看配置详情。" };
   const missing = provider.type === "email" ? emailRequirement(provider, hasCredential) : undefined;
-  if (missing === "from" || missing === "to") return { kind: "email", field: missing };
+  if (missing && missing !== "credential") return { kind: "email", field: missing };
   const problem = channelProblem(provider);
   if (problem) return { kind: "blocked", message: "此接收方式暂不可用。请查看配置详情。" };
   if (missing) return { kind: "email", field: missing };

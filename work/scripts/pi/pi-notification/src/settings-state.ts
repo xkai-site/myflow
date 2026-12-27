@@ -1,5 +1,5 @@
 /** Session snapshots and sparse default transactions. No presentation, IO or host context. */
-import { containsCredentialKey, defaultConfig, mergeConfig, stripLegacyContent, type ConfigProblem } from "./config.ts";
+import { containsCredentialKey, defaultConfig, guardMailTarget, mergeConfig, stripLegacyContent, type ConfigProblem } from "./config.ts";
 import {
   getPathValue,
   hasPath,
@@ -9,6 +9,7 @@ import {
   setPatchPath,
   type ConfigPatch,
 } from "./patch.ts";
+import { sameMailTarget } from "./mail/identity.ts";
 import type { NotificationConfig } from "./types.ts";
 import type { SettingItem, SettingPatch, SettingValue, SimpleSettingPatch } from "./settings.ts";
 
@@ -253,7 +254,11 @@ export function providerOptionUserFilePatch(
 export function settingUserFilePatch(raw: unknown, config: NotificationConfig, patch: SettingPatch): ConfigPatch {
   let sparse: ConfigPatch = isPlainObject(raw) ? structuredClone(raw) : {};
   let result: ConfigPatch = {};
+  const targets = new Set<string>();
   for (const operation of patchOperations(patch)) {
+    if (operation.kind === "providerOption" && (operation.optionPath === "from" || operation.optionPath === "transport")) {
+      targets.add(operation.id);
+    }
     const provider =
       operation.kind !== "path" ? config.providers.find((entry) => entry.id === operation.id) : undefined;
     const single =
@@ -271,8 +276,31 @@ export function settingUserFilePatch(raw: unknown, config: NotificationConfig, p
     sparse = mergePatch(sparse, single);
     result = mergePatch(result, single);
   }
+  for (const id of targets) guardMailTarget(raw, result, id, config.providers.find(provider => provider.id === id));
   return result;
 }
+
+/** 只校验本次写入的新增路由；旧文件里的未知 ID 仍可保留或移除。 */
+export function validateSettingsSave(raw: ConfigPatch, saved: NotificationConfig, current: NotificationConfig, patch: SettingPatch): ConfigProblem[] {
+  for (const op of patchOperations(patch)) {
+    if (op.kind === "providers" && op.value) {
+      const provider = saved.providers.find(entry => entry.id === op.id);
+      const active = current.providers.find(entry => entry.id === op.id);
+      if (provider?.type === "email" && provider.options.from && provider.options.transport && active && !sameMailTarget(active.options, provider.options)) {
+        return [{ path: `providers.${op.id}`, message: "默认邮箱账号与当前授权目标不同，请先保存账号或在邮箱页一起保存。" }];
+      }
+    }
+    if (op.kind === "path" && (op.path === "channels" || op.path.endsWith(".channels")) && Array.isArray(op.value)) {
+      const previous = getPathValue(raw, op.path);
+      for (const id of op.value) {
+        if (saved.providers.some(provider => provider.id === id) || (Array.isArray(previous) && previous.includes(id))) continue;
+        return [{ path: op.path, message: `请先保存渠道 ${id}，或在首页一起保存。` }];
+      }
+    }
+  }
+  return [];
+}
+
 /** Drop only this item's override, pruning empty ancestors and retaining independent gates. */
 export function clearItemOverride(overlay: SessionOverlay, item: SettingItem): SessionOverlay {
   const next = structuredClone(overlay);

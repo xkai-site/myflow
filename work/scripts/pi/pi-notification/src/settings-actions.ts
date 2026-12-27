@@ -20,10 +20,10 @@ import { createMailCredentials, QQ_MAIL_URL, QQ_AUTH_HELP_URL, credentialModeLab
 import { createDefaultTerminalIo, selectTerminalChannel } from "./providers/terminal.ts";
 import { evaluateRunOutcome } from "./rules.ts";
 import { channelProblem } from "./providers/catalog.ts";
-import { mailProfiles, parseMailTransport, resolveMailTarget, type MailTarget } from "./mail/profiles.ts";
-import { credentialEnv, credentialId } from "./mail/identity.ts";
+import { mailProfiles, resolveMailTarget, type MailTarget } from "./mail/profiles.ts";
+import { credentialEnv, credentialId, sameMailTarget } from "./mail/identity.ts";
 import { buildSettingItems, channelLabel, type SettingItem, type SettingPatch, type SettingValue } from "./settings.ts";
-import { validMailboxId, patchOperations, applyOverlay, applySettingPatch, settingSnapshot, settingUserFilePatch, itemRemovals, builtinDefaultValue, clearItemOverride, sessionOverrideValue, pendingPatch, type SessionOverlay } from "./settings-state.ts";
+import { validMailboxId, validateSettingsSave, patchOperations, applyOverlay, applySettingPatch, settingSnapshot, settingUserFilePatch, itemRemovals, builtinDefaultValue, clearItemOverride, sessionOverrideValue, pendingPatch, type SessionOverlay } from "./settings-state.ts";
 import { emailActivationIssue, channelActivation, controlStatus, emailReadiness, emailRequirement, emailTestBlockReason, type ChannelActivation } from "./channels.ts";
 import type { ApiSnapshot, Logger, NotificationConfig, NotificationService, RunOutcome, RunSummary, TestProgress } from "./types.ts";
 
@@ -130,6 +130,7 @@ const unbound = createMailCredentials({
 
 function account(deps: SettingsDeps, config: NotificationConfig, id = "email", sender?: string): MailCredentials {
   const provider = config.providers.find(entry => entry.id === id && entry.type === "email");
+  if (provider && !provider.options.transport) return unbound;
   if (!provider || !deps.credentialsFor) return deps.credentials;
   const from = sender ?? provider.options.from;
   if (!from) return id === "email" && (provider.options.transport as { profile: string }).profile === "qq" ? deps.credentials : unbound;
@@ -256,7 +257,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
   };
 
   const credentials = (id = "email", sender?: string) => account(deps, deps.config(), id, sender);
-  const emailActivationMessage = (id: string, config = deps.config()) => emailActivationIssue(config, account(deps, config, id).status(), id) ?? "请先完成邮箱配置。";
+  const emailActivationMessage = (id: string, config = deps.config()) => emailActivationIssue(config, () => account(deps, config, id).status(), id) ?? "请先完成邮箱配置。";
   const activation = (config: NotificationConfig, id: string) => channelActivation(config, id, credentialAvailable(deps, config, id));
   /** The current declaration on one baseline: re-applying the overlay undoes runtime-only
    * downgrades, so “before” and “after” describe what the user declared, not what the host allows. */
@@ -280,9 +281,24 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
   };
   const fromDisk = (overlay = deps.overlay()) => applyOverlay(loadConfig({ agentDir: deps.agentDir() }).config, overlay).config;
 
+  // 编辑、使用默认值和恢复内置值都可能改变授权身份。只关闭这次操作涉及的邮箱。
+  const applyItem = (base: NotificationConfig, next: SessionOverlay, id?: string) => {
+    const checked = applyOverlay(base, next);
+    if (!id || checked.problems.length) return checked;
+    const before = deps.declared().providers.find(provider => provider.id === id);
+    const after = checked.config.providers.find(provider => provider.id === id);
+    if (before?.type === "email" && after?.type === "email" && !sameMailTarget(before.options, after.options)) {
+      next.providers[id] = false;
+      // 空覆盖可能直接返回磁盘基线，不可就地修改。
+      const providers = checked.config.providers.map(provider => provider === after ? { ...after, enabled: false } : provider);
+      return { ...checked, config: { ...checked.config, providers } };
+    }
+    return checked;
+  };
+
   const applyPatch = (item: SettingItem, patch: SettingPatch): ActionResult => {
     const next = applySettingPatch(deps.overlay(), item, patch);
-    const checked = applyOverlay(deps.declared(), next);
+    const checked = applyItem(deps.declared(), next, item.providerId);
     if (checked.problems.length) return failed(`未应用${item.label}。请检查配置。`, checked.problems.map((problem) => `${problem.path}: ${problem.message}`));
     const issue = checkActivation(checked.config,
       patchOperations(patch).flatMap((op) => op.kind === "providers" && op.value ? [op.id] : []), deps.declared());
@@ -290,6 +306,10 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
     deps.setOverlay(next);
     return { ok: true, message: "" };
   };
+
+  const savePatch = (current: NotificationConfig, patch: SettingPatch) => writeUserDefault(deps.agentDir(),
+    raw => settingUserFilePatch(raw, current, patch),
+    (saved, raw) => validateSettingsSave(raw, saved, current, patch));
 
   const sendTest = (channels: string[], onProgress?: (progress: TestProgress) => void) => {
     if (forcedOff(deps)) return blocked(testBlockMessage("silenced"));
@@ -308,7 +328,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
   const connectionKey = (id: string, sender?: string) => {
     const provider = deps.config().providers.find(entry => entry.id === id && entry.type === "email");
     const from = sender ?? provider?.options.from;
-    return provider && from ? credentialId(resolveMailTarget({ ...provider.options, from })) : undefined;
+    return provider?.options.transport && from ? credentialId(resolveMailTarget({ ...provider.options, from })) : undefined;
   };
   const changedTarget = (): CredentialResult => {
     const message = "邮箱账号或服务器已变更，请重新连接。";
@@ -363,8 +383,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
         return blocked("强制静默期间不能保存通知总开关。");
       }
       const current = deps.config();
-      const patch = settingSnapshot(item, current);
-      const result = writeUserDefault(deps.agentDir(), (raw) => settingUserFilePatch(raw, current, patch));
+      const result = savePatch(current, settingSnapshot(item, current));
       if (!result.ok) {
         const problems = result.problems.map((problem) => sanitizeError(`${problem.path}: ${problem.message}`));
         deps.log.record({ event: "notify_default_write_failed", item: item.id, problems });
@@ -381,8 +400,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
         return blocked("强制静默期间不能保存通知总开关或开启接收方式。");
       }
       const current = deps.config();
-      const patch = pendingPatch(items, current);
-      const result = writeUserDefault(deps.agentDir(), (raw) => settingUserFilePatch(raw, current, patch));
+      const result = savePatch(current, pendingPatch(items, current));
       if (!result.ok) {
         deps.log.record({ event: "notify_defaults_write_failed", items: items.map((item) => item.id), problems: result.problems.map((problem) => sanitizeError(`${problem.path}: ${problem.message}`)) });
         return failed("保存失败：默认设置未改动，当前对话修改仍保留。请查看详情后重试。", result.problems.map((problem) => `${problem.path}: ${problem.message}`));
@@ -396,14 +414,13 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
       const existing = deps.config().providers.find(provider => provider.id === id);
       if (create && (!validMailboxId(id) || existing)) return blocked("请输入未使用的渠道 ID：以字母开头，限 64 位字母、数字、下划线和连字符。");
       if (!create && existing?.type !== "email") return blocked("邮箱渠道已变更，请重新打开设置。");
-      const parsed = parseMailTransport(transport);
-      if ("issue" in parsed) return blocked(parsed.issue);
       const next = structuredClone(deps.overlay());
-      if (create) next.mailboxes = [...(next.mailboxes ?? []), id];
+      if (create) {
+        next.mailboxes = [...(next.mailboxes ?? []), id];
+        next.providers[id] = false;
+      }
       next.providerOptions[id] = { ...next.providerOptions[id], transport };
-      // A changed target must be connected and explicitly enabled again.
-      next.providers[id] = false;
-      const checked = applyOverlay(deps.declared(), next);
+      const checked = applyItem(deps.declared(), next, id);
       if (checked.problems.length) return blocked(checked.problems[0].message);
       deps.setOverlay(next);
       return { ok: true, message: "已设置邮件服务商，请确认账号和授权后开启。" };
@@ -422,7 +439,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
     },
     credentialEnvironment(id) {
       const provider = deps.config().providers.find(entry => entry.type === "email" && entry.id === id);
-      return provider?.options.from ? credentialEnv(resolveMailTarget(provider.options)) : undefined;
+      return provider?.options.transport && provider.options.from ? credentialEnv(resolveMailTarget(provider.options)) : undefined;
     },
     localCredentialState: (id) => credentials(id).localStatus(),
     prepareCredentialSave(id = "email", sender) {
@@ -495,7 +512,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
     followUserDefault(item) {
       const next = clearItemOverride(deps.overlay(), item);
       const load = loadConfig({ agentDir: deps.agentDir() });
-      const checked = applyOverlay(load.config, next);
+      const checked = applyItem(load.config, next, item.providerId);
       const problems = [...load.errors, ...checked.problems];
       if (problems.length) return failed(`未恢复${item.label}。当前对话修改仍保留。`, problems.map((problem) => `${problem.path}: ${problem.message}`));
       const issue = checkActivation(checked.config, [], declaredOn(load.config));
@@ -515,7 +532,7 @@ export function createSettingsHost(deps: SettingsDeps): SettingsHost {
       let issue: ActionResult | undefined;
       // Validate the actual post-removal defaults inside the file transaction, before either layer changes.
       const result = deleteUserDefault(deps.agentDir(), itemRemovals(item, deps.config(), deps.overlay()), (base) => {
-        const checked = applyOverlay(base, next);
+        const checked = applyItem(base, next, item.providerId);
         if (checked.problems.length) return checked.problems;
         issue = checkActivation(checked.config, [], before);
         return issue ? [{ path: item.userPath, message: issue.message }] : [];

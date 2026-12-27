@@ -390,7 +390,7 @@ export class NotifySettingsComponent {
       if (item) rows.push({ key: `item:${id}`, kind: "field", item, label: item.label });
     };
     const gate = this.itemById(`provider:${this.emailId}`)!;
-    if (credential.state === "configured" || this.profile().id !== "qq" || this.emailId !== "email") {
+    if (credential.state === "configured" || this.profile()?.id !== "qq" || this.emailId !== "email") {
       addField(`${gate.id}:from`);
       addField(`${gate.id}:to`);
     }
@@ -408,7 +408,7 @@ export class NotifySettingsComponent {
       }
     } else if (setup.next === "connect") rows.push({ key: "action:emailConnect", kind: "action", action: "emailConnect" });
     if (this.pending("email").length) rows.push({ key: "action:save-email", kind: "action", action: "saveEmail" });
-    rows.push({ key: "action:emailAdvanced", kind: "action", action: "emailAdvanced" });
+    if (setup.next !== "transport") rows.push({ key: "action:emailAdvanced", kind: "action", action: "emailAdvanced" });
     addField(`${gate.id}:transport`);
     rows.push({ key: "action:emailAdd", kind: "action", action: "emailAdd" });
     const target = setup.next === "connect" ? "action:emailConnect" : setup.next === "enable" ? `item:${gate.id}`
@@ -630,7 +630,7 @@ export class NotifySettingsComponent {
       this.report({ ok: false, message: plan.issue.message });
       return;
     }
-    const connection = { title: first ? `连接 ${this.profile().label}` : "更新授权码", plan };
+    const connection = { title: first ? `连接 ${this.profile()!.label}` : "更新授权码", plan };
     const sender = this.itemById(`provider:${this.emailId}:from`);
     const address = first && sender ? String(this.value(sender) ?? "") : undefined;
     this.push({ kind: "secret", prompt: new SecretPrompt(), connection: { ...connection, initialSender: address }, enableAfter,
@@ -661,7 +661,7 @@ export class NotifySettingsComponent {
     const lines = [credential.message];
     if (credential.issue) lines.push(`原因：${credential.issue.code}；阶段：${credential.issue.stage}`);
     if (credential.source === "environment" || local) lines.push("本机副本不覆盖启动环境中的授权码。请在启动环境中更新后重启 Pi。");
-    else if (!credential.issue && this.profile().id === "qq" && this.emailId === "email") lines.push(SECURE_INJECTION_HELP);
+    else if (!credential.issue && this.profile()?.id === "qq" && this.emailId === "email") lines.push(SECURE_INJECTION_HELP);
     const environment = this.host.credentialEnvironment?.(this.emailId);
     if (environment) lines.push(`此账号专用注入变量：${environment}`);
     if ((local || credential.source !== "environment") && this.host.credentialStorage) {
@@ -733,7 +733,8 @@ export class NotifySettingsComponent {
     }
     if (plan.kind === "email") {
       const setup = emailSetup(this.host.config(), this.host.credentialState(id), id);
-      if (setup.next === "connect") this.openConnection(true, true);
+      if (setup.next === "transport") this.editTransport(this.itemById(`provider:${id}:transport`));
+      else if (setup.next === "connect") this.openConnection(true, true);
       else if (setup.next === "from" || setup.next === "to") this.openAddressInput(this.itemById(`provider:${id}:${setup.next}`)!, true);
       else this.report({ ok: false, message: setup.hint ?? setup.label, feedback: { kind: "blocked", next: "email" } });
       return;
@@ -956,6 +957,9 @@ export class NotifySettingsComponent {
       const fromUser = providerDefinitionSource(item, this.host.userRaw()) === "user";
       lines.push(`接收方式配置：${fromUser ? "自定义配置" : "内置默认"}`);
       lines.push("连接凭据不在此界面显示，保存开关不会修改连接配置。");
+      if (item.providerOptionPath === "from" || item.providerOptionPath === "transport") {
+        lines.push("更改授权目标后需重新开启邮箱，单项保存也不会沿用旧目标的开关。");
+      }
     }
     if (item.paths || item.destinations) lines.push(`影响范围：${this.host.itemScope(item).join("、")}`);
     if (item.destinations) lines.push(`自定义例外：${routingExceptions(this.host.config()).join("、") || "无"}；取消统一选择不会关闭例外使用的渠道。`);
@@ -1116,7 +1120,7 @@ export class NotifySettingsComponent {
       `当前值：${item.format(this.value(item))}`,
       `恢复后：${item.format(builtinDefaultValue(item))}；重置此项的默认设置和当前对话修改`,
       ...(item.providerId && !item.providerOptionPath ? [`适用规则：${channelRules(this.host.config(), item.providerId).join("、") || "无"}。接收选择不变。`] : []),
-      `影响范围：${this.host.itemScope(item).join("、")}；其他设置不变`,
+      `影响范围：${this.host.itemScope(item).join("、")}；${item.providerOptionPath === "from" || item.providerOptionPath === "transport" ? "授权目标改变时关闭此邮箱" : "其他设置不变"}`,
     ];
     return [...lines.flatMap((line) => wrapTextWithAnsi(line, width)), ...menuList(["取消", "确认恢复"], view.focus, width, 2, this.theme)];
   }
@@ -1175,7 +1179,7 @@ export class NotifySettingsComponent {
     const view = this.view;
     if (view.kind !== "secret") return [];
     if (view.sender) view.sender.focused = this.hasFocus && view.field === "sender";
-    const profile = this.profile();
+    const profile = this.profile()!;
     const transport = this.itemById(`provider:${this.emailId}:transport`)!.read(this.host.config()) as Record<string, string>;
     const help = profile.id === "qq" ? ["请在 QQ 邮箱中生成授权码。", `${QQ_MAIL_URL} ↗  Ctrl+O`,
       "设置 → 账号与安全 → 安全设置 → 生成授权码", "查看官方获取指引 ↗  Ctrl+G", ...(view.showHelp ? [QQ_AUTH_HELP_URL] : [])]
@@ -1215,7 +1219,7 @@ export class NotifySettingsComponent {
     const view = this.view;
     if (view.kind !== "secretConfirm") return [];
     return [...wrapTextWithAnsi("删除当前存储中的授权码，影响当前系统用户的所有 Pi 对话。", width),
-      ...wrapTextWithAnsi(`不撤销${this.profile().id === "qq" ? " QQ 端" : "服务商端"}授权，不修改开关或路由。${view.disconnect ? "" : "启动环境注入不变。"}`, width),
+      ...wrapTextWithAnsi(`不撤销${this.profile()?.id === "qq" ? " QQ 端" : "服务商端"}授权，不修改开关或路由。${view.disconnect ? "" : "启动环境注入不变。"}`, width),
       ...menuList(["取消", view.disconnect ? "确认断开" : "确认删除"], view.focus, width, 2, this.theme)];
   }
 
@@ -1268,7 +1272,7 @@ export class NotifySettingsComponent {
     if (row.kind === "action") {
       const scope = row.action === "saveAll" ? "all" : row.action === "saveEmail" ? "email" : undefined;
       const label = scope ? `${ACTION_LABELS[row.action]}  ${this.pending(scope).length} 项更改`
-        : row.action === "emailConnect" ? `连接 ${this.profile().label}` : ACTION_LABELS[row.action];
+        : row.action === "emailConnect" ? `连接 ${this.profile()!.label}` : ACTION_LABELS[row.action];
       return truncateToWidth(`${focus}${label}${mark}`, width);
     }
     if (row.kind === "text") {
@@ -1671,7 +1675,7 @@ export class NotifySettingsComponent {
   }
 
   private handleConnectionLink(data: string): boolean {
-    if (this.profile().id !== "qq") return false;
+    if (this.profile()?.id !== "qq") return false;
     const help = matchesKey(data, Key.ctrl("g"));
     if (!help && !matchesKey(data, Key.ctrl("o"))) return false;
     if (help && this.view.kind === "secret") {
@@ -1699,7 +1703,7 @@ export class NotifySettingsComponent {
         const parsed = this.itemById(`provider:${this.emailId}:from`)!.parseInput!(view.sender.getValue());
         if (!parsed.ok || !parsed.value) {
           view.field = "sender";
-          view.error = parsed.ok ? `请填写${this.profile().id === "qq" ? "发件 QQ 邮箱" : "发件邮箱"}。` : parsed.message;
+          view.error = parsed.ok ? `请填写${this.profile()?.id === "qq" ? "发件 QQ 邮箱" : "发件邮箱"}。` : parsed.message;
           this.invalidate();
           this.requestRender();
           return;

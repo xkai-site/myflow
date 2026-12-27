@@ -409,6 +409,70 @@ try {
     const terminal = harness({ providers: [{ id: "terminal", type: "terminal", enabled: false }] }, credentials);
     assert.equal(terminal.host.restoreBuiltinDefault(terminal.item("provider:terminal")).ok, true, "other channels do not read email credentials");
   });
+  step("授权身份变更关闭当前和默认开关，单项保存不夹带其他字段，重新确认仅适用于完整目标", () => {
+    const credentials = createQqCredentials({ check() {}, get: () => "fake-only", set() {}, delete() {} }, () => undefined);
+    const transport = { type: "smtp", profile: "custom", host: "smtp.example.org", port: 465, security: "tls", username: "bot" };
+    const options = { from: "a@example.org", to: ["reader@example.org"], transport };
+    const raw = { channels: ["work"], providers: [{ id: "work", type: "email", options }] };
+    for (const change of [{ from: "b@example.org" }, { host: "other.example.org" }, { port: 587 }, { security: "starttls" }, { username: "other" }]) {
+      const h = harness(raw, credentials);
+      const field = h.item(change.from ? "provider:work:from" : "provider:work:transport");
+      const changed = change.from ? change : { transport: { ...transport, ...change } };
+      assert.ok(h.host.setValue(h.item("provider:work:to"), ["other@example.org"]).ok);
+      assert.ok(h.host.emailDeclaredEnabled("work"));
+      const edit = change.from ? h.host.setValue(field, change.from) : h.host.configureEmail("work", changed.transport, false);
+      assert.ok(edit.ok);
+      assert.equal(h.host.emailDeclaredEnabled("work"), false);
+      assert.ok(h.host.saveDefault(field).ok);
+      assert.deepEqual(h.host.userRaw().providers, [{ ...raw.providers[0], enabled: false, options: { ...options, ...changed } }]);
+      assert.equal(harness(h.host.userRaw(), credentials).host.emailDeclaredEnabled("work"), false);
+    }
+    const h = harness(raw, credentials);
+    assert.ok(h.host.configureEmail("work", { ...transport, host: "SMTP.EXAMPLE.ORG" }, false).ok);
+    assert.ok(h.host.emailDeclaredEnabled("work"), "仅规范化主机名不改变身份");
+    const sender = h.item("provider:work:from");
+    const server = h.item("provider:work:transport");
+    assert.ok(h.host.setValue(sender, "b@example.org").ok);
+    assert.ok(h.host.configureEmail("work", { ...transport, username: "other" }, false).ok);
+    assert.ok(h.host.enableChannel("work").ok);
+    assert.ok(h.host.saveDefault(server).ok);
+    assert.equal(h.host.userRaw().providers[0].enabled, false, "磁盘上的混合目标未经确认");
+    assert.equal(h.host.saveDefault(h.item("provider:work")).ok, false, "只保存开关不能启用混合目标");
+    assert.equal(h.host.userRaw().providers[0].enabled, false);
+    assert.ok(h.host.saveChanges([h.item("provider:work"), sender]).ok);
+    assert.ok(harness(h.host.userRaw(), credentials).host.emailDeclaredEnabled("work"));
+  });
+  step("恢复默认发件人或内置服务商不能沿用另一目标的启用确认", () => {
+    const options = { from: "a@example.org", to: ["reader@example.org"], transport: { type: "smtp", profile: "163" } };
+    const credentials = createQqCredentials({ check() {}, get: () => "fake-only", set() {}, delete() {} }, () => undefined);
+    const h = harness({ channels: ["email"], providers: [{ id: "email", type: "email", enabled: true, options }] }, credentials);
+    const sender = h.item("provider:email:from");
+    assert.ok(h.host.setValue(sender, "b@example.org").ok);
+    assert.ok(h.host.enableChannel("email").ok);
+    assert.ok(h.host.followUserDefault(sender).ok);
+    assert.equal(h.host.emailDeclaredEnabled(), false);
+    assert.ok(h.host.enableChannel("email").ok);
+    assert.ok(h.host.restoreBuiltinDefault(h.item("provider:email:transport")).ok);
+    assert.equal(h.host.emailDeclaredEnabled(), false);
+    assert.equal(h.host.userRaw().providers[0].enabled, false);
+    assert.equal(h.host.userRaw().providers[0].options.transport, undefined);
+    const sparse = harness({ providers: [{ id: "email", type: "email", enabled: true, options: { transport: options.transport } }] }, credentials);
+    assert.ok(sparse.host.restoreBuiltinDefault(sparse.item("provider:email:transport")).ok);
+    assert.deepEqual(sparse.host.userRaw().providers, [{ id: "email", type: "email", enabled: false }]);
+  });
+  step("单项路由保存不引用只在会话中新增的账号，保留原有未知渠道", () => {
+    const h = harness({ channels: ["legacy", "terminal"] });
+    assert.ok(h.host.configureEmail("work", { type: "smtp", profile: "163" }, true).ok);
+    for (const id of ["channels", "rules.runCompleted.channels"]) {
+      const item = h.item(id);
+      assert.ok(h.host.setValue(item, ["terminal", "work"]).ok);
+      assert.equal(h.host.saveDefault(item).ok, false);
+      assert.deepEqual(h.host.userRaw(), { channels: ["legacy", "terminal"] });
+    }
+    assert.ok(h.host.setValue(h.item("channels"), ["legacy", "email"]).ok);
+    assert.ok(h.host.saveDefault(h.item("channels")).ok);
+    assert.deepEqual(h.host.userRaw().channels, ["legacy", "email"]);
+  });
   step("Email gate single-save snapshots no addresses, credentials, routing or unrelated session values", () => {
     const credentials = createQqCredentials({ check() {}, get: () => "fake-save-only", set() {}, delete() {} }, () => undefined);
     const h = harness({}, credentials);

@@ -26,7 +26,14 @@ export function settingsTestTarget(config: NotificationConfig, item?: SettingIte
 export function pendingSettings(config: NotificationConfig, raw: unknown, override: (item: SettingItem) => unknown, scope: SaveScope = "all", emailId = "email"): SettingItem[] {
   const base = mergeConfig(defaultConfig(), raw ?? {}, "user-defaults").config;
   const seen = new Set<string>();
-  return buildSettingItems(config).filter((item) => {
+  const items = buildSettingItems(config);
+  if (scope === "email") {
+    // 预览和写入使用同一份选择；其他尚未保存的邮箱只留在本对话。
+    const allowed = new Set([...base.providers.map(provider => provider.id), ...base.channels, emailId]);
+    const routes = items.find(item => item.id === "channels")!;
+    routes.read = current => current.channels.filter(id => allowed.has(id));
+  }
+  return items.filter((item) => {
     if (item.paths) return false;
     const identity = item.userPath;
     if (seen.has(identity)) return false;
@@ -49,16 +56,17 @@ export function channelRules(config: NotificationConfig, id: string): string[] {
 
 export function emailProfile(config: NotificationConfig, id: string) {
   const provider = config.providers.find((entry) => entry.id === id && entry.type === "email");
-  const transport = provider?.options.transport as { profile: string };
-  return mailProfiles.find((profile) => profile.id === transport.profile)!;
+  const transport = provider?.options.transport as { profile: string } | undefined;
+  return mailProfiles.find((profile) => profile.id === transport?.profile);
 }
 
 export function emailSetup(config: NotificationConfig, credential: CredentialStatus, id = "email"): {
   label: string;
-  next?: "connect" | "from" | "to" | "enable" | "route";
+  next?: "transport" | "connect" | "from" | "to" | "enable" | "route";
   hint?: string;
 } {
   const profile = emailProfile(config, id);
+  if (!profile) return { label: "请选择邮件服务商", next: "transport" };
   if (credential.state !== "configured") {
     if (credential.source === "environment") return { label: "启动环境授权码无效",
       hint: credential.issue?.message.includes(QQ_AUTH_ENV) || !credential.issue ? `请修正 ${QQ_AUTH_ENV} 后重启 Pi。` : credential.issue.message };

@@ -1595,6 +1595,73 @@ function captureMail(label, expectedAuth, readVault = () => undefined) {
     restore() { cp.fork = fork; syncBuiltinESMExports(); },
   };
 }
+for (const builtin of [true, false]) await step(`旧配置：缺少 transport 的邮箱不外发、不抢占${builtin ? "内置" : "显式"} QQ 凭据`, async () => {
+  newAccount();
+  const label = `legacy-transport-${builtin}`;
+  const code = "fixture-legacy-only";
+  const capture = captureMail(label, code);
+  const owner = builtin ? "email" : "explicit";
+  const providers = [
+    { id: "work", type: "email", enabled: true, options: { from: builtin ? "sender@qq.com" : "another@qq.com", to: ["other@example.org"] } },
+    { id: owner, type: "email", enabled: true, options: { from: "sender@qq.com", to: ["local@example.org"],
+      ...(!builtin ? { transport: { type: "smtp", profile: "qq" } } : {}) } },
+  ];
+  try {
+    await withEnv({ PI_NOTIFY_QQ_SMTP_AUTH_CODE: code }, async () => {
+      const driver = createUiDriver();
+      const host = await makeHost({ label, extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", driver,
+        userConfig: { ...NO_COALESCE, channels: ["work", owner], content: { mode: "full" }, providers } });
+      try {
+        await host.useModel("probe-fake", "fake-model");
+        const delta = await promptForReceipts(host, 2);
+        assert.deepEqual(capture.messages().map(row => row.to), ["local@example.org"]);
+        assert.deepEqual(delta.deliveries.filter(row => row.skipped).map(row => [row.providerId, row.attempts]), [["work", 0]]);
+        driver.setKeys([{ row: "邮箱管理：work" }, K.enter]);
+        await host.command("/notify");
+        assert.match(driver.lastLines.join("\n"), /请选择邮件服务商/);
+        assert.deepEqual(host.readUserConfigRaw().providers, providers);
+      } finally { await host.dispose(); }
+    });
+  } finally { capture.restore(); }
+});
+
+await step("切换已有凭据的服务商并单项保存：新会话须重新开启才投递", async () => {
+  newAccount();
+  const code = "fixture-next-profile";
+  const capture = captureMail("switch-profile", code);
+  const from = "sender@qq.com";
+  const transport = { type: "smtp", profile: "163" };
+  const target = resolveMailTarget({ from, transport });
+  const options = { from, to: ["reader@example.org"] };
+  try {
+    await withEnv({ PI_NOTIFY_QQ_SMTP_AUTH_CODE: "fixture-original", [credentialEnv(target)]: code,
+      NOTIFY_TEST_TARGET: JSON.stringify(target) }, async () => {
+      const driver = createUiDriver();
+      const host = await makeHost({ label: "switch-profile", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", driver, persisted: true,
+        userConfig: { ...NO_COALESCE, channels: ["terminal", "email"], providers: [{ id: "email", type: "email", enabled: true, options }] } });
+      const run = async () => {
+        await host.useModel("probe-fake", "fake-model");
+        const delta = await promptForReceipts(host, 2);
+        return delta.deliveries.find(row => row.providerId === "email");
+      };
+      try {
+        driver.setKeys([{ row: "邮箱管理" }, K.enter, { row: "邮件服务商" }, K.enter, K.down, K.enter, { row: "邮件服务商" }, K.ctrlS]);
+        await host.command("/notify");
+        assert.equal((await run()).skipped, true);
+        await host.during(() => host.sessionRuntime.newSession());
+        const fresh = await run();
+        assert.deepEqual(capture.messages(), []);
+        assert.equal(fresh.skipped, true);
+        assert.deepEqual(host.readUserConfigRaw().providers, [{ id: "email", type: "email", enabled: false, options: { ...options, transport } }]);
+        driver.setKeys([{ row: "邮箱通知" }, K.enter]);
+        await host.command("/notify");
+        assert.equal((await run()).ok, true);
+        assert.deepEqual(capture.messages().map(row => row.to), options.to);
+      } finally { await host.dispose(); }
+    });
+  } finally { capture.restore(); }
+});
+
 await step("多账号：真实结算按独立规则并发投递，同服务商凭据互不通用，缺码只关闭该实例", async () => {
   newAccount();
   const capture = captureMail("multiple-accounts", "never-used");
@@ -2207,6 +2274,45 @@ await step("通知状态与规则通过通用投递接口连接渠道", () => {
 });
 
 await webhookHost.dispose();
+
+await step("Ctrl+R 重读等价配置：恢复缺密钥的 Webhook，保留另一渠道的熔断", async () => {
+  const base = `http://127.0.0.1:${hookPort}`;
+  const secretEnv = "PI_NOTIFY_TEST_RECOVER_SECRET";
+  const driver = createUiDriver();
+  const host = await makeHost({ label: "recover-hook", extensions: [PROBE_ENTRY, PLUGIN_ENTRY], mode: "tui", driver,
+    userConfig: { ...NO_COALESCE, channels: ["recover"], rules: { runCompleted: { channels: ["recover", "breaker"] } },
+      delivery: { maxRetries: 0, circuitBreakerFailures: 1 }, providers: [
+        { id: "recover", type: "webhook", options: { url: `${base}/recover`, secretEnv } },
+        { id: "breaker", type: "webhook", options: { url: `${base}/breaker` } },
+      ] } });
+  const start = hookRequests.length;
+  try {
+    await host.useModel("probe-fake", "fake-model");
+    hookStatus = 503;
+    const first = await promptForReceipts(host, 2);
+    assert.match(first.deliveries.find(row => row.providerId === "recover").error, /环境变量/);
+    assert.deepEqual(hookRequests.slice(start).map(row => row.url), ["/breaker"]);
+    hookStatus = 202;
+    await withEnv({ [secretEnv]: WEBHOOK_SECRET }, async () => {
+      await reloadViaUi(host);
+      const next = await promptForReceipts(host, 2);
+      assert.equal(next.deliveries.find(row => row.providerId === "breaker").attempts, 0);
+      driver.setKeys([K.ctrlT, K.esc]);
+      await host.command("/notify");
+      const deadline = Date.now() + 5000;
+      while (deliveries(readJsonl(host.pluginFile)).length < 5 && Date.now() < deadline) await sleep(25);
+      const posts = hookRequests.slice(start + 1);
+      assert.deepEqual(posts.map(row => row.url), ["/recover", "/recover"]);
+      assert.match(JSON.parse(posts[1].body).dedupeKey, /^manual:/);
+      for (const post of posts) {
+        assert.equal(post.headers["x-pi-notify-signature"], `sha256=${createHmac("sha256", WEBHOOK_SECRET).update(post.body).digest("hex")}`);
+      }
+    });
+  } finally {
+    hookStatus = 202;
+    await host.dispose();
+  }
+});
 
 // Machine API: real public hooks and real HTTP, independent of notification filtering.
 const machineConfig = {
