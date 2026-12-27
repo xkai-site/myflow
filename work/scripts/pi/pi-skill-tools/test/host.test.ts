@@ -191,6 +191,9 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
     process.env.PATH = `${hostBin}${delimiter}${previousPath}`;
     write(settings, JSON.stringify({ packages: [packageRoot, fixture], defaultProjectTrust: "always" }));
     const bash = sdk.createBashTool(cwd);
+    const help = await bash.execute("help", { command: "skill-visibility --help" });
+    assert.match(help.content[0].text, /skill-visibility list .*--descriptions/);
+    assert.match(help.content[0].text, /skill-visibility apply .*--hide .*--restore/);
     const response = await bash.execute("list", { command: "skill-visibility list project-demo default-demo" });
     assert.deepEqual(JSON.parse(response.content[0].text), [
       { name: "default-demo", scope: "global", denied: false, editable: true },

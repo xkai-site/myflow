@@ -5,6 +5,13 @@ import type { visibilityApi } from "./visibility-api.ts";
 
 const bin = fileURLToPath(new URL("../bin", import.meta.url));
 
+const help = `skill-visibility list [NAME...] [--descriptions]
+skill-visibility apply [--hide NAME...] [--restore NAME...]
+
+Exact names only. JSON output. Global changes affect all projects.
+apply saves immediately. Only prompt visibility changes, starting next turn.
+`;
+
 export function addVisibilityBin() {
   const path = process.env.PATH ?? "";
   if (path.split(delimiter).includes(bin)) return;
@@ -27,7 +34,7 @@ export function visibilityCommand(input: string, api: ReturnType<typeof visibili
     return api.list(names, args.includes("--descriptions"));
   }
   if (command !== "apply" || !args.length) {
-    throw new Error("Usage: skill-visibility list [names...] [--descriptions] | apply [--hide names...] [--restore names...]");
+    throw new Error("Expected list or apply with options. Run skill-visibility --help for usage.");
   }
 
   const hide: string[] = [];
@@ -46,6 +53,11 @@ export function visibilityCommand(input: string, api: ReturnType<typeof visibili
 }
 
 export function runVisibilityCommand(input: string, createApi: () => ReturnType<typeof visibilityApi>) {
+  // Pi 的 print 模式将扩展的 console.log 和 stdout.write 重定向到 stderr。
+  if (input.trim() === "help" || input.split(/\s+/).some(arg => arg === "-h" || arg === "--help")) {
+    writeFileSync(1, help);
+    return;
+  }
   let result;
   try {
     result = visibilityCommand(input, createApi());
@@ -54,6 +66,5 @@ export function runVisibilityCommand(input: string, createApi: () => ReturnType<
     process.exitCode = 1;
     result = { error: String(error) };
   }
-  // Pi 的 print 模式将扩展的 console.log 和 stdout.write 重定向到 stderr。
   writeFileSync(1, `${JSON.stringify(result)}\n`);
 }

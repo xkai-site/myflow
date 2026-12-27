@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- 使用 `skill-visibility --help` 查看命令语法和生效范围。
+
 ## [0.3.0]
 
 ### Added

@@ -14,7 +14,7 @@ export default function visibility(pi: ExtensionAPI) {
 
   pi.registerFlag("skill-visibility", {
     type: "string",
-    description: "List or update the skill denylist in print mode (list [--descriptions] | apply --hide/--restore names)",
+    description: "Manage the skill denylist in print mode. Usage: pi -p --no-session --skill-visibility help",
   });
 
   let removeBin: (() => void) | undefined;
