@@ -1,11 +1,31 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { visibilityChanges } from "../src/visibility-changes.ts";
 import { globalVisibility, projectVisibility } from "../src/visibility-policy.ts";
 import { write } from "./host.ts";
+
+function hideBetaInChild(agent: string, cwd?: string) {
+  const policy = new URL("../src/visibility-policy.ts", import.meta.url).href;
+  const result = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+    const [policy, agent, cwd] = process.argv.slice(1);
+    const { globalVisibility, projectVisibility } = await import(policy);
+    const list = cwd ? projectVisibility(agent, cwd) : globalVisibility(agent);
+    list.save([{ name: "beta", hidden: true }]);
+  `, "--", policy, agent, ...(cwd ? [cwd] : [])], { encoding: "utf8", timeout: 10_000 });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  return result;
+}
+
+function assertBusy(error: string, lock: string) {
+  assert.match(error, /busy/i);
+  assert.ok(error.includes(lock), error);
+  assert.match(error, /retry.*all writers have exited/i);
+}
 
 test("user skills share the global file without creating per-project files", t => {
   const agent = mkdtempSync(join(tmpdir(), "skill-visibility-"));
@@ -25,6 +45,63 @@ test("user skills share the global file without creating per-project files", t =
   assert.throws(() => second.save([{ name: "beta", hidden: false }]), /Cannot read/);
   assert.deepEqual(second.denied, new Set(["beta"]));
   assert.equal(readFileSync(file, "utf8"), "{");
+  assert.deepEqual(readdirSync(join(agent, "config")), ["skill-visibility.json"]);
+});
+
+test("a concurrent global hide fails without losing the winner and can be retried", t => {
+  const agent = mkdtempSync(join(tmpdir(), "skill-global-race-"));
+  t.after(() => rmSync(agent, { recursive: true, force: true }));
+  const user = globalVisibility(agent);
+  let contender: ReturnType<typeof hideBetaInChild> | undefined;
+  user.save([{
+    // applyEdits reads this getter after save has read its config.
+    get name() {
+      contender = hideBetaInChild(agent);
+      return "alpha";
+    },
+    hidden: true,
+  }]);
+
+  assert.ok(contender);
+  assert.equal(contender.status, 1, `concurrent beta save reported success; disk has ${[...globalVisibility(agent).denied]}`);
+  const lock = join(agent, "config", "skill-visibility.json.lock");
+  assertBusy(contender.stderr, lock);
+  assert.deepEqual(globalVisibility(agent).denied, new Set(["alpha"]));
+  assert.equal(existsSync(lock), false);
+
+  const retry = hideBetaInChild(agent);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(globalVisibility(agent).denied, new Set(["alpha", "beta"]));
+  assert.equal(existsSync(lock), false);
+});
+
+test("removing the last project entry excludes a concurrent add until retry", t => {
+  const home = mkdtempSync(join(tmpdir(), "skill-project-race-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const agent = join(home, "agent");
+  const project = projectVisibility(agent, home);
+  project.save([{ name: "alpha", hidden: true }]);
+  const dir = join(agent, "config", "skill-visibility");
+  const [file] = readdirSync(dir);
+  let contender: ReturnType<typeof hideBetaInChild> | undefined;
+  project.save([{
+    get name() {
+      contender = hideBetaInChild(agent, home);
+      return "alpha";
+    },
+    hidden: false,
+  }]);
+
+  assert.ok(contender);
+  assert.equal(contender.status, 1, `concurrent beta save reported success; disk has ${[...projectVisibility(agent, home).denied]}`);
+  assertBusy(contender.stderr, join(dir, `${file}.lock`));
+  assert.deepEqual(readdirSync(dir), []);
+  assert.deepEqual(project.denied, new Set());
+
+  const retry = hideBetaInChild(agent, home);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(projectVisibility(agent, home).denied, new Set(["beta"]));
+  assert.deepEqual(readdirSync(dir), [file]);
 });
 
 test("project lists follow worktrees, not nested directories or .gitignore", t => {
@@ -90,7 +167,7 @@ test("review tracks net changes and keeps unsaved reversals of saved changes", t
   assert.equal(changes.entries[0].pending, false);
 });
 
-test("a failed batch leaves only unsaved scopes pending and retries do not rewrite saved scopes", t => {
+test("a busy project leaves only that scope pending and can be retried after lock recovery", t => {
   const home = mkdtempSync(join(tmpdir(), "skill-visibility-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const agent = join(home, "agent");
@@ -108,10 +185,29 @@ test("a failed batch leaves only unsaved scopes pending and retries do not rewri
   assert.deepEqual(project.denied, new Set());
   assert.deepEqual(changes.entries.filter(change => change.pending).map(change => change.name), ["gamma"]);
   rmSync(dir);
+
+  projectVisibility(agent, home).save([{ name: "prior", hidden: true }]);
+  const [file] = readdirSync(dir);
+  const lock = join(dir, `${file}.lock`);
+  const denied = project.denied;
+  mkdirSync(lock); // 遗留的空锁目录；没有进行中的写入。
+  assert.throws(() => changes.save(), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assertBusy(error.message, lock);
+    return true;
+  });
+  assert.deepEqual(user.denied, new Set(["alpha", "beta"]));
+  assert.strictEqual(project.denied, denied);
+  assert.deepEqual(project.denied, new Set());
+  assert.deepEqual(projectVisibility(agent, home).denied, new Set(["prior"]));
+  assert.deepEqual(readdirSync(lock), []);
+  assert.deepEqual(changes.entries.filter(change => change.pending).map(change => change.name), ["gamma"]);
+  rmdirSync(lock);
   changes.save();
   assert.equal(globalSave.mock.callCount(), 1);
-  assert.deepEqual(project.denied, new Set(["gamma"]));
+  assert.deepEqual(project.denied, new Set(["prior", "gamma"]));
   assert.ok(changes.entries.every(change => !change.pending));
+  assert.deepEqual(readdirSync(dir), [file]);
 });
 
 test("without a Git worktree each Pi working directory has its own policy", t => {

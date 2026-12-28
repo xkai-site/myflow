@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 function readJson(path: string): unknown {
@@ -11,8 +11,31 @@ function readJson(path: string): unknown {
   }
 }
 
-function writeJson(path: string, config: object) {
+function withConfigLock<T>(path: string, save: () => T): T {
+  const lock = `${path}.lock`;
   mkdirSync(dirname(path), { recursive: true });
+  try {
+    mkdirSync(lock, { mode: 0o700 });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      throw new Error(
+        `Visibility config is busy: ${path}. Retry when the other save finishes. ` +
+        `If the lock remains, remove the empty directory ${lock} only after all writers have exited.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+
+  try {
+    return save();
+  } finally {
+    try { rmdirSync(lock); }
+    catch { /* 清理失败不应把已落盘的范围重新标为待保存。残留锁会阻止后续写入并提示恢复。 */ }
+  }
+}
+
+function writeJson(path: string, config: object) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx", mode: 0o600 });
@@ -52,11 +75,13 @@ export function globalVisibility(agentDir: string) {
       this.denied = readGlobalConfig(path).denylist;
     },
     save(edits: readonly VisibilityEdit[]) {
-      // 重新读取，保留其他会话的选择、未加载项和不属于本插件的字段。
-      const config = readGlobalConfig(path);
-      applyEdits(config.denylist, edits);
-      writeJson(path, { ...config, denylist: [...config.denylist] });
-      this.denied = config.denylist;
+      this.denied = withConfigLock(path, () => {
+        // 持锁重新读取，保留其他会话的选择、未加载项和不属于本插件的字段。
+        const config = readGlobalConfig(path);
+        applyEdits(config.denylist, edits);
+        writeJson(path, { ...config, denylist: [...config.denylist] });
+        return config.denylist;
+      });
     },
   };
 }
@@ -99,15 +124,17 @@ export function projectVisibility(agentDir: string, cwd: string) {
       this.denied = readProjectNames(path);
     },
     save(edits: readonly VisibilityEdit[]) {
-      const names = readProjectNames(path);
-      applyEdits(names, edits);
-      if (names.size) {
-        const entries = [...names].map(name => [`project:${name}`, true]);
-        writeJson(path, { root, hidden: Object.fromEntries(entries) });
-      } else {
-        rmSync(path, { force: true });
-      }
-      this.denied = names;
+      this.denied = withConfigLock(path, () => {
+        const names = readProjectNames(path);
+        applyEdits(names, edits);
+        if (names.size) {
+          const entries = [...names].map(name => [`project:${name}`, true]);
+          writeJson(path, { root, hidden: Object.fromEntries(entries) });
+        } else {
+          rmSync(path, { force: true });
+        }
+        return names;
+      });
     },
   };
 }
