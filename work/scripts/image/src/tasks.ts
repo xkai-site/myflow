@@ -7,7 +7,7 @@ import { createImageAuth, imageProfile } from "./auth.ts";
 
 function showTask(task: TaskStatus) {
 	console.log(`${task.id} ${task.phase}`);
-	if (task.phase === "succeeded" && task.output) {
+	if (task.phase === "succeeded") {
 		checkImageResult(task, task.output);
 		console.log(task.output.path);
 	}

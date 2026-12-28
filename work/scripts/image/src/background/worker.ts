@@ -65,7 +65,7 @@ export async function runImageWorker(agentDir: string, fetch?: typeof globalThis
 	let server: Awaited<ReturnType<typeof control>> | undefined;
 	let closeProxy: (() => Promise<void>) | undefined;
 	let auth: ResolvedImageAuth | undefined;
-	let record: TaskRecord | undefined;
+	let record: (TaskRecord & { phase: "accepted" | "submitting" }) | undefined;
 	const disconnected = () => { if (!accepted) beforeAcceptance.abort(new Error("Image controller disconnected before acceptance")); };
 	process.once("disconnect", disconnected);
 	try {
@@ -134,8 +134,8 @@ export async function runImageWorker(agentDir: string, fetch?: typeof globalThis
 		const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(EXECUTION_TIMEOUT_MS)]);
 		server = await control(root, submission.id, stop);
 		startup.throwIfAborted();
-		const receipt: TaskRecord = { id: submission.id, cwd: submission.cwd, intent, createdAt: now,
-			provider: command.provider, model: command.model, phase: "accepted" };
+		const receipt = { id: submission.id, cwd: submission.cwd, intent, createdAt: now,
+			provider: command.provider, model: command.model, phase: "accepted" } satisfies TaskRecord;
 		await writeTask(root, receipt);
 		record = receipt;
 		accepted = true;
@@ -151,7 +151,7 @@ export async function runImageWorker(agentDir: string, fetch?: typeof globalThis
 		const result = await executeImage(command, inputs, submission.cwd, async () => {
 			signal.throwIfAborted();
 			verifyTokenLifetime(requestAuth.apiKey);
-			const submitting = { ...receipt, phase: "submitting" as const };
+			const submitting = { ...receipt, phase: "submitting" } satisfies TaskRecord;
 			await writeTask(root, submitting);
 			signal.throwIfAborted();
 			verifyTokenLifetime(requestAuth.apiKey);

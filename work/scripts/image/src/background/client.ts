@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { ResolvedImageAuth } from "../credentials.ts";
 import { matchesResultType, readCheckedImage } from "../result-file.ts";
 import type { InputImage, ResolvedImageCommand, SavedImage } from "../types.ts";
-import { active, configDigest, digest, isImageTaskId, MAX_PACKET_BYTES, MAX_TASK_REFERENCE_BYTES, newImageTaskId, PROTOCOL, RETENTION_MS, START_TIMEOUT_MS,
+import { configDigest, digest, isActiveTask, isImageTaskId, MAX_PACKET_BYTES, MAX_TASK_REFERENCE_BYTES, newImageTaskId, PROTOCOL, RETENTION_MS, START_TIMEOUT_MS,
 	timestampOf, type ChildMessage, type Endpoint, type ParentMessage, type Submission, type TaskRecord, type TaskStatus } from "./protocol.ts";
 import { attachmentPath, consumeTaskId, missing, readEndpoint, readTask, reserveTaskId, stateDir, taskIds, tryLock } from "./state.ts";
 
@@ -169,7 +169,7 @@ async function ready(root: string) {
 }
 
 async function project(root: string, record: TaskRecord, live?: Awaited<ReturnType<typeof ready>> | null): Promise<TaskStatus> {
-	if (!active(record.phase)) return record;
+	if (!isActiveTask(record)) return record;
 	if (live === undefined) live = await ready(root);
 	if (live?.endpoint.taskId === record.id) return live.cancelRequested ? { ...record, phase: "cancel_requested" } : record;
 	// A probe can time out while the worker still owns the lock, including before POST.
@@ -177,7 +177,7 @@ async function project(root: string, record: TaskRecord, live?: Awaited<ReturnTy
 	if (!release) return { ...record, phase: "unreachable" };
 	try {
 		const latest = await readTask(root, record.id);
-		if (latest && !active(latest.phase)) return latest;
+		if (latest && !isActiveTask(latest)) return latest;
 		// After a crash even an "accepted" receipt can be a rollback of "submitting".
 		return { ...(latest ?? record), phase: "submission_unknown" };
 	} finally { await release(); }
@@ -204,7 +204,7 @@ export async function imageStatus(agent: string, projectDir: string, id: string)
 
 export async function cancelImageTask(agent: string, cwd: string, id: string): Promise<void> {
 	const record = await imageStatus(agent, cwd, id);
-	if (!active(record.phase)) throw new Error("该任务不在运行；取消不会撤回服务商已收到的请求");
+	if (!isActiveTask(record)) throw new Error("该任务不在运行；取消不会撤回服务商已收到的请求");
 	const endpoint = record.phase === "unreachable" ? undefined : (await ready(stateDir(agent)))?.endpoint;
 	if (endpoint?.taskId !== id) throw new Error("图片执行端暂不可达，未确认取消；请查询任务状态，不要换 ID 重发。");
 	await exchange(endpoint, true);
