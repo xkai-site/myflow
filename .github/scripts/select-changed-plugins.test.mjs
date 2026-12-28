@@ -68,6 +68,17 @@ test('Image-only changes leave the plugin matrix empty', t => {
   expectPlugins(select(t, before, [...before, ...image]), []);
 });
 
+test('release retry policy and its CI checks do not trigger unrelated plugin jobs', t => {
+  const before = [...alpha, ...beta];
+  const after = [...before, '.github/workflows/retry-plugin-release.yml', '.github/scripts/retry-plugin-release.mjs',
+    '.github/scripts/retry-plugin-release.test.mjs', '.github/scripts/check-release-inputs.mjs',
+    '.github/scripts/check-release-inputs.test.mjs', '.github/scripts/plugin-workflows.test.mjs'];
+  expectPlugins(select(t, before, after), []);
+  expectPlugins(select(t, before, [...after, `${prefix}/pi-alpha/src/change.ts`]), ['pi-alpha']);
+  expectPlugins(select(t, before, [...after, '.github/scripts/new-shared-check.mjs']), ['pi-alpha', 'pi-beta']);
+  expectPlugins(select(t, before, after, '0'.repeat(40)), ['pi-alpha', 'pi-beta']);
+});
+
 test('moving a package out of the plugin tree and adding Image CI does not select plugins', t => {
   expectPlugins(select(t, [...alpha, ...beta], [...beta, ...image]), []);
 });

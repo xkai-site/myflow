@@ -2,6 +2,16 @@ import { execFileSync, spawnSync } from 'node:child_process';
 
 const pluginPath = 'work/scripts/pi/';
 const ciPaths = ['.github/workflows', '.github/scripts'];
+// 这些文件不参与插件安装、加载或测试。changes 作业仍无条件执行共享检查。
+const outsidePluginJobs = new Set([
+  '.github/workflows/image-ci.yml',
+  '.github/workflows/retry-plugin-release.yml',
+  '.github/scripts/retry-plugin-release.mjs',
+  '.github/scripts/retry-plugin-release.test.mjs',
+  '.github/scripts/check-release-inputs.mjs',
+  '.github/scripts/check-release-inputs.test.mjs',
+  '.github/scripts/plugin-workflows.test.mjs',
+]);
 
 function gitPaths(...args) {
   return execFileSync('git', args, { encoding: 'utf8' }).split('\0').filter(Boolean);
@@ -38,7 +48,7 @@ function selectPlugins(base) {
 
   // PR 的 HEAD 是待测合并提交；只取与基线相比的净变更。
   const changed = gitPaths('diff', '--name-only', '--no-renames', '-z', baseRef, 'HEAD', '--', ...ciPaths, pluginPath);
-  const all = changed.some(path => path !== '.github/workflows/image-ci.yml' &&
+  const all = changed.some(path => !outsidePluginJobs.has(path) &&
     ciPaths.some(dir => path === dir || path.startsWith(`${dir}/`)));
   const changedPlugins = new Set(changed.filter(path => path.startsWith(pluginPath))
     .map(path => path.slice(pluginPath.length).split('/')[0]));
