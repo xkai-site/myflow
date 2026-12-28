@@ -52,6 +52,7 @@ jobs:
         run: node ../../../../.github/scripts/check-plugin-lock.mjs .
 
       - name: Check plugin changelog
+        if: ${{ !inputs.release }}
         run: node ../../../../.github/scripts/check-plugin-changelog.mjs .
 
       - name: Require release notes for this version
