@@ -21,19 +21,15 @@ function requireRun(source, jobName, command, { directory, shell, condition } = 
   const job = source.jobs[jobName];
   assert.equal(job.if, undefined, `${jobName} must run for every matrix entry`);
   requireFailurePropagation(job);
-  const step = job.steps.find(step => step.run?.trim() === command && step.if === condition);
+  const step = job.steps.find(step => step.if === condition && step.run && (
+    typeof command === 'string' ? step.run.trim() === command : command.test(step.run)
+  ));
   assert.ok(step, `Missing required ${command} (${condition ?? 'unconditional'})`);
   requireFailurePropagation(step);
   const defaults = { ...source.defaults?.run, ...job.defaults?.run };
   assert.equal(step.shell ?? defaults.shell, shell);
   assert.equal(step['working-directory'] ?? defaults['working-directory'], directory);
   return step;
-}
-
-function requireTestScript(directory, script = 'test') {
-  const manifest = new URL(`../../${directory}/package.json`, import.meta.url);
-  const { scripts } = JSON.parse(readFileSync(manifest, 'utf8'));
-  assert.ok(scripts?.[script]?.trim(), `Missing ${script} script in ${directory}`);
 }
 
 for (const [name, expected, selector, condition] of [
@@ -93,18 +89,54 @@ test('the shared workflow runs npm test for every plugin and platform', () => {
   assert.deepEqual(job.strategy.matrix, { os: '${{ fromJSON(inputs.platforms) }}' });
   assert.equal(job['runs-on'], '${{ matrix.os }}');
   requireRun(source, 'test', 'npm test', pluginRun);
-  // plugin-index.test.mjs 独立核对发布选项和仓库中的所有插件清单。
-  for (const name of workflow('release-plugin').on.workflow_dispatch.inputs.plugin.options) {
-    requireTestScript(`work/scripts/pi/${name}`);
-  }
 });
 
-test('usage host and Linux-only tests must also propagate failures', () => {
+const usage = "inputs.plugin == 'pi-usage-openai'";
+
+test('usage host tests must also propagate failures', () => {
   const source = workflow('test-plugin');
-  const usage = "inputs.plugin == 'pi-usage-openai'";
-  requireTestScript('work/scripts/pi/pi-usage-openai', 'test:host');
   requireRun(source, 'test', 'npm run test:host', { ...pluginRun, condition: usage });
-  requireRun(source, 'test', 'npm test', { ...pluginRun, condition: `${usage} && runner.os == 'Linux'` });
+});
+
+test('the shared workflow requires the appropriate typecheck for every plugin', () => {
+  const source = workflow('test-plugin');
+  requireRun(source, 'test', 'node ../../../../.github/scripts/typecheck-plugin.mjs .', {
+    ...pluginRun, condition: "inputs.plugin != 'pi-usage-openai'",
+  });
+  requireRun(source, 'test', 'npm run typecheck', { ...pluginRun, condition: usage });
+});
+
+test('the shared workflow requires loading the standalone package with only production dependencies', () => {
+  const source = workflow('test-plugin');
+  const load = /^node (?:\.\.\/){4}\.github\/scripts\/check-plugin-load\.mjs "\$package_arg"$/m;
+  const step = requireRun(source, 'test', load, pluginRun);
+  assert.equal(step.env?.PLUGIN, '${{ inputs.plugin }}');
+
+  // 只约束加载前在独立包目录执行的安装命令，不锁定整个打包脚本或 npm 的其他参数顺序。
+  const preparation = step.run.slice(0, step.run.search(load));
+  const install = preparation.match(/^[ \t]*\(cd "\$package" && npm ci ([^()#;&|\n]+)\)$/m);
+  const options = install?.[1].trim().split(/\s+/);
+  assert.ok(options?.includes('--omit=dev'), 'Install standalone production dependencies before loading the package');
+  assert.ok(!options.includes('--include=dev'), 'Do not include dev dependencies in the standalone package');
+});
+
+test('Usage on Linux must also run tests on its minimum Node.js version', () => {
+  const source = workflow('test-plugin');
+  const condition = `${usage} && runner.os == 'Linux'`;
+  const regularTest = requireRun(source, 'test', 'npm test', pluginRun);
+  const minimumTest = requireRun(source, 'test', 'npm test', { ...pluginRun, condition });
+  const { steps } = source.jobs.test;
+  const setup = steps.slice(steps.indexOf(regularTest) + 1, steps.indexOf(minimumTest))
+    .findLast(step => step.uses?.startsWith('actions/setup-node@'));
+  assert.ok(setup, 'Set up minimum Node.js after the regular test and before the minimum-version test');
+  assert.equal(setup.if, condition);
+  requireFailurePropagation(setup);
+
+  const manifest = new URL('../../work/scripts/pi/pi-usage-openai/package.json', import.meta.url);
+  const { engines } = JSON.parse(readFileSync(manifest, 'utf8'));
+  const minimumVersion = engines?.node?.match(/^>=(\d+\.\d+\.\d+)$/)?.[1];
+  assert.ok(minimumVersion, 'Usage engines.node must declare its minimum version as >=X.Y.Z');
+  assert.equal(setup.with?.['node-version'], minimumVersion);
 });
 
 test('publishing requires successful tests including release-only validation', () => {
@@ -114,6 +146,9 @@ test('publishing requires successful tests including release-only validation', (
   assert.equal(release.default, false);
   requireRun(source, 'test', 'node --test .github/scripts/plugin-index.test.mjs', {
     directory: '.', shell: 'bash', condition: 'inputs.release',
+  });
+  requireRun(source, 'test', 'node ../../../../.github/scripts/check-plugin-changelog.mjs .', {
+    ...pluginRun, condition: '${{ !inputs.release }}',
   });
   requireRun(source, 'test', 'node ../../../../.github/scripts/check-plugin-changelog.mjs . --release', {
     ...pluginRun, condition: 'inputs.release',
@@ -146,12 +181,19 @@ test('only a failed main release can request a retry, without using the distribu
   assert.equal(retry.steps.at(-1).run, 'node .github/scripts/retry-plugin-release.mjs');
 });
 
-test('Image CI runs npm test on both platforms and propagates failures', () => {
+test('Image CI runs typecheck and tests on both platforms and propagates failures', () => {
   const source = workflow('image-ci');
   const job = source.jobs.test;
   assert.deepEqual(job.strategy.matrix.os.toSorted(), regular.toSorted());
   assert.deepEqual(Object.keys(job.strategy.matrix), ['os']);
   assert.equal(job['runs-on'], '${{ matrix.os }}');
+  requireRun(source, 'test', 'npm run typecheck', { directory: 'work/scripts/image' });
   requireRun(source, 'test', 'npm test', { directory: 'work/scripts/image' });
-  requireTestScript('work/scripts/image');
+  const image = new URL('../../work/scripts/image/', import.meta.url);
+  const { scripts } = JSON.parse(readFileSync(new URL('package.json', image), 'utf8'));
+  assert.equal(scripts.test, 'node --test "test/*.test.{ts,mjs}"');
+  assert.equal(scripts.typecheck, 'tsc --noEmit --project tsconfig.test.json');
+  for (const file of ['background.test.mjs', 'request-id.test.ts', 'result-file.test.ts', 'package.test.ts']) {
+    assert.ok(readFileSync(new URL(`test/${file}`, image), 'utf8').trim(), `Missing Image suite: ${file}`);
+  }
 });

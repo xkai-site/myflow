@@ -3,7 +3,7 @@ import { matchesKey, SelectList, wrapTextWithAnsi } from "@earendil-works/pi-tui
 import { backgroundState, changeStartTime, startBackground, stopBackground, VERSION as pluginVersion, WarmupConfigChanged } from "./controller.ts";
 import { approvedIdentity, authRevision, hostProfile, WarmupProfileError } from "./pi-runtime.ts";
 import { localZone } from "./schedule.ts";
-import { AUTO_RELOAD_CONFIRMED, HistoryStateError, load } from "./state.ts";
+import { AUTO_RELOAD_CONFIRMED, HistoryStateError, load, observeHistory } from "./state.ts";
 import { consentMenu, historyMenu, homeMenu, recordMenu, type Menu } from "./warmup-view.ts";
 
 const sdk = { getPackageDir, ModelRegistry, ModelRuntime, VERSION };
@@ -154,7 +154,12 @@ async function editTime(ctx: ExtensionCommandContext, start: string, closed: () 
 }
 
 async function showHistory(ctx: ExtensionCommandContext, dir: string, closed: () => boolean) {
-  const records = load(dir, "history")?.executions.slice(-8).reverse() ?? [];
+  const observation = observeHistory(dir);
+  if (observation.kind !== "available") {
+    await choose(ctx, historyMenu([], { text: observation.message, tone: observation.kind === "changing" ? "warning" : "error" }));
+    return;
+  }
+  const records = observation.value?.executions.slice(-8).reverse() ?? [];
   while (!closed()) {
     const selected = await choose(ctx, historyMenu(records));
     if (closed() || !selected || selected === "back") return;

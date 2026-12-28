@@ -198,7 +198,7 @@ function historyLines(context: TranscriptContext, draft: string) {
   return lines.map(line => JSON.parse(line) as { role: string; text: string });
 }
 
-test("Pi 1.10 editor, isolated model request and native queues", { timeout: 15000 }, async t => {
+test("Pi editor, isolated model request and native queues", { timeout: 15000 }, async t => {
   await t.test("an empty conversation sends only the original draft", async () => {
     editor.setText("first draft");
     const pending = request();

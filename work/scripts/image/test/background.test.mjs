@@ -86,6 +86,44 @@ async function fixture(t) {
 	return { profile, cwd, root, origin, children, calls, held, config, command, status: id => imageStatus(profile, cwd, id), phase, finished, idle };
 }
 
+await test("CLI status and same-ID replay reject malformed on-disk receipts", { timeout: 20_000 }, async t => {
+	const f = await fixture(t);
+	t.after(interceptWorker(f.origin, f.children));
+	const id = await issueImageTaskId(f.profile, f.cwd);
+	const name = path.join(stateDir(f.profile), `${id}.json`);
+	const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+	const status = () => exec(process.execPath, [cli, "status", id], {
+		cwd: f.cwd, env: { HOME: f.root, USERPROFILE: f.root, SystemRoot: process.env.SystemRoot }, timeout: 5_000,
+	});
+	const cmd = f.command("must not dispatch with a malformed receipt");
+	const receipt = { id, cwd: f.cwd, intent: "fixture", createdAt: Date.now(), provider: cmd.provider, model: cmd.model, phase: "succeeded" };
+	const persist = change => writeFile(name, JSON.stringify({ ...receipt, ...change }), { mode: 0o600 });
+	const [{ sha256: _sha256, ...legacyOutput }] = await saveGeneratedImages(f.cwd, cmd.provider, cmd.model, [
+		{ data: png.toString("base64"), mimeType: "image/png" },
+	], undefined, id);
+	await persist({ output: legacyOutput });
+	assert.equal((await status()).stdout, `${id} succeeded\n${legacyOutput.path}\n`);
+
+	for (const [label, change] of [
+		["missing output", {}],
+		["null output", { output: null }],
+		["empty output", { output: {} }],
+		["invalid output metadata", { output: { ...legacyOutput, bytes: String(legacyOutput.bytes) } }],
+		["null digest", { output: { ...legacyOutput, sha256: null } }],
+		["non-success with output", { phase: "failed", output: legacyOutput }],
+		["non-success with null output", { phase: "accepted", output: null }],
+	]) {
+		await t.test(label, async () => {
+			await persist(change);
+			await assert.rejects(status(), { code: 1, stdout: "", stderr: "Invalid saved image task\n" });
+			await assert.rejects(submitImageTask(f.profile, f.cwd, cmd, [], () => assert.fail("Replay acquired authorization"), id),
+				/Invalid saved image task/u);
+		});
+	}
+	assert.equal(f.children.length, 0);
+	assert.deepEqual(f.calls, []);
+});
+
 await test("status validates the SVG artifact even after same-size replacement", { timeout: 20_000 }, async t => {
 	const f = await fixture(t);
 	const root = stateDir(f.profile);

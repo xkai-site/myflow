@@ -1,12 +1,12 @@
 /**
  * Run state machine and delivery service edge cases.
  *
- * These two modules are exercised end to end by test/host-lifecycle.mjs and test/service-coalesce.mjs,
+ * These two modules are exercised end to end by test/host-lifecycle.integration.mjs and test/service-coalesce.test.mjs,
  * so this script deliberately targets what those cannot reach: structural drops the host cannot easily
  * produce (not idle, session mismatch, stale instance), run-state bookkeeping, and the service paths
  * that need direct control of the clock, the queue and the channel factory.
  *
- *   MSYS_NO_PATHCONV=1 node test/lifecycle-state.mjs
+ *   MSYS_NO_PATHCONV=1 node test/lifecycle-state.test.mjs
  */
 
 import assert from "node:assert/strict";

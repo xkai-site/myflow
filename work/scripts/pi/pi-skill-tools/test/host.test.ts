@@ -6,7 +6,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import type { Component } from "@earendil-works/pi-tui";
-import { hostOptions, packageRoot, setupHost, write } from "./host.ts";
+import { packageRoot, setupHost, write } from "./host.ts";
 
 function addSkill(root: string, name: string, description = `Fixture ${name}`, extra = "") {
   const file = join(root, "skills", name, "SKILL.md");
@@ -19,7 +19,7 @@ function listedSkills(prompt: string) {
 }
 
 // 这些场景依次修改同一个 Profile 和 Session；只与其他文件并行，不并发执行 reload 或 prompt。
-test("Pi: registered skills, prompt visibility and native invocation", hostOptions, async t => {
+test("Pi: registered skills, prompt visibility and native invocation", async t => {
   const { sdk, ai, home, agentDir, cwd, respond } = await setupHost(t);
   const fixture = join(home, "package");
   const config = join(agentDir, "config", "skill-visibility.json");

@@ -24,19 +24,24 @@ export interface Submission {
 	attachments: Attachment[];
 }
 export type Phase = "accepted" | "submitting" | "succeeded" | "failed" | "cancel_requested" | "cancelled" | "submission_unknown" | "interrupted";
-export interface TaskRecord {
+interface TaskFields {
 	id: string;
 	cwd: string;
 	intent: string;
 	createdAt: number;
 	provider: string;
 	model: string;
-	phase: Phase;
-	output?: SavedImage;
 	detail?: string;
 }
-export type TaskStatus = Omit<TaskRecord, "phase"> & { phase: Phase | "unreachable" };
-export const active = (phase: TaskStatus["phase"]) => phase === "accepted" || phase === "submitting" || phase === "cancel_requested" || phase === "unreachable";
+type TaskWithoutOutput<P extends Exclude<Phase, "succeeded"> | "unreachable"> = TaskFields & { phase: P; output?: never };
+export type TaskRecord = (TaskFields & { phase: "succeeded"; output: SavedImage }) | TaskWithoutOutput<Exclude<Phase, "succeeded">>;
+export type TaskStatus = TaskRecord | TaskWithoutOutput<"unreachable">;
+
+type ActivePhase = "accepted" | "submitting" | "cancel_requested" | "unreachable";
+export function isActiveTask(task: TaskStatus): task is TaskWithoutOutput<ActivePhase> {
+	const { phase } = task;
+	return phase === "accepted" || phase === "submitting" || phase === "cancel_requested" || phase === "unreachable";
+}
 export interface Endpoint { protocol: number; taskId: string; token: string; port: number }
 export type ParentMessage = { type: "init"; submission: Submission } | { type: "staged" } | { type: "authorize"; auth: ResolvedImageAuth } | { type: "reject" };
 export type ChildMessage = { type: "ready" } | { type: "stage"; slot: string } | { type: "authorization" } |

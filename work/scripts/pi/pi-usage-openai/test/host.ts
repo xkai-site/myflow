@@ -9,13 +9,13 @@ import { zstdDecompressSync } from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { CreateModelRuntimeOptions, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { SDK } from "../src/pi-runtime.ts";
-import { codexToken } from "./fixtures.ts";
+import { codexToken, duringHistoryRead } from "./fixtures.ts";
 import { accountKey } from "../extensions/usage-service.ts";
 import { approvedIdentity, authRevision, hostProfile, loadWorkerRuntime, stateDir } from "../src/pi-runtime.ts";
 import { requestWarmup, WARMUP_MODEL } from "../src/requester.ts";
 import { AccountChanged } from "../src/policy.ts";
 import { backgroundState, changeStartTime, startBackground, stopBackground } from "../src/controller.ts";
-import { AUTO_RELOAD_CONFIRMED, ensureState, load, readConfig, save, tryLock } from "../src/state.ts";
+import { AUTO_RELOAD_CONFIRMED, ensureState, load, readConfig, save, trackHistory, tryLock } from "../src/state.ts";
 import { localZone } from "../src/schedule.ts";
 
 const exec = promisify(execFile);
@@ -417,6 +417,38 @@ test("Pi loads the Git package and owns Codex credential resolution and rotation
   assert.equal(requests.length, requestCount, "opening warmup management must not query usage or generate");
   seedCodex(rotatedCredential);
 
+  const historyPath = path.join(dir, "history.json");
+  const journal = trackHistory(dir);
+  journal.save({ executions: [] });
+  let viewing = false;
+  let reads = 0;
+  const restore = duringHistoryRead(t, dir, () => {
+    if (!viewing || ++reads > 2) return;
+    journal.save({ executions: [{ day: "2026-07-10", key: "fixture", account: accountKey("rotated-account"),
+      result: { outcome: "skipped", at: Date.now(), reason: `更新后的记录 ${reads}` } }] });
+  });
+  try {
+    await navigate(
+      [home, "查看检查记录", () => { viewing = true; }],
+      [/^检查记录\n预热记录暂时无法读取/, "返回", (title, options) => {
+        viewing = false;
+        assert.deepEqual(options, ["返回"]);
+        assert.doesNotMatch(title, /已损坏|已阻止|还没有计划检查记录/);
+      }],
+      [home, "查看检查记录"],
+      [/^检查记录\n选择一条记录/, "返回", (_title, options) => {
+        assert.match(options[0], /本次未预热/);
+      }],
+      [home, "退出"],
+    );
+    assert.equal(reads, 2);
+    journal.assertCurrent();
+    assert.equal(existsSync(path.join(dir, "history-blocked.json")), false);
+  } finally {
+    restore();
+    unlinkSync(historyPath);
+  }
+
   const [hour] = initialConfig.schedule.start.split(":");
   await navigate(
     [home, "修改计划时间"],
@@ -581,7 +613,6 @@ test("Pi loads the Git package and owns Codex credential resolution and rotation
   assert.equal(readConfig(dir).account, accountKey("rotated-account"));
   assert.equal(readConfig(dir).permission, AUTO_RELOAD_CONFIRMED);
   assert.equal(backgroundState(dir).running, true);
-  const historyPath = path.join(dir, "history.json");
   const corrupt = '{"executions":null}';
   writeFileSync(historyPath, corrupt);
   const checkDamaged = (title: string, options: string[]) => {

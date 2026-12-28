@@ -4,6 +4,7 @@ import { lstat, mkdir, open, readdir, rename, rm, writeFile, type FileHandle } f
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { SavedImage } from "../types.ts";
 import { digest, isImageTaskId, MAX_PACKET_BYTES, MAX_TASKS, newImageTaskId, RETENTION_MS, timestampOf, type Endpoint, type TaskRecord } from "./protocol.ts";
 
 const require = createRequire(import.meta.url);
@@ -144,17 +145,54 @@ async function writeJson(name: string, value: unknown): Promise<void> {
 	} finally { await rm(temporary, { force: true }); }
 }
 
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isSavedImage(value: unknown): value is SavedImage {
+	if (!isJsonObject(value)) return false;
+	const { path, mimeType, bytes, kind, sha256 } = value;
+	return typeof path === "string" && typeof mimeType === "string" && typeof bytes === "number" &&
+		(kind === undefined || kind === "animation" || kind === "vector") &&
+		(sha256 === undefined || typeof sha256 === "string");
+}
+
+function parseTask(json: string, id: string): TaskRecord {
+	const invalid = () => new Error("Invalid saved image task");
+	let value: unknown;
+	try { value = JSON.parse(json); }
+	catch { throw invalid(); }
+	if (!isJsonObject(value)) throw invalid();
+	const { id: savedId, cwd, intent, createdAt, provider, model, phase, output, detail } = value;
+	if (savedId !== id || typeof cwd !== "string" || !path.isAbsolute(cwd) ||
+		typeof createdAt !== "number" || !Number.isFinite(createdAt) || typeof intent !== "string" ||
+		typeof provider !== "string" || typeof model !== "string" || (detail !== undefined && typeof detail !== "string")) {
+		throw invalid();
+	}
+	const fields = { id, cwd, intent, createdAt, provider, model, detail };
+	switch (phase) {
+		case "succeeded":
+			if (isSavedImage(output)) return { ...fields, phase, output };
+			break;
+		case "accepted":
+		case "submitting":
+		case "failed":
+		case "cancel_requested":
+		case "cancelled":
+		case "submission_unknown":
+		case "interrupted":
+			if (output === undefined) return { ...fields, phase };
+			break;
+	}
+	throw invalid();
+}
+
 export async function readTask(root: string, id: string): Promise<TaskRecord | undefined> {
 	if (!isImageTaskId(id)) throw new Error("Invalid image task ID");
 	if (!await privateDir(root)) return undefined;
 	const data = await readPrivate(path.join(root, `${id}.json`), MAX_PACKET_BYTES);
 	if (!data) return undefined;
-	const record = JSON.parse(data.toString("utf8")) as TaskRecord;
-	if (record.id !== id || !path.isAbsolute(record.cwd) || !Number.isFinite(record.createdAt) ||
-		!['accepted', 'submitting', 'succeeded', 'failed', 'cancel_requested', 'cancelled', 'submission_unknown', 'interrupted'].includes(record.phase)) {
-		throw new Error("Invalid saved image task");
-	}
-	return record;
+	return parseTask(data.toString("utf8"), id);
 }
 export const writeTask = (root: string, record: TaskRecord) => writeJson(path.join(root, `${record.id}.json`), record);
 export async function taskIds(root: string): Promise<string[]> {

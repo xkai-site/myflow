@@ -5,7 +5,7 @@
   "type": "module",
   "license": "MIT",
   "scripts": {
-    "test": "node --test test/*.test.ts",
+    "test": "node --test \"test/*.test.{ts,mjs}\"",
     "test:host": "node test/run-host.ts",
     "typecheck": "node test/typecheck.ts"
   },

@@ -6,7 +6,7 @@
   "private": true,
   "license": "MIT",
   "scripts": {
-    "test": "node --test --test-concurrency=2 test/*.test.ts"
+    "test": "node --test --test-concurrency=2 \"test/*.test.{ts,mjs}\""
   },
   "dependencies": {
     "proper-lockfile": "4.1.2"

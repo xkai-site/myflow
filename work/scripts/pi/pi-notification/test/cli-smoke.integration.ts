@@ -7,7 +7,7 @@
  * Git Bash requires `MSYS_NO_PATHCONV=1` on every child process, otherwise `/probe-cmd` is
  * rewritten into a Windows path and silently degrades into an ordinary prompt.
  *
- * Skip with `PI_SKIP_CLI=1`. Choose the executable with `PI_BIN=/path/to/pi`.
+ * Choose the executable with `PI_BIN=/path/to/pi`, or pin its installation with `PI_SDK`.
  */
 
 import "./fixtures/isolate-keyring.cjs";
@@ -27,18 +27,13 @@ const PROBE_ENTRY = path.join(PLUGIN_DIR, "test", "fixtures", "probe-ext.ts");
 const HEADLESS_MAIL = path.join(PLUGIN_DIR, "test", "fixtures", "headless-mail.cjs").replace(/\\/g, "/");
 const ISOLATE_KEYRING = path.join(PLUGIN_DIR, "test", "fixtures", "isolate-keyring.cjs").replace(/\\/g, "/");
 
-if (process.env.PI_SKIP_CLI === "1") {
-  console.log("已按 PI_SKIP_CLI=1 跳过真实 CLI 冒烟。");
-  process.exit(0);
+if (process.env.PI_SKIP_CLI !== undefined) {
+  throw new Error("不允许设置 PI_SKIP_CLI。请取消该变量；只需轻量测试时请运行 npm run test:unit。");
 }
 
 const resolvedLaunch = resolvePiLaunch();
 if (!resolvedLaunch) {
-  console.error(
-    "找不到 `pi` 可执行文件。请把它装进 PATH，或用 PI_BIN 指定路径，"
-    + "或设置 PI_SKIP_CLI=1 只跑 SDK 回归。",
-  );
-  process.exit(1);
+  throw new Error("找不到 `pi` 可执行文件。请配置 PATH、PI_BIN 或目标安装的 PI_SDK。");
 }
 
 const piLaunch = resolvedLaunch;

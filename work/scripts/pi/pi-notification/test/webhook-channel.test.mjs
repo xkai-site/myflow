@@ -5,7 +5,7 @@
  * against a real HTTP server on the loopback address, without any external network. Every fetch
  * outside loopback hits a trap that fails this regression.
  *
- *   MSYS_NO_PATHCONV=1 node test/webhook-channel.mjs
+ *   MSYS_NO_PATHCONV=1 node test/webhook-channel.test.mjs
  */
 
 import assert from "node:assert/strict";

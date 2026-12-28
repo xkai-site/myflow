@@ -4,7 +4,7 @@ import { dirname, join, relative } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import type { AgentSession, CustomEntry, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
-import { hostOptions, packageRoot, setupHost, write } from "./host.ts";
+import { packageRoot, setupHost, write } from "./host.ts";
 
 function call(id: string, name: string, args: object) {
   return { type: "toolCall", id, name, arguments: args };
@@ -16,7 +16,7 @@ function feedback(entries: SessionEntry[]) {
 
 const algorithmVersion = "myflow:skill-select:v2";
 
-test("Pi: Feedback through the agent loop", hostOptions, async t => {
+test("Pi: Feedback through the agent loop", async t => {
   const { sdk, home, agentDir, cwd, respond } = await setupHost(t);
   const settings = join(agentDir, "settings.json");
   write(settings, JSON.stringify({ packages: [packageRoot], defaultTools: ["+codemode"], compaction: { keepRecentTokens: 32 } }));

@@ -268,8 +268,12 @@ step("Readiness distinguishes addresses, code, unavailable store, off, unused, a
 step("Core and native boundary cannot import Pi or dispatch by platform; no home-grown encryption", () => {
   const core = fs.readFileSync(new URL("../src/mail/credentials.ts", import.meta.url), "utf8");
   const native = fs.readFileSync(new URL("../src/infrastructure/keyring.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(core, /process\.|node:|pi-coding-agent|pi-tui|@napi-rs\/keyring|writeFile|encrypt/);
-  assert.doesNotMatch(native, /process.platform|win32|explorer|writeFile|encrypt/);
+  assert.doesNotMatch(core, /\bprocess\s*\.|["'`](?:node:|(?:@earendil-works\/)?pi-(?:coding-agent|tui)\b|@napi-rs\/keyring\b)/);
+  assert.doesNotMatch(native, /\bprocess\s*\.\s*platform\b|["'`](?:win32|explorer(?:\.exe)?)["'`]/i);
+  for (const source of [core, native]) {
+    // Match module names and calls, not prose such as "unencrypted".
+    assert.doesNotMatch(source, /["'`](?:node:)?(?:fs|crypto)(?:\/[^"'`]+)?["'`]|\b(?:writeFile|encrypt)\w*\s*\(/);
+  }
 });
 step("A legacy QQ code binds once; each authorization target has its own system entry and injection", () => {
   const require = createRequire(import.meta.url);

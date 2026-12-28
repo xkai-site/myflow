@@ -78,6 +78,14 @@ pi -e ./extensions/index.ts
 - 损坏的配置文件拒绝覆盖：通知降级为仅本机失败提醒，API 单独关闭。
 - API 参数、Webhook URL 与认证 headers 只通过 JSON 配置，不进入本对话选择。
 
+保存或恢复默认设置时，插件使用与配置文件同目录的 `config.json.lock` 锁目录，避免多个 Pi 进程互相覆盖。若提示配置正在写入，请稍后重试；插件不会自动清除锁。若进程异常退出后仍提示占用，**先确认所有可能写入该配置的进程均已退出**，再用 `rmdir` 删除空锁目录：
+
+```sh
+rmdir "$HOME/.pi/agent/pi-notification/config.json.lock"
+```
+
+自定义 agent 目录请使用对应路径。目录非空时不要递归删除，也不要删除 `config.json`。手工编辑器不遵守此锁，请勿与插件同时写入。
+
 ### 统一接收方式与规则
 
 顶层 `channels` 默认 `["terminal"]`，每条规则默认 `channels: "inherit"`，表示跟随统一接收方式。
@@ -479,34 +487,32 @@ HTTP 输出仅支持 http/https，拒绝内嵌 URL 凭据和重定向。配置�
 
 ```sh
 npm ci --legacy-peer-deps --ignore-scripts
-npm run test:api          # 只改消息 API：先跑对应专项
+npm run test:api          # 消息 API 专项（全部用例）
 npm run test:unit         # 配置、状态、渠道及 SDK 定位等轻量测试
-npm run test:unit:serial  # 原 15 个专项逐个直跑，首错即停；不含 SDK 定位
-npm test                  # 完整回归；提交、CI 和发布前仍跑全套
+npm run test:unit:serial  # 同一组轻量测试，每次只运行一个文件
+npm run test:integration  # UI、真实 SDK 生命周期和真实 CLI
+npm test                  # 轻量组通过后再运行集成组
 ```
 
-测试使用支持直接运行 TypeScript 的 Node.js，已在 Node.js 24.22.2 验证。`npm run test:unit` 执行配置、路由、渠道与 API 测试，使用开发依赖中的 Pi TUI 1.11.0 宽度工具；UI 与宿主测试使用本机 Pi 1.11.0 SDK/CLI 及其依赖。
+测试使用 Node.js 24.22.2 验证。轻量组使用开发依赖中的 Pi TUI 1.11.0 宽度工具；集成组使用本机 Pi 1.11.0 SDK/CLI 及其依赖。
 
-`npm test` 先运行轻量组（含 SDK 定位，原生 `node --test`，最多 4 个文件进程），全部通过后再调度 UI、真实 SDK 生命周期和真实 CLI（最多 2 个文件进程）。SDK 定位也可以单独用 `npm run test:sdk-path` 验证。文件内的用例、Session 和 CLI 启停仍保序。不必为局部修改反复跑全套：例如改设置界面先跑 `test:ui`，改会话钩子先跑 `test:host`，涉及真实启动/退出再跑 `test:cli`。完整验证不要设置 `PI_SKIP_CLI`、专项筛选或快照更新变量。需要排查资源竞争时，可按旧顺序完整串跑：
+Node 原生测试运行器按文件名发现测试：`test/*.test.{ts,mjs}` 为轻量组（含 SDK 定位和投递子进程，最多 4 个文件进程），`test/*.integration.{ts,mjs}` 为集成组（最多 2 个文件进程）。文件内的用例、Session 和 CLI 启停仍保序。排查资源竞争可用 `test:unit:serial`；局部修改可先跑下表对应专项。
 
-```sh
-npm run test:unit:serial && npm run test:sdk-path && node --test test/delivery-process.test.ts &&
-  npm run test:ui && npm run test:host && npm run test:cli
-```
+CLI 冒烟不允许设置 `PI_SKIP_CLI`，设置后直接报错。旧环境变量 `PI_MESSAGE_TEST_FILTER` 与 `PI_NOTIFY_UPDATE_LAYOUTS` 不再生效。只想筛选消息 API 用例时，显式运行 `npm run test:api:filter -- "^真实 HTTP"`，按名称正则匹配，匹配不到则失败。只有 `npm run test:ui:update` 会更新布局快照；有意更新时请审查快照差异，再运行 `npm run test:ui` 验证。
 
 验收时建议将环境变量 `PI_SDK` 设为目标安装的 `pi-coding-agent/dist/index.js` 绝对路径，SDK 测试与 CLI 冒烟就会使用同一安装；也可在单个脚本后通过 `--` 传入 SDK 路径。`PI_BIN` 用于选择启动器，不与 `PI_SDK` 或 SDK 路径参数同时指定。如果 PATH 或 `PI_BIN` 选中的启动器没有可确认归属的 SDK，CLI 测试直接用该启动器，SDK 测试则报错，不会转用另一份托管安装。日志记录实际执行的 SDK、CLI 入口及版本。Git Bash 运行宿主测试时另设 `MSYS_NO_PATHCONV=1`。
 
 | npm 脚本 | 用途 |
 | --- | --- |
 | `test:credentials` | 纯核心与原生边界模拟：跨平台、无服务、读写删失败、优先级、脱敏和状态失效 |
-| `test:routing` | 统一与独立接收方式、显式测试筛选；`test:kiss` 为兼容别名 |
+| `test:routing` | 统一与独立接收方式、显式测试筛选 |
 | `test:config` / `test:patch` | 配置校验、旧字段兼容、单项保存与恢复 |
 | `test:content` | 内容模式、标题、事件文案和回复排版 |
 | `test:registry` / `test:lifecycle` | 渠道注册、日志清洗、运行状态 |
 | `test:terminal` / `test:service` | 本机通知、合并、冷却、队列与取消 |
 | `test:webhook` / `test:api` / `test:email` | 签名、消息序列、回环 HTTP 与模拟邮件 |
 | `test:sdk-path` | 临时多安装布局：确认不串用其他安装的 SDK/CLI |
-| `npm test` 中的 `test/delivery-process.test.ts` | 真实子进程验证代理失败后不直连、回环白名单、取消、HTTP 重试分类与尝试次数；模拟 SMTP 验证原始地址列表校验、重试跳过已接受的收件人及回执丢失时不重发 |
+| 轻量组中的 `test/delivery-process.test.ts` | 真实子进程验证代理失败后不直连、回环白名单、取消、HTTP 重试分类与尝试次数；模拟 SMTP 验证原始地址列表校验、重试跳过已接受的收件人及回执丢失时不重发 |
 | `test:ui` | 使用真实 Pi TUI `Input` 和 `SelectList` 验证键盘操作、焦点与布局 |
 | `test:host` | 使用真实 SDK 验证 `/notify` 自定义界面接线、会话钩子及独立 Usage Entry 对运行/会话成本的影响 |
 | `test:cli` | 使用真实 CLI 验证插件加载、命令派发、`--no-notify` 静默及 print/JSON 输出 |

@@ -82,6 +82,7 @@ export function homeMenu(state: WarmupState, version: string, live = true): Menu
       { text: inlinePlan ? `${text} · ${daily}` : text, tone },
       ...(!inlinePlan ? [`预热计划：${daily}${zoneChanged ? "（原时区）" : ""}`] : []),
       ...(state.latest ? [`最近结果  ${outcome[state.latest.outcome]}`] : []),
+      ...(state.historyWarning ? [{ text: state.historyWarning, tone: "warning" as const }] : []),
       ...(zoneChanged && config.enabled ? [{ text: "系统时区已变更，请按当前时区重新设置。", tone: "warning" as const }] : []),
       ...(note ? [{ text: note, tone: "muted" as const }] : []),
       ...(config.enabled ? [{ text: "Codex 还有 Credits 时，会跳过预热。", tone: "muted" as const }] : []),
@@ -112,7 +113,8 @@ function recordLabel(entry: Execution): string {
   return entry.result ? outcome[entry.result.outcome] : "请求可能已发送，结果待核查";
 }
 
-export function historyMenu(records: Execution[]): Menu<"back" | `${number}`> {
+export function historyMenu(records: Execution[], issue?: Line): Menu<"back" | `${number}`> {
+  if (issue) return { title: "检查记录", cancel: "返回", lines: [issue], items: [back] };
   return {
     title: "检查记录", cancel: "返回",
     lines: records.length ? ["选择一条记录查看原因。"] : ["还没有计划检查记录。"],

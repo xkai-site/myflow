@@ -19,6 +19,39 @@ test('plugin directory names identify the packages and their distribution reposi
   }
 });
 
+// Node 的通配符零匹配也能退出 0。只固定不可缺失的边界，其余用例由各组自动发现。
+const requiredSuites = {
+  'pi-notification': ['config-write.test.ts', 'delivery-process.test.ts', 'message-api.test.mjs', 'cli-smoke.integration.ts',
+    'host-lifecycle.integration.mjs', 'settings-ui.integration.mjs'],
+  'pi-prompt-optimizer': ['config.test.ts', 'host.test.ts'],
+  'pi-skill-tools': ['search.test.ts', 'visibility-policy.test.ts', 'host.test.ts', 'feedback.test.ts'],
+  'pi-usage-openai': ['warmup.test.ts', 'history-observer.test.ts', 'host.ts'],
+};
+
+for (const name of plugins) {
+  test(`${name} runs its required test groups in full`, () => {
+    const dir = join(packages, name);
+    const { scripts } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    if (name === 'pi-notification') {
+      assert.equal(scripts.test, 'npm run test:unit && npm run test:integration');
+      assert.equal(scripts['test:unit'], 'node --test --test-concurrency=4 "test/*.test.{ts,mjs}"');
+      assert.equal(scripts['test:unit:serial'], scripts['test:unit'].replace('concurrency=4', 'concurrency=1'));
+      assert.equal(scripts['test:integration'], 'node --test --test-concurrency=2 "test/*.integration.{ts,mjs}"');
+    } else {
+      assert.match(scripts.test, /^node --test(?: --test-concurrency=[1-9]\d*)? "test\/\*\.test\.\{ts,mjs\}"$/);
+      assert.ok(readdirSync(join(dir, 'test')).some(file => /\.test\.(ts|mjs)$/.test(file)), 'No tests discovered');
+    }
+    if (name === 'pi-usage-openai') {
+      assert.equal(scripts['test:host'], 'node test/run-host.ts');
+      assert.equal(scripts.typecheck, 'node test/typecheck.ts');
+    }
+    for (const file of requiredSuites[name] ?? []) {
+      const path = join(dir, 'test', file);
+      assert.ok(readFileSync(path, 'utf8').trim(), `Empty test suite: ${path}`);
+    }
+  });
+}
+
 test('README links list every current plugin exactly once', () => {
   const readme = readFileSync(join(root, 'README.md'), 'utf8');
   const links = [...readme.matchAll(/\[([^\]]+)\]\(work\/scripts\/pi\/([^/]+)\/README\.md\)/g)];

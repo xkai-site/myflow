@@ -282,7 +282,7 @@ function stubUiContext(notices) {
  *
  * The command layer hands `custom()` the focusable component; only the rendered result is observed
  * here. Key matching uses a minimal
- * stub; the real `matchesKey` behaviour is covered with the actual library in test/settings-ui.mjs.
+ * stub; the real `matchesKey` behaviour is covered with the actual library in test/settings-ui.integration.mjs.
  */
 const KEY_SEQUENCES = {
   "tui.select.up": ["\x1b[A", "\x1bOA"],
@@ -580,7 +580,7 @@ await step("P0 控制字符清洗 / 脱敏", () => {
 /**
  * These four groups are about judgement semantics, not cooldown policy: coalescing and cooldown are
  * switched off (both zero), otherwise "two runs, two notifications" would be eaten by the cooldown.
- * Cooldown behaviour itself is covered by the `coalesce` host below and by test/service-coalesce.mjs.
+ * Cooldown behaviour itself is covered by the `coalesce` host below and by test/service-coalesce.test.mjs.
  */
 const NO_COALESCE = { version: 1, coalesce: { windowMs: 0, cooldownMs: 0 } };
 
