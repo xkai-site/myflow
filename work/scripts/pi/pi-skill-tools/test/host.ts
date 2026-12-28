@@ -5,8 +5,6 @@ import { dirname, join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const sdkPath = process.env.PI_SDK;
-export const hostOptions = { skip: sdkPath ? false : "set PI_SDK to Pi's dist/index.js" };
 export const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 
 export function write(file: string, text: string) {
@@ -15,6 +13,8 @@ export function write(file: string, text: string) {
 }
 
 export async function setupHost(t: TestContext) {
+  const sdkPath = process.env.PI_SDK;
+  assert.ok(sdkPath, "Set PI_SDK to Pi's dist/index.js for npm test, or run npm run test:unit without Pi.");
   const home = mkdtempSync(join(tmpdir(), "pi-skill-tools-"));
   const agentDir = join(home, ".pi", "agent");
   const cwd = join(home, "project");
@@ -24,9 +24,9 @@ export async function setupHost(t: TestContext) {
     OPENAI_API_KEY: "offline-fixture",
   });
   t.mock.method(globalThis, "fetch", async () => { throw new Error("Network disabled"); });
-  const aiPath = resolve(dirname(sdkPath!), "../../pi-ai/dist/compat.js");
+  const aiPath = resolve(dirname(sdkPath), "../../pi-ai/dist/compat.js");
   const [sdk, ai] = await Promise.all([
-    import(pathToFileURL(sdkPath!).href),
+    import(pathToFileURL(sdkPath).href),
     import(pathToFileURL(aiPath).href),
   ]);
   assert.equal(sdk.getAgentDir(), agentDir);

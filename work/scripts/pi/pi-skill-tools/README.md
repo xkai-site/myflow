@@ -117,8 +117,8 @@ Feedback 只监听 `tool_result`，通过 `pi.appendEntry()` 将成功调用写�
 
 使用 Node.js 24，在插件目录执行：
 
-- `npm run test:unit`：并行运行英文匹配和排序测试，迭代检索算法时不启动 Pi。
-- `npm test`：最多并行运行三个独立的测试文件。指定 Pi SDK 的 `dist/index.js` 绝对路径后还会运行离线宿主测试（未指定时跳过）：
+- `npm run test:unit`：并行运行英文匹配、排序和可见性测试，不启动 Pi。
+- `npm test`：最多并行运行三个独立的测试文件。完整回归包含离线宿主测试，必须指定 Pi SDK 的 `dist/index.js` 绝对路径，否则测试失败：
 
 ```sh
 PI_SDK=/path/to/node_modules/@earendil-works/pi-coding-agent/dist/index.js npm test
