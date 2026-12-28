@@ -4,12 +4,6 @@ import type { CatalogSkill } from "./skills.ts";
 import { visibilityApi, type VisibilityRow as Row } from "./visibility-api.ts";
 import type { GlobalVisibility, ProjectVisibility } from "./visibility-policy.ts";
 
-const sources = { user: "Global", project: "Project", temporary: "Temporary" };
-
-function label(skill: Row, tag = sources[skill.scope]) {
-  return `${replaceControlCharacters(skill.name)} [${tag}]`;
-}
-
 type Review = "changes" | "exit" | "enable";
 
 export function manageVisibility(
@@ -26,7 +20,7 @@ export function manageVisibility(
     const columns: Row[][] = [[], []];
     const groups: Record<string, Row[]> = { "Manual only": [], Temporary: [], Unknown: [], Unloaded: [] };
     // 先按能否调整可见性分组，避免把仅手动 Skill 的旧隐藏记录当成可恢复项。
-    for (const skill of rows().sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const skill of rows()) {
       const { visibility, editable } = status(skill);
       if (editable) columns[visibility === "hidden" ? 1 : 0].push(skill);
       else if (visibility === "unloaded") groups.Unloaded.push(skill);
@@ -34,8 +28,15 @@ export function manageVisibility(
       else if (visibility === "manual-only") groups["Manual only"].push(skill);
       else groups.Unknown.push(skill);
     }
+    const byName = (a: Row, b: Row) => a.name.localeCompare(b.name);
+    for (const column of columns) {
+      column.sort((a, b) => {
+        if (a.scope === b.scope) return byName(a, b);
+        return a.scope === "project" ? -1 : 1;
+      });
+    }
     const restricted = Object.entries(groups).flatMap(([name, skills]) =>
-      skills.map(skill => ({ skill, heading: `${name} (${skills.length})` })),
+      skills.sort(byName).map(skill => ({ skill, heading: `${name} (${skills.length})` })),
     );
     return { columns, restricted };
   }
@@ -92,6 +93,22 @@ export function manageVisibility(
       cursor[active] ??= followed;
     }
 
+    function sourceTag(scope: "project" | "user") {
+      return scope === "project" ? theme.fg("mdLink", "[Project]") : theme.fg("muted", "[Global]");
+    }
+
+    function label(skill: Row, focused: boolean) {
+      const { visibility, editable, denied } = status(skill);
+      const highlight = (text: string) => focused ? theme.fg("accent", text) : text;
+      const name = `${focused ? "› " : "  "}${replaceControlCharacters(skill.name)}`;
+      if (skill.scope === "temporary") {
+        const tag = visibility === "manual-only" ? "Manual only" : visibility === "visible" ? "Visible" : "Unknown";
+        return highlight(`${name} [${tag}]`);
+      }
+      const suffix = !editable && denied ? highlight(" [Denylisted]") : "";
+      return `${highlight(name)} ${sourceTag(skill.scope)}${suffix}`;
+    }
+
     function column(side: number, height: number) {
       const rows = columns[side];
       const index = selectedIndex(side);
@@ -102,10 +119,9 @@ export function manageVisibility(
       if (!rows.length) lines.push(theme.fg("dim", "  (empty)"));
       for (const [row, skill] of rows.slice(start, start + height).entries()) {
         const change = changes.get(skill.scope, skill.name);
-        const marker = change ? theme.fg(change.hidden ? "warning" : "success", change.hidden ? "+" : "-") : " ";
-        const text = label(skill);
+        const marker = change ? theme.fg("accent", "*") : " ";
         const focused = side === active && start + row === index;
-        lines.push(`${marker} ${focused ? theme.fg("accent", `› ${text}`) : `  ${text}`}`);
+        lines.push(`${marker} ${label(skill, focused)}`);
       }
       return lines;
     }
@@ -128,14 +144,7 @@ export function manageVisibility(
           lines.push(theme.fg("muted", heading));
           section = heading;
         }
-        const { visibility, denied } = status(skill);
-        let tag = sources[skill.scope];
-        if (skill.scope === "temporary") {
-          if (visibility === "manual-only") tag = "Manual only";
-          else tag = visibility === "visible" ? "Visible" : "Unknown";
-        }
-        const text = label(skill, tag) + (denied ? " [Denylisted]" : "");
-        lines.push(start + row === index ? theme.fg("accent", `› ${text}`) : `  ${text}`);
+        lines.push(label(skill, start + row === index));
       }
       lines.push(...wrapTextWithAnsi(theme.fg("muted", "↑↓ Browse   Esc Back"), width));
       return lines.map(line => truncateToWidth(line, width, "…"));
@@ -173,14 +182,14 @@ export function manageVisibility(
       const entries = changes.entries.sort((a, b) => Number(b.pending) - Number(a.pending));
       const pending = entries.filter(entry => entry.pending).length;
       offset = Math.min(offset, Math.max(0, entries.length - pageSize()));
-      const lines = [theme.bold(`Denylist changes | ${pending} pending, ${entries.length - pending} saved`)];
+      const lines = [theme.bold(`Visibility changes | ${pending} pending, ${entries.length - pending} saved`)];
       if (!entries.length) lines.push(theme.fg("dim", "No changes"));
       for (const change of entries.slice(offset, offset + pageSize())) {
         const status = change.pending ? theme.fg("warning", "Pending") : theme.fg("muted", "Saved  ");
-        const verb = change.hidden ? "+ Add   " : "- Remove";
+        const verb = change.hidden ? "Hide" : "Show";
         const name = replaceControlCharacters(change.name);
-        const scope = sources[change.scope];
-        lines.push(width < 48 ? `${change.hidden ? "+" : "-"} ${name} [${scope}] ${status}` : `${status}  ${verb}  [${scope}] ${name}`);
+        const scope = sourceTag(change.scope);
+        lines.push(width < 48 ? `${verb} ${name} ${scope} ${status}` : `${status}  ${verb}  ${scope} ${name}`);
       }
       if (entries.length > pageSize()) {
         lines.push(theme.fg("muted", `↑↓ Scroll   ${offset + 1}-${offset + pageSize()} of ${entries.length}`));
@@ -207,16 +216,12 @@ export function manageVisibility(
           lines.push(first + theme.fg("borderMuted", " │ ") + (right[row] ?? ""));
         }
         const entries = changes.entries;
-        const added = entries.filter(entry => entry.hidden).length;
         const pending = entries.filter(entry => entry.pending).length;
         const state = theme.fg(autoSave ? "success" : "warning", autoSave ? "ON" : "OFF");
-        const summary = entries.length ? ` (+${added}/-${entries.length - added})` : "";
-        let status = "";
-        if (pending) status = theme.fg("warning", `S Review & save (${pending})`);
-        else if (entries.length) status = theme.fg("success", "Saved");
-        const info = [`A Auto-save: ${state}`, `C Changes: ${entries.length}${summary}`];
+        const info = [`A Auto-save: ${state}`, `C Changes: ${entries.length}`];
         if (restricted.length) info.push(`R Read-only: ${restricted.length}`);
-        if (status) info.push(status);
+        if (pending) info.push(theme.fg("warning", `S Review & save (${pending})`));
+        else if (entries.length && !error) info.push(theme.fg("success", "All changes saved"));
         const enter = columns[active].length ? "Enter Move   " : "";
         if (error) lines.push(theme.fg("error", error));
         lines.push(...wrapTextWithAnsi(info.join("   "), width));

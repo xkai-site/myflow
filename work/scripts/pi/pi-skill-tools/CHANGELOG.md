@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.4.1]
+
+### Changed
+
+- `/skill-visibility` 两栏都先列出项目 Skill，再列出全局 Skill。同一来源按名称排序，来源标签用不同颜色区分。
+- `*` 统一标记有变更的 Skill。底部显示变更总数和待保存数量，全部保存后持续显示 `All changes saved`。
+- 审核页用 `Hide` 和 `Show` 表示隐藏和显示，`Pending` 和 `Saved` 仍表示保存状态。
+
 ## [0.4.0]
 
 ### Added

@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import type { Component } from "@earendil-works/pi-tui";
 import { hostOptions, packageRoot, setupHost, write } from "./host.ts";
 
@@ -236,7 +237,8 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
       addSkill(agentDir, "enabled-demo", "Fixture enabled", "disable-model-invocation: false\n");
     });
     const tui = await import(pathToFileURL(join(sdk.getPackageDir(), "../pi-tui/dist/index.js")).href);
-    const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+    const themes = await import(pathToFileURL(join(sdk.getPackageDir(), "dist/modes/interactive/theme/theme.js")).href);
+    const theme = themes.getThemeByName("dark");
     const terminal = { terminal: { rows: 24 }, requestRender() {} };
     let interact: (screen: Component) => void;
     const notifications: string[] = [];
@@ -255,15 +257,18 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
       },
     });
 
-    async function open(...steps: (string | (() => void))[]) {
+    async function open(...steps: (string | ((screen: Component) => void))[]) {
       const frames: string[] = [];
       interact = screen => {
-        frames.push(screen.render(90).join("\n"));
+        const capture = () => {
+          frames.push(stripVTControlCharacters(screen.render(90).join("\n")));
+          assert.ok(screen.render(23).every(line => tui.visibleWidth(line) <= 23));
+        };
+        capture();
         for (const step of steps) {
           if (typeof step === "string") screen.handleInput!(step);
-          else step();
-          frames.push(screen.render(90).join("\n"));
-          assert.ok(screen.render(23).every(line => tui.visibleWidth(line) <= 23));
+          else step(screen);
+          capture();
         }
       };
       await session.prompt("/skill-visibility");
@@ -285,7 +290,10 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
     assert.match(empty, /R Read-only: 3/);
     assert.match(empty, /enabled-demo \[Global\]/);
     assert.doesNotMatch(empty, /not-a-skill|temporary-demo|native-hidden|dual-blocked/);
-    assert.match(last, /› project-demo \[Project\]/);
+    assert.match(empty, /› project-demo \[Project\]/);
+    assert.match(empty, /C Changes: 0/);
+    assert.doesNotMatch(empty, /saved|Review & save/i);
+    assert.match(last, /› package-demo \[Global\]/);
     assert.match(restricted, /Manual only \(2\)\n› dual-blocked \[Global\]\n  native-hidden \[Global\]/);
     assert.match(temporary, /Temporary \(1\)\n› temporary-demo \[Visible\]/);
     assert.doesNotMatch(temporary, /Clear denylist|Enter Move/);
@@ -308,15 +316,52 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
       assert.equal(existsSync(config), false);
     });
 
+    await t.test("both columns sort by source then name; read-only skills use the same source colors", async t => {
+      const root = join(cwd, ".agents");
+      const files = ["z-project", "y-project", "x-project"].map(name => addSkill(root, name));
+      files.push(addSkill(root, "manual-project", "Manual", "disable-model-invocation: true\n"));
+      t.after(async () => {
+        for (const file of files) rmSync(file);
+        await session.reload();
+      });
+      await session.reload();
+      const project = theme.fg("mdLink", "[Project]");
+      const global = theme.fg("muted", "[Global]");
+      assert.notEqual(theme.getFgAnsi("mdLink"), theme.getFgAnsi("muted"));
+      function checkTags(screen: Component) {
+        const frame = screen.render(90).join("\n");
+        assert.ok(frame.includes(project));
+        assert.ok(frame.includes(global));
+      }
+      const frames = await open("a", enter, left, enter, left, down, down, enter, left, enter,
+        checkTags, "r", checkTags, esc, esc, "d");
+      const rows = frames[10].split("\n").slice(2, 6);
+      assert.deepEqual(rows.map(row => row.match(/[\w-]+-(?:project|demo)/g)), [
+        ["y-project", "project-demo"], ["z-project", "x-project"],
+        ["local-demo", "default-demo"], ["package-demo", "enabled-demo"],
+      ]);
+    });
+
     await t.test("manual changes stay in the UI until confirmed; exit offers discard", async () => {
       const frames = await open("a", enter, left, enter, left, down, down, enter, "s", esc, esc, "d");
       assert.match(frames[1], /Auto-save: OFF/);
-      assert.match(frames[8], /Changes: 3 \(\+3\/-0\).*Review & save \(3\)/);
-      assert.match(frames[9], /3 pending, 0 saved/);
-      assert.match(frames[9], /Pending\s+\+ Add\s+\[Global\] default-demo/);
-      assert.match(frames[9], /Pending\s+\+ Add\s+\[Project\] project-demo/);
+      assert.match(frames[8], /C Changes: 3\s+R Read-only: 3\s+S Review & save \(3\)/);
+      assert.doesNotMatch(frames[8], /\+\d+\/-\d+|All changes saved/);
+      assert.match(frames[9], /Visibility changes \| 3 pending, 0 saved/);
+      assert.match(frames[9], /Pending\s+Hide\s+\[Global\] default-demo/);
+      assert.match(frames[9], /Pending\s+Hide\s+\[Project\] project-demo/);
       assert.match(frames[11], /D Discard pending and close/);
       assert.equal(existsSync(config), false);
+      assert.equal(existsSync(policies), false);
+    });
+
+    await t.test("undo clears the marker and save hint; confirming exit saves only the remaining change", async t => {
+      t.after(() => rmSync(config, { force: true }));
+      const frames = await open(enter, enter, down, enter, esc, enter);
+      assert.match(frames[1], /\* › project-demo \[Project\]/);
+      assert.equal(frames[2], frames[0]);
+      assert.match(frames[5], /Enter Save and close/);
+      assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { denylist: ["default-demo"] });
       assert.equal(existsSync(policies), false);
     });
 
@@ -326,9 +371,9 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
       terminal.terminal.rows = 24;
       assert.match(frames[6], /1-2 of 3/);
       assert.match(frames[7], /2-3 of 3/);
-      assert.match(frames[7], /local-demo/);
+      assert.match(frames[7], /enabled-demo/);
       assert.match(frames[10], /2 pending, 0 saved/);
-      assert.doesNotMatch(frames[10], /local-demo/);
+      assert.doesNotMatch(frames[10], /enabled-demo/);
       assert.equal(existsSync(config), false);
     });
 
@@ -337,30 +382,49 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
         assert.equal(existsSync(config), false);
         assert.equal(existsSync(policies), false);
       };
-      const frames = await open(enter, left, down, down, down, enter, "s", checkDraft, enter, "c", esc);
+      const frames = await open(enter, left, enter, "s", checkDraft, enter, "c", esc);
       assert.match(frames[0], /Auto-save: OFF/);
-      assert.match(frames[9], /Changes: 2 .*Saved/);
-      assert.match(frames[10], /0 pending, 2 saved/);
+      assert.match(frames[6], /Changes: 2 .*All changes saved/);
+      assert.match(frames[7], /0 pending, 2 saved/);
+      assert.equal(frames[8], frames[6]);
       assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { denylist: ["default-demo"] });
       const projectFile = join(policies, readdirSync(policies)[0]);
-      assert.deepEqual(JSON.parse(readFileSync(projectFile, "utf8")).hidden, { "project:project-demo": true });
-      const restore = await open(right, enter, right, enter, "a", esc, "a", enter);
-      assert.match(restore[5], /Enter Save and enable auto-save/);
-      assert.match(restore[5], /- Remove\s+\[Project\] project-demo/);
-      assert.match(restore[6], /Auto-save: OFF/);
-      assert.match(restore[8], /Auto-save: ON/);
+      const policy = readFileSync(projectFile, "utf8");
+      assert.deepEqual(JSON.parse(policy).hidden, { "project:project-demo": true });
+      const restore = await open(right, enter, right, enter, "s", screen => {
+        assert.match(stripVTControlCharacters(screen.render(40).join("\n")), /Show project-demo \[Project\] Pending/);
+        write(projectFile, "{");
+      }, enter, esc, () => write(projectFile, policy), "a", esc, "a", enter);
+      assert.match(restore[2], /\* › project-demo \[Project\]/);
+      assert.match(restore[7], /Save failed/);
+      assert.match(restore[7], /Pending\s+Show\s+\[Project\] project-demo/);
+      assert.match(restore[7], /Saved\s+Show\s+\[Global\] default-demo/);
+      assert.match(restore[8], /Changes: 2 .*S Review & save \(1\)/);
+      assert.doesNotMatch(restore[8], /All changes saved/);
+      assert.match(restore[10], /Enter Save and enable auto-save/);
+      assert.match(restore[11], /Auto-save: OFF/);
+      assert.match(restore[13], /Auto-save: ON.*All changes saved/);
       assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { denylist: [] });
       assert.equal(existsSync(projectFile), false);
       rmSync(policies, { recursive: true });
       rmSync(config);
     });
 
-    const [, , added, returned, again, review] = await open(down, enter, left, right, "c", esc);
-    assert.match(added, /│\s+\+ › enabled-demo \[Global\]/);
-    assert.match(added, /Changes: 1 .*Saved/);
-    assert.match(review, /Saved\s+\+ Add\s+\[Global\] enabled-demo/);
+    const [, , , added, returned, again, review] = await open(down, down, enter, left, right, "c", screen => {
+      assert.match(stripVTControlCharacters(screen.render(23).join("\n")), /Hide enabled-demo \[Glo…/);
+    }, esc, screen => {
+      const frame = screen.render(90).join("\n");
+      assert.ok(frame.includes(theme.fg("success", "All changes saved")));
+      assert.ok(frame.includes(theme.fg("accent", "› enabled-demo") + " " + theme.fg("muted", "[Global]")));
+      const narrow = screen.render(45);
+      assert.ok(narrow.every(line => tui.visibleWidth(line) <= 45));
+      assert.equal(stripVTControlCharacters(narrow[2]), "    project-demo [Pr… │ * › enabled-demo [Gl…");
+    });
+    assert.match(added, /│\s+\* › enabled-demo \[Global\]/);
+    assert.match(added, /Changes: 1 .*All changes saved/);
+    assert.match(review, /Saved\s+Hide\s+\[Global\] enabled-demo/);
     assert.match(returned, /› local-demo \[Global\]/);
-    assert.match(again, /│\s+\+ › enabled-demo/);
+    assert.equal(again, added);
     assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { denylist: ["enabled-demo"] });
     assert.equal(existsSync(policies), false);
     assert.deepEqual(session.messages, before);
@@ -403,24 +467,24 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
     // 在两边都浏览过，再在排序靠前的位置插入条目。切回时仍选中原来的条目。
     write(config, JSON.stringify({ denylist: ["default-demo", "local-demo", "package-demo"], extra: true }));
     terminal.terminal.rows = 10;
-    const frames = await open(right, down, down, left, enter, left, right, enter, right, "\t");
-    assert.match(frames[5], /│\s+\+ › enabled-demo/);
-    assert.match(frames[6], /› project-demo/);
-    assert.match(frames[7], /│\s+› package-demo/);
-    assert.match(frames[8], /› package-demo/);
-    assert.match(frames[9], /│\s+› local-demo/);
-    assert.match(frames[10], /› project-demo/);
+    const frames = await open(right, down, down, left, down, enter, left, right, enter, right, "\t");
+    assert.match(frames[6], /│\s+\* › enabled-demo/);
+    assert.match(frames[7], /› project-demo/);
+    assert.match(frames[8], /│\s+› package-demo/);
+    assert.match(frames[9], /› package-demo/);
+    assert.match(frames[10], /│\s+› local-demo/);
+    assert.match(frames[11], /› project-demo/);
     terminal.terminal.rows = 24;
     assert.equal(existsSync(policies), false);
 
     write(config, JSON.stringify({ denylist: ["default-demo", "project-demo"], extra: true }));
     const [, selected, removed] = await open("\t", enter);
     assert.match(selected, /│\s+› default-demo \[Global\]/);
-    assert.match(removed, /- › default-demo \[Global\]\s+│/);
+    assert.match(removed, /\* › default-demo \[Global\]\s+│/);
     const global = readFileSync(config, "utf8");
     assert.deepEqual(JSON.parse(global), { denylist: ["project-demo"], extra: true });
-    const moved = (await open(down, down, down, down, enter)).at(-1)!;
-    assert.match(moved, /│\s+\+ › project-demo \[Project\]/);
+    const moved = (await open(enter)).at(-1)!;
+    assert.match(moved, /│\s+\* › project-demo \[Project\]/);
     const file = join(policies, readdirSync(policies)[0]);
     assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).hidden, { "project:project-demo": true });
     assert.equal(readFileSync(config, "utf8"), global);
@@ -452,8 +516,11 @@ test("Pi: registered skills, prompt visibility and native invocation", hostOptio
       assert.equal(readFileSync(file, "utf8"), policy);
     });
 
-    const [, , , failed] = await open(right, () => write(file, "{"), enter);
+    const [, saved, , , failed] = await open(enter, up, () => write(file, "{"), enter);
+    assert.match(saved, /All changes saved/);
     assert.match(failed, /Save failed/);
+    assert.doesNotMatch(failed, /All changes saved/);
+    write(config, global);
     assert.match(failed, /│\s+› project-demo \[Project\]/);
     assert.equal(readFileSync(file, "utf8"), "{");
     const length = session.messages.length;
