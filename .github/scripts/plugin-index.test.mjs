@@ -21,7 +21,7 @@ test('plugin directory names identify the packages and their distribution reposi
 
 // Node 的通配符零匹配也能退出 0。只固定不可缺失的边界，其余用例由各组自动发现。
 const requiredSuites = {
-  'pi-notification': ['delivery-process.test.ts', 'message-api.test.mjs', 'cli-smoke.integration.ts',
+  'pi-notification': ['config-write.test.ts', 'delivery-process.test.ts', 'message-api.test.mjs', 'cli-smoke.integration.ts',
     'host-lifecycle.integration.mjs', 'settings-ui.integration.mjs'],
   'pi-prompt-optimizer': ['config.test.ts', 'host.test.ts'],
   'pi-skill-tools': ['search.test.ts', 'visibility-policy.test.ts', 'host.test.ts', 'feedback.test.ts'],
