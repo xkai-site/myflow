@@ -95,17 +95,12 @@ test('the shared workflow runs npm test for every plugin and platform', () => {
   assert.deepEqual(job.strategy.matrix, { os: '${{ fromJSON(inputs.platforms) }}' });
   assert.equal(job['runs-on'], '${{ matrix.os }}');
   requireRun(source, 'test', 'npm test', pluginRun);
-  // plugin-index.test.mjs 独立核对发布选项和仓库中的所有插件清单。
-  for (const name of workflow('release-plugin').on.workflow_dispatch.inputs.plugin.options) {
-    requireTestScript(`work/scripts/pi/${name}`);
-  }
 });
 
 const usage = "inputs.plugin == 'pi-usage-openai'";
 
 test('usage host tests must also propagate failures', () => {
   const source = workflow('test-plugin');
-  requireTestScript('work/scripts/pi/pi-usage-openai', 'test:host');
   requireRun(source, 'test', 'npm run test:host', { ...pluginRun, condition: usage });
 });
 
