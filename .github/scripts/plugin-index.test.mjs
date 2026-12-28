@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +25,7 @@ const requiredSuites = {
     'host-lifecycle.integration.mjs', 'settings-ui.integration.mjs'],
   'pi-prompt-optimizer': ['config.test.ts', 'host.test.ts'],
   'pi-skill-tools': ['search.test.ts', 'visibility-policy.test.ts', 'host.test.ts', 'feedback.test.ts'],
-  'pi-usage-openai': ['warmup.test.ts', 'host.ts'],
+  'pi-usage-openai': ['warmup.test.ts', 'history-observer.test.ts', 'host.ts'],
 };
 
 for (const name of plugins) {
@@ -38,8 +38,8 @@ for (const name of plugins) {
       assert.equal(scripts['test:unit:serial'], scripts['test:unit'].replace('concurrency=4', 'concurrency=1'));
       assert.equal(scripts['test:integration'], 'node --test --test-concurrency=2 "test/*.integration.{ts,mjs}"');
     } else {
-      assert.match(scripts.test, /^node --test(?: --test-concurrency=[1-9]\d*)? test\/\*\.test\.ts$/);
-      assert.ok(readdirSync(join(dir, 'test')).some(file => file.endsWith('.test.ts')), 'No tests discovered');
+      assert.match(scripts.test, /^node --test(?: --test-concurrency=[1-9]\d*)? "test\/\*\.test\.\{ts,mjs\}"$/);
+      assert.ok(readdirSync(join(dir, 'test')).some(file => /\.test\.(ts|mjs)$/.test(file)), 'No tests discovered');
     }
     if (name === 'pi-usage-openai') {
       assert.equal(scripts['test:host'], 'node test/run-host.ts');
@@ -47,8 +47,7 @@ for (const name of plugins) {
     }
     for (const file of requiredSuites[name] ?? []) {
       const path = join(dir, 'test', file);
-      const stat = statSync(path);
-      assert.ok(stat.isFile() && stat.size > 0, `Missing test suite: ${path}`);
+      assert.ok(readFileSync(path, 'utf8').trim(), `Empty test suite: ${path}`);
     }
   });
 }
