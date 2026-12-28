@@ -5,9 +5,9 @@
  * A separate script because these are all time- and order-dependent policies: an injected clock
  * and fake channels make the assertions fast and deterministic, with no SDK, no real session and
  * no notification. The host-level effects (defaults, recovery after `cooldownMs=0`, coalescing of
- * `immediate` tool failures) are covered by L1/L2/K3 in `test/host-lifecycle.mjs`.
+ * `immediate` tool failures) are covered by L1/L2/K3 in `test/host-lifecycle.integration.mjs`.
  *
- *   MSYS_NO_PATHCONV=1 node test/service-coalesce.mjs
+ *   MSYS_NO_PATHCONV=1 node test/service-coalesce.test.mjs
  */
 
 import assert from "node:assert/strict";

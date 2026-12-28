@@ -7,7 +7,7 @@
  * Whether a notification is actually displayed depends on the terminal emulator and can only be
  * confirmed by hand.
  *
- *   MSYS_NO_PATHCONV=1 node test/terminal-channel.ts
+ *   MSYS_NO_PATHCONV=1 node test/terminal-channel.test.ts
  */
 
 import assert from "node:assert/strict";

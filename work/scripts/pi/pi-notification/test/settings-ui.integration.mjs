@@ -205,7 +205,9 @@ function confirm(h) {
   h.press(K.down); h.press(K.enter);
 }
 function choose(h, label) { row(h, label, true); }
-try {
+async function runChecks({ updateLayouts }) {
+  const layoutFile = new URL("./fixtures/notification-layout.json", import.meta.url);
+  let updatedLayouts;
   await step("首页是紧凑控制中心：生效状态、常用任务与明确保存入口", () => {
     const h = harness();
     assert.match(h.frame().join(""), /通知总开关.*提醒时机.*本机通知.*邮箱通知.*发送测试通知.*更多设置/);
@@ -1384,12 +1386,11 @@ try {
     const unused = harness({ channels: [], providers: [{ id: "terminal", type: "terminal", enabled: false }] });
     row(unused, "本机通知", true);
     for (const width of [40, 70, 110]) frames[`enable-review-${width}`] = unused.frame(width);
-    const file = new URL("./fixtures/notification-layout.json", import.meta.url);
-    if (process.env.PI_NOTIFY_UPDATE_LAYOUTS === "1") fs.writeFileSync(file, JSON.stringify(frames, null, 2) + "\n");
-    assert.deepEqual(frames, JSON.parse(fs.readFileSync(file, "utf8")));
+    if (updateLayouts) updatedLayouts = frames;
+    else assert.deepEqual(frames, JSON.parse(fs.readFileSync(layoutFile, "utf8")));
   });
   await step("Pi 亮色/暗色主题在 40/70/110 列保持相同可见布局，标题中性且焦点突出", () => {
-    const frames = JSON.parse(fs.readFileSync(new URL("./fixtures/notification-layout.json", import.meta.url), "utf8"));
+    const frames = updatedLayouts ?? JSON.parse(fs.readFileSync(layoutFile, "utf8"));
     for (const name of ["light", "dark"]) {
       const theme = getThemeByName(name); assert.ok(theme, `Pi 内置主题 ${name}`);
       const h = harness(undefined, { theme, vault: {} });
@@ -1430,9 +1431,20 @@ try {
     const h = harness({ enabled: false }); h.press(K.status); assert.equal(h.frame()[0], "状态与诊断"); row(h, "重新读取配置", true); assert.equal(h.calls.reload, 1);
     h.press(K.esc); h.press(K.test); assert.equal(h.calls.test.length, 1);
   });
-} finally {
-  cleanup();
-  process.off("exit", cleanup);
+  if (updatedLayouts && failures.length === 0) {
+    fs.writeFileSync(layoutFile, JSON.stringify(updatedLayouts, null, 2) + "\n");
+  }
 }
-console.log(`UI: ${passed} passed, ${failures.length} failed`);
-if (failures.length) process.exitCode = 1;
+
+export async function runUiChecks({ updateLayouts = false } = {}) {
+  try {
+    await runChecks({ updateLayouts });
+  } finally {
+    cleanup();
+    process.off("exit", cleanup);
+  }
+  console.log(`UI: ${passed} passed, ${failures.length} failed`);
+  if (failures.length) process.exitCode = 1;
+}
+
+if (import.meta.main) await runUiChecks();

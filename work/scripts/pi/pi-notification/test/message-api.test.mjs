@@ -12,10 +12,19 @@ import { createRuntime } from "../src/runtime.ts";
 import { applyOverlay, overlayEntryData, overlayFromEntry } from "../src/settings-state.ts";
 import { sendHttpBody, validateHttpOptions } from "../src/providers/http.ts";
 
+const args = process.argv.slice(2);
+let filter;
+if (args.length > 0) {
+  assert.ok(args.length === 2 && args[0] === "--filter" && args[1], "用法：npm run test:api:filter -- '<正则>'");
+  filter = new RegExp(args[1]);
+}
+
 const log = { log() {}, record() {} };
 const failures = [];
+let matched = 0;
 async function step(name, run) {
-  if (process.env.PI_MESSAGE_TEST_FILTER && !new RegExp(process.env.PI_MESSAGE_TEST_FILTER).test(name)) return;
+  if (filter && !filter.test(name)) return;
+  matched++;
   try { await run(); console.log(`  ✓ ${name}`); }
   catch (error) { failures.push({ name, error }); console.error(`  ✗ ${name}: ${error.message}`); }
 }
@@ -325,6 +334,8 @@ try {
   delete process.env.PI_MESSAGE_TEST_SECRET;
   server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
 }
+assert.ok(matched > 0, `没有匹配的 API 用例：${filter}`);
 for (const { name, error } of failures) console.error(`\n[FAIL] ${name}\n${error.stack}`);
 if (failures.length) process.exitCode = 1;
+else if (filter) console.log(`\n通过：匹配 ${filter} 的 ${matched} 个 API 用例。`);
 else console.log("\n通过：消息契约 / API 配置 / 队列 / HTTP / runtime 全部成立。");

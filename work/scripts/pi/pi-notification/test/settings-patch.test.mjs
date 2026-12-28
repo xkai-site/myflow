@@ -6,9 +6,9 @@
  * candidate the current value?". They are pure functions, so no SDK, session or clock is needed.
  *
  * The end-to-end effects are covered elsewhere: the three-layer precedence and the fork rule in
- * test/host-lifecycle.mjs (S1-S5), the rendered rows in test/settings-ui.mjs.
+ * test/host-lifecycle.integration.mjs (S1-S5), the rendered rows in test/settings-ui.integration.mjs.
  *
- *   MSYS_NO_PATHCONV=1 node test/settings-patch.mjs
+ *   MSYS_NO_PATHCONV=1 node test/settings-patch.test.mjs
  */
 
 import assert from "node:assert/strict";
