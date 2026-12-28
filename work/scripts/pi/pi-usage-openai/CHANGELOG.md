@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- 查看预热状态或检查记录时，若后台恰好更新历史，会重读一次；仍无法读到稳定记录时只提示暂时不可读，不再误报损坏或隔离。启动和发送预热的校验保持不变。
+
 ## [0.4.4]
 
 ### Changed

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { ensureState, HistoryStateError, load, readConfig, save, tryLock, type Config, type History, type Launch } from "./state.ts";
+import { ensureState, HistoryStateError, load, observeHistory, readConfig, save, tryLock, type Config, type Launch } from "./state.ts";
 import { firstCheck, localZone, validTime } from "./schedule.ts";
 import type { Profile } from "./pi-runtime.ts";
 
@@ -26,7 +26,7 @@ function readHeartbeat(dir: string) {
   try { return load(dir, "status"); } catch { return undefined; }
 }
 
-export function backgroundState(dir: string) {
+function readBackgroundState(dir: string) {
   ensureState(dir);
   const release = tryLock(dir, "worker");
   release?.();
@@ -34,19 +34,23 @@ export function backgroundState(dir: string) {
   const launch = load(dir, "launch");
   const status = readHeartbeat(dir);
   const current = status?.id === launch?.id ? status : undefined;
-  const config = readConfig(dir);
-  let history: History | undefined;
-  let historyError: string | undefined;
-  try { history = load(dir, "history"); } catch (error) {
-    if (!(error instanceof HistoryStateError)) throw error;
-    historyError = error.message;
-  }
   return {
-    config, status: current, launch, running, historyError,
+    config: readConfig(dir), status: current, launch, running,
     starting: launch !== undefined && !current && Math.abs(Date.now() - launch.at) < START_WINDOW,
     stale: current !== undefined && Math.abs(Date.now() - current.updatedAt) > 45_000,
+  };
+}
+
+export function backgroundState(dir: string) {
+  const state = readBackgroundState(dir);
+  const observation = observeHistory(dir);
+  const history = observation.kind === "available" ? observation.value : undefined;
+  return {
+    ...state,
+    historyError: observation.kind === "invalid" || observation.kind === "blocked" ? observation.message : undefined,
+    historyWarning: observation.kind === "changing" ? observation.message : undefined,
     latest: history?.latest,
-    observedAt: history?.observation?.account === config.account ? history?.observation?.samples.at(-1)?.at : undefined,
+    observedAt: history?.observation?.account === state.config.account ? history?.observation?.samples.at(-1)?.at : undefined,
   };
 }
 
@@ -89,8 +93,8 @@ export async function startBackground(profile: Profile, identity: { account: str
   const release = stateLock(dir);
   let launch: Launch;
   try {
-    const current = backgroundState(dir);
-    if (current.historyError) throw new HistoryStateError();
+    const current = readBackgroundState(dir);
+    load(dir, "history");
     if (current.running) throw new Error("后台仍持有运行锁；请等待进程停止，不会启动第二份。");
     if (current.config.revision !== expectedRevision) throw new WarmupConfigChanged("授权已由另一个会话修改，请重新确认。");
     if (current.config.enabled && current.starting && current.launch?.revision === expectedRevision) return "starting";
@@ -113,9 +117,12 @@ export async function startBackground(profile: Profile, identity: { account: str
     const status = readHeartbeat(dir);
     if (status?.id === launch.id) {
       if (status.phase === "paused" || status.phase === "failed" || status.phase === "stopped") return "failed";
-      const state = backgroundState(dir);
-      if (!state.historyError && state.running) return "ready";
-      return "failed";
+      const state = readBackgroundState(dir);
+      try { load(dir, "history"); } catch (error) {
+        if (error instanceof HistoryStateError) return "failed";
+        throw error;
+      }
+      return state.running ? "ready" : "failed";
     }
     if (!readConfig(dir).enabled) return "failed";
     await sleep(100);

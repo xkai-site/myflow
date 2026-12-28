@@ -1,7 +1,7 @@
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { fileRevision, readStableFile } from "./file-snapshot.ts";
+import { FileVersionChanged, fileRevision, readStableFile } from "./file-snapshot.ts";
 import { localZone, validTime, type Schedule } from "./schedule.ts";
 import type { WindowEvidence } from "./windows.ts";
 
@@ -196,21 +196,58 @@ function parseState<K extends keyof Files>(raw: string, name: K): Files[K] {
   throw new Error(`预热状态文件无效或版本不兼容：${name}.json。`);
 }
 
+function readHistorySnapshot(file: string) {
+  const revision = historyRevision(file);
+  const value = revision === undefined ? undefined :
+    parseState(readStableFile(file, revision, () => historyRevision(file)).toString("utf8"), "history");
+  return { revision, value };
+}
+
 function readHistory(file: string) {
-  try {
-    const revision = historyRevision(file);
-    const value = revision === undefined ? undefined :
-      parseState(readStableFile(file, revision, () => historyRevision(file)).toString("utf8"), "history");
-    return { revision, value };
-  } catch { throw new HistoryStateError(); }
+  try { return readHistorySnapshot(file); } catch { throw new HistoryStateError(); }
+}
+
+function historyBlocked(dir: string): boolean {
+  // 只检查标记是否存在；空文件或异常文件也不能绕过隔离。
+  return lstatSync(join(dir, "history-blocked.json"), { throwIfNoEntry: false }) !== undefined;
 }
 
 function assertHistoryAvailable(dir: string): void {
-  // 只检查标记是否存在；空文件或异常文件也不能绕过隔离。
   try {
-    if (!lstatSync(join(dir, "history-blocked.json"), { throwIfNoEntry: false })) return;
+    if (!historyBlocked(dir)) return;
   } catch { /* 无法核验隔离标记。 */ }
   throw new HistoryStateError();
+}
+
+type HistoryObservation = { kind: "available"; value: History | undefined } |
+  { kind: "changing" | "invalid" | "blocked"; message: string };
+
+function observeHistoryFile(file: string): HistoryObservation {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const { value } = readHistorySnapshot(file);
+      // 读到一半消失的记录不能当作从未写过。
+      if (value !== undefined || attempt === 0) return { kind: "available", value };
+    } catch (error) {
+      if (!(error instanceof FileVersionChanged) && !missing(error)) {
+        return { kind: "invalid", message: "预热记录（history.json）已损坏或无法读取，请保留现场并核验记录。" };
+      }
+    }
+  }
+  return { kind: "changing", message: "预热记录暂时无法读取，请稍后重试。" };
+}
+
+// 仅用于展示：Worker 可能在读取期间原子更新记录，授权和发送仍须严格校验。
+export function observeHistory(dir: string): HistoryObservation {
+  try {
+    if (!historyBlocked(dir)) {
+      const observation = observeHistoryFile(join(dir, "history.json"));
+      if (!historyBlocked(dir)) return observation;
+    }
+    return { kind: "blocked", message: new HistoryStateError().message };
+  } catch {
+    return { kind: "invalid", message: "无法核验预热记录的隔离状态，请检查 history-blocked.json。" };
+  }
 }
 
 export function load<K extends keyof Files>(dir: string, name: K): Files[K] | undefined {
