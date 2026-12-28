@@ -5,8 +5,8 @@
  * choices (an overlay owned by `settings-state.ts`). This module owns the first two plus the
  * degradation rules; there is no project-level layer.
  *
- * Writes validate first, then write a same-directory temporary file (0o600) and rename
- * it into place; a failed write never overwrites the previous file.
+ * Writers hold a per-file lock from read through validation and atomic rename. Publishing
+ * uses a same-directory temporary file (0o600); a failed write never overwrites the previous file.
  *
  * Two robustness rules that shape the code below:
  *  1. A broken config must never silently disable all notifications. Parse or validation
@@ -17,7 +17,7 @@
  *     remaining fields at today's defaults.
  */
 
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
@@ -623,21 +623,23 @@ export function writeUserDefault(agentDir: string, patch: ConfigPatch | ((raw: C
 function updateUserDefaults(agentDir: string, transform: (raw: ConfigPatch) => ConfigPatch, skipUnchanged = false,
   validate?: (config: NotificationConfig, raw: ConfigPatch) => ConfigProblem[]): ConfigWriteResult {
   const file = userConfigPath(agentDir);
-  const current = readUserConfigRaw(agentDir);
-  if (!current.ok) return { ok: false, problems: current.problems };
-  const base = current.raw ?? {};
-  let sparse: ConfigPatch;
-  try { sparse = stripLegacyContent(transform(structuredClone(base))); }
-  catch { return { ok: false, problems: [{ path: file, message: "无法构建配置事务" }] }; }
-  const merged = mergeConfig(defaultConfig(), sparse, file);
-  if (merged.errors.length > 0) return { ok: false, problems: merged.errors };
-  const problems = validate?.(merged.config, base) ?? [];
-  if (problems.length) return { ok: false, problems };
-  if (!skipUnchanged || JSON.stringify(base) !== JSON.stringify(sparse)) {
-    const written = atomicWriteConfig(agentDir, `${JSON.stringify(sparse, null, 2)}\n`);
-    if (!written.ok) return written;
-  }
-  return { ok: true, config: merged.config, problems: [], warnings: merged.warnings };
+  return withConfigWriteLock(file, () => {
+    const current = readUserConfigRaw(agentDir);
+    if (!current.ok) return { ok: false, problems: current.problems };
+    const base = current.raw ?? {};
+    let sparse: ConfigPatch;
+    try { sparse = stripLegacyContent(transform(structuredClone(base))); }
+    catch { return { ok: false, problems: [{ path: file, message: "无法构建配置事务" }] }; }
+    const merged = mergeConfig(defaultConfig(), sparse, file);
+    if (merged.errors.length > 0) return { ok: false, problems: merged.errors };
+    const problems = validate?.(merged.config, base) ?? [];
+    if (problems.length) return { ok: false, problems };
+    if (!skipUnchanged || JSON.stringify(base) !== JSON.stringify(sparse)) {
+      const written = atomicWriteConfig(file, `${JSON.stringify(sparse, null, 2)}\n`);
+      if (!written.ok) return written;
+    }
+    return { ok: true, config: merged.config, problems: [], warnings: merged.warnings };
+  });
 }
 
 /**
@@ -686,11 +688,41 @@ export function deleteUserDefault(agentDir: string, removal: ConfigRemoval | rea
  */
 export function writeUserConfig(agentDir: string, raw: unknown): ConfigWriteResult {
   const file = userConfigPath(agentDir);
-  const merged = mergeConfig(defaultConfig(), raw, file);
-  if (merged.errors.length > 0) return { ok: false, problems: merged.errors };
-  const written = atomicWriteConfig(agentDir, `${JSON.stringify(merged.config, null, 2)}\n`);
-  if (!written.ok) return written;
-  return { ok: true, config: merged.config, problems: [], warnings: merged.warnings };
+  return withConfigWriteLock(file, () => {
+    const merged = mergeConfig(defaultConfig(), raw, file);
+    if (merged.errors.length > 0) return { ok: false, problems: merged.errors };
+    const written = atomicWriteConfig(file, `${JSON.stringify(merged.config, null, 2)}\n`);
+    if (!written.ok) return written;
+    return { ok: true, config: merged.config, problems: [], warnings: merged.warnings };
+  });
+}
+
+function configWriteFailure(error: unknown): Extract<ConfigWriteResult, { ok: false }> {
+  return { ok: false, problems: [{ path: "userConfig", message: error instanceof Error ? error.message : String(error) }] };
+}
+
+function withConfigWriteLock(file: string, write: () => ConfigWriteResult): ConfigWriteResult {
+  const lock = `${file}.lock`;
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+  } catch (error) {
+    return configWriteFailure(error);
+  }
+  try {
+    mkdirSync(lock, { mode: 0o700 });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      // 不能靠锁的时间判断其他写入进程是否已经退出。
+      return configWriteFailure(`配置文件正在写入，请稍后重试。若问题持续，确认所有写入进程均已退出，再用 rmdir 删除空锁目录：${lock}`);
+    }
+    return configWriteFailure(error);
+  }
+  try {
+    return write();
+  } finally {
+    try { rmdirSync(lock); }
+    catch { /* 发布可能已经成功；保留原事务结果，残留锁由后续写入报告。 */ }
+  }
 }
 
 /**
@@ -698,15 +730,10 @@ export function writeUserConfig(agentDir: string, raw: unknown): ConfigWriteResu
  * then renamed. The destination is never deleted first, so a failure keeps the old file and
  * only the temporary file created by this call is cleaned up.
  */
-function atomicWriteConfig(
-  agentDir: string,
-  text: string,
-): { ok: true } | { ok: false; problems: ConfigProblem[] } {
+function atomicWriteConfig(file: string, text: string): { ok: true } | Extract<ConfigWriteResult, { ok: false }> {
   let temporary: string | undefined;
   let fd: number | undefined;
   try {
-    const file = userConfigPath(agentDir);
-    mkdirSync(path.dirname(file), { recursive: true });
     const candidate = path.join(path.dirname(file), `.config-${randomUUID()}.tmp`);
     fd = openSync(candidate, "wx", 0o600);
     temporary = candidate; // Only ever clean up the file this call created.
@@ -717,7 +744,7 @@ function atomicWriteConfig(
     temporary = undefined;
     return { ok: true };
   } catch (error) {
-    return { ok: false, problems: [{ path: "userConfig", message: error instanceof Error ? error.message : String(error) }] };
+    return configWriteFailure(error);
   } finally {
     if (fd !== undefined) { try { closeSync(fd); } catch { /* best effort */ } }
     if (temporary !== undefined) { try { unlinkSync(temporary); } catch { /* best effort */ } }

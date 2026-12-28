@@ -78,6 +78,14 @@ pi -e ./extensions/index.ts
 - 损坏的配置文件拒绝覆盖：通知降级为仅本机失败提醒，API 单独关闭。
 - API 参数、Webhook URL 与认证 headers 只通过 JSON 配置，不进入本对话选择。
 
+保存或恢复默认设置时，插件使用与配置文件同目录的 `config.json.lock` 锁目录，避免多个 Pi 进程互相覆盖。若提示配置正在写入，请稍后重试；插件不会自动清除锁。若进程异常退出后仍提示占用，**先确认所有可能写入该配置的进程均已退出**，再用 `rmdir` 删除空锁目录：
+
+```sh
+rmdir "$HOME/.pi/agent/pi-notification/config.json.lock"
+```
+
+自定义 agent 目录请使用对应路径。目录非空时不要递归删除，也不要删除 `config.json`。手工编辑器不遵守此锁，请勿与插件同时写入。
+
 ### 统一接收方式与规则
 
 顶层 `channels` 默认 `["terminal"]`，每条规则默认 `channels: "inherit"`，表示跟随统一接收方式。
