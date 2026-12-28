@@ -32,12 +32,6 @@ function requireRun(source, jobName, command, { directory, shell, condition } = 
   return step;
 }
 
-function requireTestScript(directory, script = 'test') {
-  const manifest = new URL(`../../${directory}/package.json`, import.meta.url);
-  const { scripts } = JSON.parse(readFileSync(manifest, 'utf8'));
-  assert.ok(scripts?.[script]?.trim(), `Missing ${script} script in ${directory}`);
-}
-
 for (const [name, expected, selector, condition] of [
   ['plugin-ci', regular, 'changes', "needs.changes.outputs.plugins != '[]'"],
   ['plugin-macos-compatibility', macOS, 'select'],
@@ -195,5 +189,11 @@ test('Image CI runs typecheck and tests on both platforms and propagates failure
   assert.equal(job['runs-on'], '${{ matrix.os }}');
   requireRun(source, 'test', 'npm run typecheck', { directory: 'work/scripts/image' });
   requireRun(source, 'test', 'npm test', { directory: 'work/scripts/image' });
-  requireTestScript('work/scripts/image');
+  const image = new URL('../../work/scripts/image/', import.meta.url);
+  const { scripts } = JSON.parse(readFileSync(new URL('package.json', image), 'utf8'));
+  assert.equal(scripts.test, 'node --test "test/*.test.{ts,mjs}"');
+  assert.equal(scripts.typecheck, 'tsc --noEmit --project tsconfig.test.json');
+  for (const file of ['background.test.mjs', 'request-id.test.ts', 'result-file.test.ts', 'package.test.ts']) {
+    assert.ok(readFileSync(new URL(`test/${file}`, image), 'utf8').trim(), `Missing Image suite: ${file}`);
+  }
 });
