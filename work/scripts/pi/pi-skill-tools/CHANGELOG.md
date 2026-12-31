@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 全局或项目配置读取失败时，提示词和检索各自沿用该清单的上一次有效快照；没有快照时暂停该作用域的自主发现，仍可手动调用。修复后下一轮对话或查询自动恢复。
+
+### Breaking Changes
+
+- `/skill-manager`、冲突提醒和 CLI 从 Visibility 移至独立的 Management 扩展。默认安装无需更改；若在 `packages[].extensions` 中列出旧入口，请添加 `extensions/management.ts` 并执行 `/reload`。关闭 Management 不影响已保存偏好的执行。
+- TUI 不再接受带名称的冲突处理参数。请打开 `/skill-manager` 后按 `Y` 恢复检索、`N` 或 `Enter` 接受上游、`B` 接受剩余项。独立 CLI 的 `list`、`apply`、`accept` 不变。
+
 ## [0.5.0]
 
 ### Added

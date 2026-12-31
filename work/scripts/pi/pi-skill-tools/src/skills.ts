@@ -29,15 +29,14 @@ export interface CatalogSkill extends SkillEntry {
   disableModelInvocation: boolean | undefined;
 }
 
-// Visibility 和 Retrieval 可独立启用。各自在过滤前记录 Pi 已加载的标记，避免重读变动中的文件。
+// Management 和 Retrieval 各自缓存 Pi 已加载的标记，不依赖提示词过滤顺序。
 export function createSkillCatalog(pi: ExtensionAPI) {
   const flags = new Map<string, boolean>();
   function remember(skills: Skill[]) {
     for (const skill of skills) flags.set(skill.sourceInfo.path, skill.disableModelInvocation);
   }
-  pi.on("before_agent_start", ({ systemPromptOptions }) => remember(systemPromptOptions.skills));
 
-  return function catalog(cwd: string, baseSkills?: Skill[]): CatalogSkill[] {
+  function catalog(cwd: string, baseSkills?: Skill[]): CatalogSkill[] {
     if (baseSkills) remember(baseSkills);
     const registered = registeredSkills(pi);
     // getCommands() 不带调用标记。首轮前或条目被前置扩展移除时，只补载缺失的注册入口。
@@ -47,5 +46,7 @@ export function createSkillCatalog(pi: ExtensionAPI) {
       remember(loaded.skills);
     }
     return registered.map(skill => ({ ...skill, disableModelInvocation: flags.get(skill.path) }));
-  };
+  }
+
+  return { catalog, remember };
 }

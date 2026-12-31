@@ -6,6 +6,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import type { Component } from "@earendil-works/pi-tui";
+import { projectPreferences } from "../src/preferences.ts";
 import { packageRoot, setupHost, write } from "./host.ts";
 
 function addSkill(root: string, name: string, description = `Fixture ${name}`, extra = "") {
@@ -69,14 +70,14 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
   await session.bindExtensions({ onError: (error: unknown) => errors.push(error) });
   t.after(() => session.dispose());
 
-  async function search(args: { query?: string; limit?: number }) {
+  async function search(args: { query?: string; limit?: number }, total = catalog.length) {
     const tool = session.getToolDefinition("skill_select");
     const params = ai.validateToolArguments(tool, { name: tool.name, arguments: args });
-    const result = await tool.execute("check", params);
+    const result = await tool.execute("check", params, undefined, undefined, session.extensionRunner.createContext());
     const text: string = result.content[0].text;
     const names = [...text.matchAll(/^([\w-]+) — /gm)].map(match => match[1]);
     assert.deepEqual(result.details, {
-      total: catalog.length, matched: names.length, candidates: names,
+      total, matched: names.length, candidates: names,
       limit: args.limit ?? 5, algorithmVersion: "myflow:skill-select:v2",
     });
     return { text, names };
@@ -205,7 +206,8 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       addSkill(join(cwd, ".agents"), "project-demo");
       await session.reload();
     });
-    write(settings, JSON.stringify({ packages: [packageRoot, fixture], defaultProjectTrust: "always" }));
+    const plugin = { source: packageRoot, extensions: ["extensions/management.ts"] };
+    write(settings, JSON.stringify({ packages: [plugin, fixture], defaultProjectTrust: "always" }));
     // Windows 下也通过 Pi 使用的 Bash 启动无扩展名的包装脚本。
     function run(args: string[], status = 0, executable = "skill-manager") {
       const result = spawnSync(sdk.getShellConfig().shell, ["-c", 'exec "$@"', "test", executable, ...args], {
@@ -268,6 +270,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     assert.deepEqual(run(["apply", "--default", native.name, "--on-demand", global.name]), {
       applied: [native], unchanged: [global], rejected: [],
     });
+    write(settings, JSON.stringify({ packages: [packageRoot, fixture], defaultProjectTrust: "always" }));
     await session.reload();
     assert.deepEqual(await candidates(), catalog.filter(name => name !== project.name));
     await session.prompt("After accepting upstream");
@@ -275,6 +278,10 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     write(config, "{");
     assert.ok(run(["apply", "--default", global.name], 1).error);
     assert.equal(readFileSync(config, "utf8"), "{");
+    write(config, unchanged);
+    plugin.extensions = ["extensions/visibility.ts"];
+    write(settings, JSON.stringify({ packages: [plugin, fixture], defaultProjectTrust: "always" }));
+    assert.match(run(["list"], 1).error, /extensions\/management\.ts/);
     assert.deepEqual(errors, []);
   });
 
@@ -640,20 +647,83 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     assert.equal(session.messages[length].role, "user");
   });
 
-  await t.test("invalid JSON or denylist fails only Visibility; Retrieval still works", async () => {
+  await t.test("corrupt global preferences never leave the default package without a prompt filter", async () => {
     for (const invalid of ["{", JSON.stringify({ denylist: [1] })]) {
       write(config, invalid);
       await session.reload();
-      const loadErrors = loader.getExtensions().errors;
-      assert.equal(loadErrors.length, 1);
-      assert.match(loadErrors[0].error, /skill-visibility\.json/);
-      assert.deepEqual((await search({ query: "native-hidden" })).names, []);
-      assert.deepEqual((await search({ query: "local-demo" })).names, ["local-demo"]);
       await session.prompt("Invalid policy");
-      assert.match(prompt, /<name>default-demo<\/name>/);
+      assert.deepEqual(listedSkills(prompt), ["project-demo", "temporary-demo"]);
+      assert.deepEqual(loader.getExtensions().errors, []);
       assert.doesNotMatch(prompt, /native-hidden|skill-manager --help/);
+      assert.deepEqual((await search({}, 2)).names, ["project-demo", "temporary-demo"]);
+      assert.deepEqual((await search({ query: "native-hidden" }, 2)).names, []);
+      assert.ok(!(await search({ query: "local-demo" }, 2)).names.includes("local-demo"));
+      assert.equal(readFileSync(config, "utf8"), invalid);
       assert.equal(process.env.PATH, originalPath);
     }
+  });
+
+  await t.test("each consumer pauses only unreadable scopes, reuses real snapshots and recovers without reload", async t => {
+    const previous = readFileSync(settings, "utf8");
+    const dir = join(agentDir, "config", "skill-visibility");
+    const extra = addSkill(join(cwd, ".agents"), "project-open");
+    t.after(() => {
+      write(settings, previous);
+      rmSync(extra);
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const manual = { baseline: "resident", state: "manual" } as const;
+    projectPreferences(agentDir, cwd).save([{ name: "project-demo", expected: undefined, preference: manual }]);
+    const project = join(dir, readdirSync(dir)[0]);
+    const validProject = readFileSync(project, "utf8");
+    const validGlobal = JSON.stringify({ denylist: ["local-demo"], discovery: { "local-demo": manual } });
+    const notices: string[] = [];
+    await session.bindExtensions({ mode: "tui", uiContext: {
+      notify(message: string, type: string) { if (type === "error") notices.push(message); },
+    } });
+    const globals = ["default-demo", "enabled-demo", "package-demo"];
+    const projects = ["project-open"];
+    for (const entry of ["visibility", "retrieval"]) {
+      const plugin = { source: packageRoot, extensions: [`extensions/${entry}.ts`] };
+      write(settings, JSON.stringify({ packages: [plugin, fixture] }));
+      async function check(expected: string[], failed?: string, snapshot = false) {
+        notices.length = 0;
+        const names = [...expected, "temporary-demo"].sort();
+        if (entry === "visibility") {
+          await session.prompt("Check effective skills");
+          assert.deepEqual(listedSkills(prompt), names);
+        } else {
+          assert.deepEqual((await search({ limit: 20 }, names.length)).names, names);
+        }
+        if (failed) {
+          assert.equal(notices.length, 1);
+          assert.ok(notices[0].includes(failed), notices[0]);
+          assert.match(notices[0], snapshot ? /Using the last valid/ : /discovery paused/);
+          assert.equal(readFileSync(failed, "utf8"), "{");
+        } else assert.deepEqual(notices, []);
+      }
+      for (const failed of [config, project]) {
+        write(config, validGlobal);
+        write(project, validProject);
+        write(failed, "{");
+        await session.reload();
+        await check(failed === config ? projects : globals, failed);
+        assert.deepEqual(loader.getExtensions().errors, []);
+        const name = failed === config ? "local-demo" : "project-demo";
+        await session.prompt(`/skill:${name} test`);
+        assert.ok(messages.includes(`Body of ${name}`));
+        if (entry === "visibility") assert.ok(!listedSkills(prompt).includes(name));
+        write(failed, failed === config ? validGlobal : validProject);
+        await check([...globals, ...projects]);
+        write(failed, "{");
+        await check([...globals, ...projects], failed, true);
+        rmSync(failed);
+        await check([...globals, ...projects, name]);
+        write(failed, "{");
+        await check(failed === config ? projects : globals, failed);
+      }
+    }
+    assert.deepEqual(errors, []);
   });
 
   await t.test("reload refreshes additions, removals, descriptions and the denylist", async () => {
@@ -682,13 +752,12 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       assert.doesNotMatch(prompt, /skill-manager/);
       assert.equal(session.extensionRunner.getCommand("skill-visibility"), undefined);
       assert.equal(session.extensionRunner.getFlags().has("skill-visibility"), false);
-      assert.equal(session.extensionRunner.getFlags().has("skill-manager"), entry === "visibility");
+      assert.equal(session.extensionRunner.getFlags().has("skill-manager"), false);
+      assert.equal(session.extensionRunner.getCommand("skill-manager"), undefined);
       if (entry === "visibility") {
-        assert.ok(session.extensionRunner.getCommand("skill-manager"));
         assert.equal(session.getToolDefinition("skill_select"), undefined);
         assert.doesNotMatch(prompt, /default-demo/);
       } else {
-        assert.equal(session.extensionRunner.getCommand("skill-manager"), undefined);
         assert.match(prompt, /<name>default-demo<\/name>/);
         assert.deepEqual((await search({ query: "default-demo" })).names, ["default-demo"]);
         assert.deepEqual((await search({ query: "native-hidden" })).names, []);
