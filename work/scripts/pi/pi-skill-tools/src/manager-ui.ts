@@ -15,6 +15,11 @@ export function manageSkills(
   const { policy } = manager;
   const headings = states.map(state => labels[state]);
 
+  function bySource(a: Row, b: Row) {
+    if (a.scope === b.scope) return a.name.localeCompare(b.name);
+    return a.scope === "project" ? -1 : 1;
+  }
+
   function listsForProject() {
     const columns: Row[][] = headings.map(() => []);
     const groups: Record<string, Row[]> = { Temporary: [], Unknown: [], Unloaded: [] };
@@ -26,33 +31,30 @@ export function manageSkills(
       else columns[states.indexOf(effective)].push(skill);
     }
     const byName = (a: Row, b: Row) => a.name.localeCompare(b.name);
-    for (const column of columns) {
-      column.sort((a, b) => {
-        if (a.scope === b.scope) return byName(a, b);
-        return a.scope === "project" ? -1 : 1;
-      });
-    }
+    for (const column of columns) column.sort(bySource);
     const restricted = Object.entries(groups).flatMap(([name, skills]) =>
       skills.sort(byName).map(skill => ({ skill, heading: `${name} (${skills.length})` })),
     );
-    return { columns, restricted };
+    return { columns, restricted, conflicts: manager.conflicts().sort(bySource) };
   }
 
   return ctx.ui.custom<boolean>((tui, theme, keys, done) => {
     let review: Review | undefined;
     let offset = 0;
-    let { columns, restricted } = listsForProject();
+    let { columns, restricted, conflicts } = listsForProject();
     let readOnlyIndex: number | undefined;
-    const conflict = columns[2].findIndex(row => policy(row).conflict);
-    let active = conflict >= 0 ? 2 : Math.max(0, columns.findIndex(column => column.length));
+    const first = conflicts[0];
+    let active = first ? 2 : Math.max(0, columns.findIndex(column => column.length));
     const cursor: (number | undefined)[] = [];
-    cursor[active] = Math.max(0, conflict);
+    cursor[active] = first ? columns[active].indexOf(first) : 0;
     // Enter 临时跟随移动项，目标栏已有的浏览位置只在手动导航时更新。
     let followed: number | undefined;
     const selectedIndex = (side: number) => side === active && followed !== undefined ? followed : cursor[side] ?? 0;
     let error = "";
     let applied = "";
     const pageSize = () => Math.max(1, Math.min(12, tui.terminal.rows - 11));
+    const conflictHeight = () => Math.min(conflicts.length, 4, pageSize());
+    const columnHeight = () => Math.max(1, pageSize() - conflictHeight());
 
     function switchTo(side: number) {
       if (side === active) return;
@@ -61,19 +63,23 @@ export function manageSkills(
       cursor[side] ??= 0;
     }
 
-    function move(skill: Row, target?: State | "default") {
+    function focus(skill: Row) {
+      active = columns.findIndex(column => column.includes(skill));
+      followed = columns[active].indexOf(skill);
+      cursor[active] ??= followed;
+    }
+
+    function move(skill: Row, target: State | "default") {
+      const resolving = conflicts.indexOf(skill);
       try {
-        const next = active === 2 && skill.disableModelInvocation ? 1 : (active + 1) % states.length;
-        const resolving = policy(skill).conflict;
-        manager.select(skill, target ?? states[next], autoSave);
-        if (resolving && autoSave) applied = `${labels[policy(skill).effective!]} applied!`;
+        manager.select(skill, target, autoSave);
       } catch (cause) {
         error = `Save failed: ${replaceControlCharacters(String(cause))}`;
         return;
       }
 
       const previous = columns;
-      ({ columns, restricted } = listsForProject());
+      ({ columns, restricted, conflicts } = listsForProject());
       for (const [side, rows] of columns.entries()) {
         const index = cursor[side];
         if (index === undefined || !rows.length) {
@@ -89,9 +95,21 @@ export function manageSkills(
         // 原项移走后留在原行；末项则选上一行。
         cursor[side] = Math.min(index, rows.length - 1);
       }
-      active = columns.findIndex(column => column.includes(skill));
-      followed = columns[active].indexOf(skill);
-      cursor[active] ??= followed;
+      if (resolving < 0) return focus(skill);
+      if (autoSave) applied = `${labels[policy(skill).effective!]} applied!`;
+      focus(conflicts[resolving] ?? conflicts[0] ?? skill);
+    }
+
+    function acceptAll() {
+      try {
+        manager.acceptAll(autoSave);
+        if (autoSave) applied = "Upstream defaults applied!";
+      } catch (cause) {
+        error = `Save failed: ${replaceControlCharacters(String(cause))}`;
+      }
+      // 接受上游不会移栏；部分写入失败时只需定位到仍待处理的项。
+      conflicts = manager.conflicts().sort(bySource);
+      if (conflicts.length) focus(conflicts[0]);
     }
 
     function sourceTag(scope: "project" | "user") {
@@ -119,8 +137,8 @@ export function manageSkills(
       const lines = [side === active ? theme.fg("accent", theme.bold(heading)) : theme.fg("muted", heading)];
       if (!rows.length) lines.push(theme.fg("dim", "  (empty)"));
       for (const [row, skill] of rows.slice(start, start + height).entries()) {
-        const change = manager.changeFor(skill);
-        const marker = policy(skill).conflict ? theme.fg("warning", "!") : change ? theme.fg("accent", "*") : " ";
+        const { moved, conflict } = policy(skill);
+        const marker = moved ? theme.fg(conflict ? "warning" : "accent", "*") : " ";
         const focused = side === active && start + row === index;
         lines.push(`${marker} ${label(skill, focused)}`);
       }
@@ -207,7 +225,8 @@ export function manageSkills(
       render(width) {
         if (readOnlyIndex !== undefined) return readOnlyLines(width, readOnlyIndex);
         if (review) return reviewLines(width);
-        const height = Math.min(pageSize(), Math.max(1, ...columns.map(list => list.length)));
+        const visible = conflictHeight();
+        const height = Math.min(columnHeight(), Math.max(1, ...columns.map(list => list.length)));
         const narrow = width < 69;
         const panels = narrow ? [column(active, height)] : columns.map((_, side) => column(side, height));
         const size = Math.max(0, Math.floor((width + 3) / panels.length) - 3);
@@ -217,24 +236,25 @@ export function manageSkills(
             truncateToWidth(panel[row] ?? "", size, "…", true)).join(theme.fg("borderMuted", " │ ")));
         }
         const selected = columns[active][selectedIndex(active)];
-        if (selected) {
-          const { upstream, preference, conflict } = policy(selected);
-          const choice = typeof preference === "object" ? labels[preference.state] : preference ? "Hidden (legacy)" : "Default";
-          const detail = `${replaceControlCharacters(selected.name)} | Upstream: ${labels[upstream!]} | Preference: ${choice}`;
-          lines.push(...wrapTextWithAnsi(detail + (selected.disableModelInvocation ? " | Cannot be Resident" : ""), width));
-          if (conflict) lines.push(...wrapTextWithAnsi(theme.fg("warning", "! Restore On Demand? Y Restore   N Accept Manual"), width));
+        const conflictIndex = conflicts.indexOf(selected);
+        if (conflicts.length) {
+          const start = Math.max(0, Math.min(conflictIndex - Math.floor(visible / 2), conflicts.length - visible));
+          const count = conflicts.length > visible ? `${start + 1}-${start + visible}/${conflicts.length}` : conflicts.length;
+          const heading = `Accept All? [B]   On Demand → Manual (${count})`;
+          lines.push(...wrapTextWithAnsi(theme.fg("warning", heading), width));
+          for (const skill of conflicts.slice(start, start + visible)) lines.push(label(skill, skill === selected));
         }
         const entries = manager.changes;
         const pending = entries.filter(entry => entry.pending).length;
         const state = theme.fg(autoSave ? "success" : "warning", autoSave ? "ON" : "OFF");
         const info = [`A Auto-save: ${state}`, `C Changes: ${entries.length}`];
         if (restricted.length) info.push(`R Read-only: ${restricted.length}`);
-        const conflicts = columns[2].filter(skill => policy(skill).conflict).length;
-        if (conflicts) info.push(theme.fg("warning", `! Conflicts: ${conflicts}`));
         if (pending) info.push(theme.fg("warning", `S Review & save (${pending})`));
         else if (entries.length && !error) info.push(theme.fg("success", "All changes saved"));
-        const enter = selected ? "Enter Move   " : "";
-        if (selected) {
+        const enter = selected && conflictIndex < 0 ? "Enter Move   " : "";
+        if (conflictIndex >= 0) {
+          lines.push(...wrapTextWithAnsi(theme.fg("muted", "Enter/N Accept selected   Y Restore On Demand"), width));
+        } else if (selected) {
           const options = selected.disableModelInvocation ? "" : "1 Resident   ";
           lines.push(...wrapTextWithAnsi(theme.fg("muted", `${options}2 On Demand   3 Manual   D Default`), width));
         }
@@ -259,7 +279,9 @@ export function manageSkills(
         }
         const rows = columns[active];
         const index = selectedIndex(active);
-        const page = getSelectPageIndex(keys, data, index, rows.length, pageSize());
+        const selected = rows[index];
+        const resolving = conflicts.includes(selected);
+        const page = getSelectPageIndex(keys, data, index, rows.length, columnHeight());
         if (keys.matches(data, "tui.select.cancel")) {
           if (!manager.changes.some(entry => entry.pending)) return done(autoSave);
           openReview("exit");
@@ -267,17 +289,20 @@ export function manageSkills(
           if (!autoSave && manager.changes.some(entry => entry.pending)) openReview("enable");
           else autoSave = !autoSave;
         } else if (matchesKey(data, "c") || matchesKey(data, "s")) openReview("changes");
+        else if (conflicts.length && (matchesKey(data, "b") || matchesKey(data, "shift+b"))) acceptAll();
         else if (matchesKey(data, "r") && restricted.length) readOnlyIndex = 0;
         else if (matchesKey(data, "left")) switchTo((active + columns.length - 1) % columns.length);
         else if (matchesKey(data, "right") || matchesKey(data, "tab")) switchTo((active + 1) % columns.length);
-        else if (!rows.length) return;
-        else if (keys.matches(data, "tui.select.confirm")) move(rows[index]);
-        else if (matchesKey(data, "d")) move(rows[index], "default");
-        else if (matchesKey(data, "1")) move(rows[index], "resident");
-        else if (matchesKey(data, "2")) move(rows[index], "on-demand");
-        else if (matchesKey(data, "3")) move(rows[index], "manual");
-        else if (policy(rows[index]).conflict && (matchesKey(data, "y") || matchesKey(data, "shift+y"))) move(rows[index], "on-demand");
-        else if (policy(rows[index]).conflict && (matchesKey(data, "n") || matchesKey(data, "shift+n"))) move(rows[index], "default");
+        else if (!selected) return;
+        else if (keys.matches(data, "tui.select.confirm")) {
+          const next = active === 2 && selected.disableModelInvocation ? 1 : (active + 1) % states.length;
+          move(selected, resolving ? "default" : states[next]);
+        } else if (matchesKey(data, "d")) move(selected, "default");
+        else if (matchesKey(data, "1")) move(selected, "resident");
+        else if (matchesKey(data, "2")) move(selected, "on-demand");
+        else if (matchesKey(data, "3")) move(selected, "manual");
+        else if (resolving && (matchesKey(data, "y") || matchesKey(data, "shift+y"))) move(selected, "on-demand");
+        else if (resolving && (matchesKey(data, "n") || matchesKey(data, "shift+n"))) move(selected, "default");
         else {
           if (keys.matches(data, "tui.select.up")) cursor[active] = (index + rows.length - 1) % rows.length;
           else if (keys.matches(data, "tui.select.down")) cursor[active] = (index + 1) % rows.length;

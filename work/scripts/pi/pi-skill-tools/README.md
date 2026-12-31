@@ -35,11 +35,12 @@ pi install ./work/scripts/pi/pi-skill-tools
 
 ## Skill Discovery Management
 
-输入 `/skill-manager` 打开三栏管理界面。它与更新提醒一起由 `extensions/visibility.ts` 注册，原来的包入口和扩展白名单不用改。每栏先列 `[Project]`，再列 `[Global]`，组内按名称排序。选中项下方显示上游默认值和你的偏好，所在栏表示生效状态（手动保存时为预览）。窄屏只显示当前栏。
+输入 `/skill-manager` 打开三栏管理界面。它与更新提醒一起由 `extensions/visibility.ts` 注册，原来的包入口和扩展白名单不用改。每栏先列 `[Project]`，再列 `[Global]`，组内按名称排序。所在栏表示生效状态（手动保存时为预览），窄屏只显示当前栏。
 
-- 用 `←` `→` 或 `Tab` 切栏，`↑` `↓` 选择，`PgUp` / `PgDn` 翻页。`Enter` 循环切换合法状态，或按 `1` Resident、`2` On Demand、`3` Manual 直接指定。`D` 删除例外，重新跟随上游。
-- `SKILL.md` 顶层 `disable-model-invocation` 省略或为 `false` 时默认 Resident；为 `true` 时默认 Manual，标明 `Cannot be Resident`，只能选 Manual 或 On Demand。后者显式允许检索，不修改原文件，也不绕过 Pi 原生提示词过滤。
-- `A` 切换自动保存，`C` 查看净变化，`S` 审核并保存，`Esc` 退出。`*` 表示有变更，审核页区分 `Saved` 和 `Pending`。退出前可保存或丢弃待保存项。自动保存默认开启，重启或 `/reload` 后恢复开启。
+- 用 `←` `→` 或 `Tab` 切栏，`↑` `↓` 选择，`PgUp` / `PgDn` 翻页。`Enter` 循环切换合法状态（冲突项改为接受上游），或按 `1` Resident、`2` On Demand、`3` Manual 直接指定。`D` 删除例外，重新跟随上游。
+- `SKILL.md` 顶层 `disable-model-invocation` 省略或为 `false` 时默认 Resident；为 `true` 时默认 Manual，只能选 Manual 或 On Demand。后者显式允许检索，不修改原文件，也不绕过 Pi 原生提示词过滤。
+- `*` 只表示当前栏与原栏不同，移回即消失。一般以本次打开时的位置为准；上游引起的冲突以变化前的 On Demand 为准。保存不重置原栏，重新打开才重新确定。
+- `A` 切换自动保存，`C` 查看配置净变化，`S` 审核并保存，`Esc` 退出。审核页区分 `Saved` 和 `Pending`。即使回到原栏后没有 `*`，撤销已保存的移动或更新授权基准仍可能需要保存。退出前可保存或丢弃待保存项。自动保存默认开启，重启或 `/reload` 后恢复开启。
 - `R` 查看只读资源：临时项、无法取得调用标记的项和未加载的项目记录。未知项不参与检索；未加载的全局记录保留但不展示。
 
 ### 上游变更与授权
@@ -47,17 +48,26 @@ pi install ./work/scripts/pi/pi-skill-tools
 只有一类更新需要你确认：原本可常驻，你选择了 On Demand，随后上游改成了 Manual。插件暂时按 Manual 处理，不替你授权检索，也不删除原偏好。启动 TUI 或 `/reload` 发现冲突时会显示一次黄色提醒，例如：
 
 ```text
-correct changed to Manual after an update. Restore On Demand?
-Open /skill-manager, select correct, then press Y to restore or N to keep Manual.
+correct is now Manual because its upstream policy changed. Review in /skill-manager.
 ```
 
-1. 在 Pi 编辑器输入 `/skill-manager`，按 `Enter`。三栏界面会选中 Manual 栏里第一个带 `!` 的冲突项。多项冲突时用 `↑` / `↓` 核对名称和来源。
-2. 在该项上按 `Y` 恢复 On Demand 并按新基准授权检索；按 `N` 接受 Manual 并恢复跟随上游。大小写均可。开启自动保存时立即写入，成功才显示绿色反馈。关闭自动保存时按 `S` 审核、`Enter` 保存。
-3. 按 `Esc` 返回编辑器。也可以忽略提醒，稍后再处理。通知不会接管编辑器、暂停 Agent、发起模型调用或写入 Session。单独在编辑器键入 `y`、`n` 仍是普通文本。
+打开 `/skill-manager`，焦点会落在 Manual 栏中第一个带黄色 `*` 的冲突项。下方只列出尚未处理的项：
+
+```text
+Accept All? [B]   On Demand → Manual (2)
+› correct [Global]
+  deploy [Global]
+```
+
+- `↑` / `↓` 选择，`Enter` 或 `N` 接受选中项的新默认值，今后跟随上游；`Y` 恢复选中项的 On Demand，按新基准授权检索。
+- `B` 接受清单内所有剩余项，包括未滚动到的项。逐项处理后立即从清单移除，焦点移到下一项。例如先对 `correct` 按 `Y` 再按 `B`，只有 `deploy` 跟随上游，`correct` 仍可检索。
+- 自动保存时，写入成功才显示绿色反馈，失败的范围留在清单中。关闭自动保存时，清单按预览更新，按 `S`、`Enter` 保存；退出时丢弃草稿，下次仍能处理这些冲突。
+
+按 `Esc` 返回编辑器。也可以忽略提醒，稍后再处理。通知不会接管编辑器、暂停 Agent、发起模型调用或写入 Session。单独在编辑器键入 `y`、`n` 仍是普通文本。
 
 如果已知具体名称，也可以在 TUI 直接执行 `/skill-manager y correct` 或 `/skill-manager n correct`。这种方式只处理尚有冲突的同名项，立即保存，不进入预览。
 
-同一声明变化跨会话只提醒一次。若尚未处理时上游恢复，原偏好自动生效，`!` 消失；再次观察到冲突才会再次提醒。描述或正文变化不计。普通 Skill 被选为 Manual 后上游改成 Manual，仍保留原选择；原生 Manual 已授权 On Demand 后上游放宽，也不会自动常驻。没有偏好的 Skill 始终跟随上游。增删或修改 Skill 后请 `/reload`，插件不监视文件。
+每个作用域、每个 Skill 的一轮连续冲突只提醒一次。全局记录跨项目共享，项目记录按项目根目录隔离。忽略、重启或 `/reload` 不会重复提醒。若尚未处理时观察到上游恢复，原偏好自动生效，冲突移出清单；此后再次冲突才会再次提醒。描述或正文变化不计。普通 Skill 被选为 Manual 后上游改成 Manual，仍保留原选择；原生 Manual 已授权 On Demand 后上游放宽，也不会自动常驻。没有偏好的 Skill 始终跟随上游。增删或修改 Skill 后请 `/reload`，插件不监视文件。
 
 ### 从 0.4.x 迁移（破坏性变更）
 
@@ -89,7 +99,7 @@ Open /skill-manager, select correct, then press Y to restore or N to keep Manual
 
 两份清单都用 `discovery` 按名称记录例外。`baseline` 是选择时的上游默认状态，`state` 是偏好，不写临时生效值。冲突提醒的 `notice` 标识只用于去重，未回答仍可处理。所有例外都不常驻，所以相应名称也在 `denylist` 或 `hidden`。选择当前上游默认值即删除例外。请用同一版本的管理器编辑，旧版插件不理解新授权和检索限制，尤其旧版项目写入会丢弃扩展字段。
 
-只有旧名单记录（如示例中的 `break-ui`）时按 `Hidden (legacy)` 解释：普通声明时 On Demand，原生 Manual 时仍为 Manual，恢复普通声明后又可检索。旧名单没有可靠的原始声明，既不推断授权也不产生更新提醒；用新管理器明确指定后才记录基准。未列出的 Skill 不需要迁移。
+只有旧名单记录（如示例中的 `break-ui`）时沿用旧隐藏语义：普通声明时 On Demand，原生 Manual 时仍为 Manual，恢复普通声明后又可检索。旧名单没有可靠的原始声明，既不推断授权也不产生更新提醒；用新管理器明确指定后才记录基准。未列出的 Skill 不需要迁移。
 
 - 浏览、只读操作和未确认的手动修改不创建文件。首次保存项目例外才创建项目清单；删除最后一项且无其他自定义字段时删除清单。TUI 不改 Skill 文件或项目 `.gitignore`。默认清单在仓库外，若自行把 Pi 配置目录放进仓库，请自行忽略该目录。
 - Visibility 在每轮开始、Retrieval 在每次查询时独立刷新两份清单，其他会话的保存无需 `/reload`。全局配置损坏会导致 Visibility 加载失败；运行中读取失败则沿用该入口上一次有效的设置。项目清单损坏时新会话报告错误并仅使用全局名单。没有有效快照时无法应用对应的用户偏好，原生 Manual 不会因此获得检索授权。批量保存时两份清单独立写入，失败的部分保留为待重试，不覆盖损坏的数据。若同一项已由其他会话修改，请重新打开管理器再决定。

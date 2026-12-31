@@ -299,7 +299,8 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       assert.equal(frames[5], frames[3]);
       assert.equal(frames[6], frames[1]);
       assert.match(frames[7], /› dual-blocked \[Global\]/);
-      assert.match(frames[7], /Upstream: Manual .*Cannot be Resident/);
+      assert.doesNotMatch(frames[7], /Upstream:|Preference:|1 Resident/);
+      assert.match(frames[7], /2 On Demand\s+3 Manual\s+D Default/);
       assert.match(frames[8], /│\s+\* › dual-blocked \[Global\].*│/);
       assert.equal(frames[9], frames[7]);
       assert.match(frames[10], /Auto-save: ON.*Changes: 0/);
@@ -417,8 +418,9 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     const preference = readFileSync(config, "utf8");
     const [main, record, backToMain] = await open("r", esc);
     assert.match(main, /Resident \(4\).*On Demand \(0\).*Manual \(3\)/);
-    assert.match(main, /│.*│\s+! › enabled-demo \[Global\]/);
-    assert.match(main, /Upstream: Manual \| Preference: On Demand/);
+    assert.match(main, /│.*│\s+\* › enabled-demo \[Global\]/);
+    assert.match(main, /Accept All\? \[B\].*On Demand → Manual \(1\)\n› enabled-demo \[Global\]/);
+    assert.doesNotMatch(main, /Upstream:|Preference:|! Restore/);
     assert.doesNotMatch(record, /enabled-demo/);
     assert.equal(backToMain, main);
     assert.equal(readFileSync(config, "utf8"), preference);
@@ -433,6 +435,25 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     const [restored] = await open(tab, "d");
     assert.match(restored, /│\s+enabled-demo \[Global\]/);
     assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { denylist: [] });
+
+    await t.test("returning to the original column clears the star even before a saved move is reversed on disk", async () => {
+      const [, original, moved, , back, review, , saved] = await open(down, "2", "a", "1", "s", enter, "a");
+      assert.match(moved, /\* › default-demo \[Global\]/);
+      assert.match(back, /› default-demo \[Global\]\s+│/);
+      assert.doesNotMatch(back, /\*/);
+      assert.match(back, /Review & save \(1\)/);
+      assert.match(review, /Pending\s+Default\s+\[Global\] default-demo/);
+      assert.equal(saved, original);
+    });
+
+    await t.test("changing the stored preference without changing the column does not leave a star", async () => {
+      write(config, JSON.stringify({ denylist: ["default-demo"] }));
+      const [, , moved, back, review] = await open(tab, "3", "2", "c", esc);
+      assert.match(moved, /\* › default-demo/);
+      assert.match(back, /│\s+› default-demo \[Global\].*│/);
+      assert.doesNotMatch(back, /\*/);
+      assert.match(review, /Saved\s+On Demand\s+\[Global\] default-demo/);
+    });
 
     // 在三栏都浏览过，再在排序靠前的位置插入条目。切回时仍选中原来的条目。
     write(config, JSON.stringify({ denylist: ["default-demo", "local-demo", "package-demo"], extra: true }));

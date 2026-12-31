@@ -18,8 +18,7 @@ function observe(ctx: ExtensionContext, file: PreferenceFile, skills: CatalogSki
     if (conflict && !expected.notice && ctx.mode === "tui") {
       edits.push({ name, expected, preference: { ...expected, notice: randomUUID() } });
       const safe = replaceControlCharacters(name);
-      warnings.push(`${safe} changed to Manual after an update. Restore On Demand?\n` +
-        `Open /skill-manager, select ${safe}, then press Y to restore or N to keep Manual.`);
+      warnings.push(`${safe} is now Manual because its upstream policy changed. Review in /skill-manager.`);
     } else if (!conflict && expected.notice) {
       const { baseline, state } = expected;
       edits.push({ name, expected, preference: { baseline, state } });

@@ -5,10 +5,11 @@
 ### Added
 
 - `/skill-manager` 统一管理全局和项目 Skill 的 Resident、On Demand、Manual 状态，可恢复上游默认值。原生仅手动 Skill 可明确授权检索，但不能常驻。
-- 已选 On Demand 的普通 Skill 更新为仅手动时，暂时停止检索，保留偏好并在 TUI 提醒一次。打开 `/skill-manager` 后选中 `!` 项，按 `Y` 恢复或 `N` 接受新默认值。
+- 已选 On Demand 的普通 Skill 更新为仅手动时，先按上游转为 Manual，保留原偏好。每轮冲突只提醒一次。在 `/skill-manager` 按 `Enter` 逐项接受、`Y` 逐项恢复检索，或按 `B` 接受所有剩余项。
 
 ### Changed
 
+- 管理器以所在栏表示当前状态，`*` 只标记与原栏不同的项，移回即清除。配置是否保存以审核页为准。
 - `skill_select` 在匹配前应用发现偏好。旧版隐藏名单继续生效，不授予原生仅手动 Skill 检索权限。
 
 ### Removed

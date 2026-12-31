@@ -22,7 +22,7 @@ function setup(t: TestContext) {
   ];
   const open = (cwd = home) => createManager(catalog, globalPreferences(agent), projectPreferences(agent, cwd));
   const file = join(agent, "config", "skill-visibility.json");
-  return { agent, home, open, file };
+  return { agent, home, open, file, catalog };
 }
 
 test("native Manual can be granted retrieval but never Resident; temporary and unknown stay read-only", t => {
@@ -98,6 +98,43 @@ test("a stale decision cannot overwrite another session; an independent project 
   assert.equal(readFileSync(file, "utf8"), saved);
   assert.deepEqual(manager.changes.map(({ name, pending }) => [name, pending]), [["alpha", true], ["beta", false]]);
   assert.equal(open().policy(beta).effective, "manual");
+});
+
+test("Accept All retries failed scopes only, including when an accepted skill is subsequently customized", t => {
+  const { agent, home, open, file, catalog } = setup(t);
+  const [alpha, beta] = catalog;
+  const setupManager = open();
+  setupManager.select(alpha, "on-demand", true);
+  setupManager.select(beta, "on-demand", true);
+  alpha.disableModelInvocation = true;
+  beta.disableModelInvocation = true;
+  const manager = open();
+  assert.deepEqual(manager.conflicts(), [alpha, beta]);
+  mkdirSync(`${file}.lock`);
+  assert.throws(() => manager.acceptAll(true), /busy/);
+  assert.deepEqual(manager.conflicts(), [alpha]);
+  assert.equal(manager.policy(beta).moved, true);
+  assert.ok(!projectPreferences(agent, home).entries.has("beta"));
+  manager.select(beta, "on-demand", true);
+  assert.equal(manager.policy(beta).moved, false);
+  rmSync(`${file}.lock`, { recursive: true });
+  manager.acceptAll(true);
+  assert.deepEqual(manager.conflicts(), []);
+  assert.deepEqual(open().policy(beta).preference, { baseline: "manual", state: "on-demand" });
+  assert.equal(open().policy(alpha).preference, undefined);
+});
+
+test("saving another item must not silently adopt a concurrent decision as the new Accept All baseline", t => {
+  const { open, catalog } = setup(t);
+  const [alpha, , manual] = catalog;
+  open().select(alpha, "on-demand", true);
+  alpha.disableModelInvocation = true;
+  const manager = open();
+  open().select(alpha, "on-demand", true);
+  manager.select(manual, "on-demand", true);
+  assert.deepEqual(manager.conflicts(), [alpha]);
+  assert.throws(() => manager.acceptAll(true), /another session/);
+  assert.deepEqual(open().policy(alpha).preference, { baseline: "manual", state: "on-demand" });
 });
 
 test("review tracks net changes and keeps unsaved reversals of saved changes", t => {

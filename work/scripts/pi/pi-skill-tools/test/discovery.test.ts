@@ -5,6 +5,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import type { Component } from "@earendil-works/pi-tui";
+import { globalPreferences, projectPreferences } from "../src/preferences.ts";
 import { packageRoot, setupHost, write } from "./host.ts";
 
 const enter = "\r";
@@ -28,7 +29,7 @@ test("Pi: discovery, update consent and management outside the conversation", as
   let prompt = "";
   let messages = "";
   function skill(name: string, manual: boolean, description = "Fixture") {
-    const root = name === "private" ? join(cwd, ".agents") : agentDir;
+    const root = name === "private" || name.startsWith("project-") ? join(cwd, ".agents") : agentDir;
     const file = join(root, "skills", name, "SKILL.md");
     write(file, `---\nname: ${name}\ndescription: ${description}\ndisable-model-invocation: ${manual}\n---\nBody of ${name}`);
   }
@@ -54,7 +55,7 @@ test("Pi: discovery, update consent and management outside the conversation", as
       requests++;
       prompt = ai.getCurrentSystemPrompt(context.messages);
       messages = JSON.stringify(context.messages);
-      assert.doesNotMatch(messages, /Restore On Demand|skill-manager [yn] |applied!/);
+      assert.doesNotMatch(messages, /upstream policy changed|Accept All\?|Restore On Demand|skill-manager [yn] |applied!/);
       return respond(model);
     };
     await session.bindExtensions({
@@ -121,7 +122,8 @@ test("Pi: discovery, update consent and management outside the conversation", as
     const frames = await manage("a", "2", tab, "1", enter, "\x1b[D", "3", "s", enter, "a");
     assert.match(frames[0], /Resident \(3\).*On Demand \(0\).*Manual \(1\)/);
     assert.match(frames[2], /› correct \[Global\]/);
-    assert.match(frames[3], /private \| Upstream: Manual .*Cannot be Resident/);
+    assert.match(frames[3], /› private \[Project\]/);
+    assert.doesNotMatch(frames[3], /Upstream:|Preference:|1 Resident/);
     assert.match(frames[4], /cannot be Resident/);
     assert.match(frames[5], /› private \[Project\]/);
     assert.match(frames[7], /S Review & save \(3\)/);
@@ -158,8 +160,7 @@ test("Pi: discovery, update consent and management outside the conversation", as
     const before = dialogs;
     await session.reload();
     assert.equal(warnings().length, 1);
-    assert.equal(warnings()[0], "correct changed to Manual after an update. Restore On Demand?\n" +
-      "Open /skill-manager, select correct, then press Y to restore or N to keep Manual.");
+    assert.equal(warnings()[0], "correct is now Manual because its upstream policy changed. Review in /skill-manager.");
     assert.equal(inputHooks, 0);
     await visible("y and n are ordinary prompt text", ["standard"]);
     assert.ok(messages.includes("y and n are ordinary prompt text"));
@@ -177,15 +178,16 @@ test("Pi: discovery, update consent and management outside the conversation", as
     assert.match(draft, /Review & save \(1\)/);
     assert.doesNotMatch(draft, /applied!|All changes saved/);
     assert.match((await manage("a"))[1], /Auto-save: ON/);
-    assert.match(ignored, /! › correct \[Global\]/);
-    assert.match(ignored, /Upstream: Manual \| Preference: On Demand/);
-    assert.match(ignored, /! Conflicts: 1/);
+    assert.match(ignored, /\* › correct \[Global\]/);
+    assert.match(ignored, /Accept All\? \[B\].*On Demand → Manual \(1\)\n› correct \[Global\]/);
+    assert.doesNotMatch(ignored, /Upstream:|Preference:|! Restore/);
+    assert.doesNotMatch(draft, /Accept All\?/);
     assert.equal(readFileSync(config, "utf8"), pending);
     skill("correct", false);
     await session.reload();
     await visible("Back", ["standard"]);
     assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
-    assert.doesNotMatch((await manage())[0], /Conflicts/);
+    assert.doesNotMatch((await manage())[0], /Accept All\?|\*/);
     skill("correct", true);
     await session.reload();
     assert.equal(warnings().length, 2);
@@ -213,7 +215,8 @@ test("Pi: discovery, update consent and management outside the conversation", as
 
   await t.test("reset, n and delayed manager decisions follow future defaults", async () => {
     const reset = await manage(tab, "\x1b[B", "d");
-    assert.match(reset[3], /correct \| Upstream: Resident \| Preference: Default/);
+    assert.match(reset[3], /\* › correct \[Global\]\s+│/);
+    assert.ok(!globalPreferences(agentDir).entries.has("correct"));
     await visible("Reset", ["correct", "standard"]);
     await manage("2");
     skill("correct", true);
@@ -223,7 +226,7 @@ test("Pi: discovery, update consent and management outside the conversation", as
     assert.equal(notifications.at(-1)?.message, theme.fg("success", "Manual applied!"));
     await session.reload();
     assert.deepEqual(await candidates(), ["private", "standard"]);
-    assert.doesNotMatch((await manage())[0], /Conflicts/);
+    assert.doesNotMatch((await manage())[0], /Accept All\?|\*/);
     skill("correct", false);
     await session.reload();
     await visible("Following", ["correct", "standard"]);
@@ -235,7 +238,7 @@ test("Pi: discovery, update consent and management outside the conversation", as
     const [, restored] = await manage("Y");
     assert.match(restored, /On Demand applied!/);
     assert.match(restored, /All changes saved/);
-    assert.doesNotMatch(restored, /Conflicts/);
+    assert.doesNotMatch(restored, /Accept All\?|\*/);
     assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
   });
 
@@ -246,9 +249,10 @@ test("Pi: discovery, update consent and management outside the conversation", as
     skill("correct", true);
     await session.reload();
     const [selected, applied] = await manage("n");
-    assert.match(selected, /! › correct \[Global\]/);
+    assert.match(selected, /\* › correct \[Global\]/);
     assert.match(applied, /Manual applied!/);
-    assert.doesNotMatch(applied, /Conflicts/);
+    assert.doesNotMatch(applied, /Accept All\?/);
+    assert.match(applied, /\* › correct \[Global\]/);
     assert.deepEqual(await candidates(), ["private", "standard"]);
     skill("correct", false);
     await session.reload();
@@ -271,5 +275,59 @@ test("Pi: discovery, update consent and management outside the conversation", as
     session = await start(["visibility"]);
     assert.equal(session.getToolDefinition("skill_select"), undefined);
     await visible("Just visibility", ["standard"]);
+  });
+
+  await t.test("the list and Accept All exclude individual decisions even before saving", async () => {
+    const names = ["delta", "echo", "foxtrot", "golf"];
+    const project = "project-update";
+    const onDemand = (name: string) => ({
+      name, expected: undefined, preference: { baseline: "resident", state: "on-demand" } as const,
+    });
+    for (const name of [project, ...names]) skill(name, true);
+    globalPreferences(agentDir).save(names.map(onDemand));
+    projectPreferences(agentDir, cwd).save([onDemand(project)]);
+    const previous = warnings().length;
+    session.dispose();
+    session = await start(["visibility", "feedback", "retrieval"]);
+    await session.reload();
+    assert.equal(warnings().length, previous + 5);
+    const before = readFileSync(config, "utf8");
+    const projectBefore = projectPreferences(agentDir, cwd).entries;
+    const frames = await manage("a", "Y", enter, "B", "c", esc, esc, "d");
+    assert.match(frames[0], /Accept All\? \[B\].*\(1-4\/5\)\n› project-update \[Project\]/);
+    assert.match(frames[2], /Accept All\? \[B\].*\(4\)\n› delta \[Global\]/);
+    assert.doesNotMatch(frames[2].split("Accept All?")[1], /project-update/);
+    assert.match(frames[3], /Accept All\? \[B\].*\(3\)\n› echo \[Global\]/);
+    assert.doesNotMatch(frames[3].split("Accept All?")[1], /project-update|delta/);
+    assert.doesNotMatch(frames[4], /Accept All\?|applied!|All changes saved/);
+    assert.match(frames[4], /Review & save \(5\)/);
+    assert.match(frames[5], /Pending\s+On Demand\s+\[Project\] project-update/);
+    for (const name of names) assert.ok(frames[5].includes(`[Global] ${name}`));
+    assert.equal(readFileSync(config, "utf8"), before);
+    assert.deepEqual(projectPreferences(agentDir, cwd).entries, projectBefore);
+
+    const lock = `${config}.lock`;
+    mkdirSync(lock);
+    const [, , partial] = await manage("a", "b");
+    rmdirSync(lock);
+    assert.match(partial, /Save failed: .*busy/);
+    assert.doesNotMatch(partial, /applied!|All changes saved/);
+    assert.match(partial, /Accept All\? \[B\].*\(4\)\n› delta \[Global\]/);
+    assert.ok(!projectPreferences(agentDir, cwd).entries.has(project));
+    assert.equal(readFileSync(config, "utf8"), before);
+    const [, restored, accepted, repeated] = await manage("y", "b", "B");
+    assert.match(restored, /On Demand applied!/);
+    assert.doesNotMatch(restored.split("Accept All?")[1], /delta/);
+    assert.match(accepted, /Upstream defaults applied!/);
+    assert.doesNotMatch(accepted, /Accept All\?/);
+    assert.doesNotMatch(repeated, /applied!|Accept All\?/);
+    await session.reload();
+    assert.equal(warnings().length, previous + 5);
+    assert.deepEqual(await candidates(), ["correct", "delta", "private", "standard"]);
+    const saved = globalPreferences(agentDir).entries;
+    assert.deepEqual(saved.get("delta"), { baseline: "manual", state: "on-demand" });
+    for (const name of names.slice(1)) assert.ok(!saved.has(name));
+    assert.doesNotMatch((await manage())[0], /Accept All\?|\*/);
+    assert.equal(inputHooks, 0);
   });
 });

@@ -1,4 +1,4 @@
-import { choose, discovery, samePreference, type Preference, type State } from "./discovery.ts";
+import { choose, discovery, samePreference, type State } from "./discovery.ts";
 import type { PreferenceEdit, PreferenceFile } from "./preferences.ts";
 import type { CatalogSkill } from "./skills.ts";
 
@@ -6,12 +6,13 @@ export type Row = Pick<CatalogSkill, "name" | "scope" | "disableModelInvocation"
 
 interface Change extends PreferenceEdit {
   scope: "user" | "project";
-  initial: Preference | undefined;
   pending: boolean;
 }
 
 export function createManager(catalog: CatalogSkill[], user: PreferenceFile, project: PreferenceFile) {
-  const files = { user, project, temporary: undefined };
+  const files = { user, project };
+  // 文件保存会替换 entries。保留打开时的快照，避免将其他会话的修改纳入本次批量操作。
+  const initial = { user: user.entries, project: project.entries, temporary: undefined };
   const changes = new Map<string, Change>();
   const rows: Row[] = [...catalog];
   // 未加载的全局记录可能属于另一个项目；这里只展示当前项目的未加载记录。
@@ -26,34 +27,39 @@ export function createManager(catalog: CatalogSkill[], user: PreferenceFile, pro
 
   function policy(row: Row) {
     const change = changeFor(row);
-    const preference = change ? change.preference : files[row.scope]?.entries.get(row.name);
-    return { ...discovery(row.disableModelInvocation, preference), preference };
+    const before = initial[row.scope]?.get(row.name);
+    const preference = change ? change.preference : before;
+    const current = discovery(row.disableModelInvocation, preference);
+    // 上游收紧时，原栏是收紧前的用户选择，而不是临时生效的 Manual。
+    const original = typeof before === "object" ? before.state : discovery(row.disableModelInvocation, before).effective;
+    return { ...current, preference, moved: current.effective !== original };
+  }
+
+  function conflicts() {
+    return rows.filter(row => policy(row).conflict);
   }
 
   // 按打开时的偏好统计净变化；已保存的修改被撤回时，先保留撤回草稿。
   function record(change: Change) {
     const key = `${change.scope}:${change.name}`;
-    if (!change.pending && samePreference(change.preference, change.initial)) changes.delete(key);
+    if (!change.pending && samePreference(change.preference, initial[change.scope].get(change.name))) changes.delete(key);
     else changes.set(key, change);
   }
 
-  function select(row: Row, state: State | "default", autoSave: boolean) {
+  function edit(row: Row, state: State | "default"): Change {
     const { scope, name, disableModelInvocation } = row;
     if (scope === "temporary" || row.unloaded || disableModelInvocation === undefined) throw new Error("Read-only skill");
     const preference = state === "default" ? undefined : choose(disableModelInvocation, state);
     const prior = changeFor(row);
-    const expected = prior ? prior.expected : files[scope].entries.get(name);
-    const initial = prior ? prior.initial : expected;
-    const pending = !samePreference(expected, preference);
-    if (autoSave && pending) files[scope].save([{ name, preference, expected }]);
-    record({ scope, name, preference, initial, expected: autoSave ? preference : expected, pending: !autoSave && pending });
+    const expected = prior ? prior.expected : initial[scope].get(name);
+    return { scope, name, preference, expected, pending: !samePreference(expected, preference) };
   }
 
-  function save() {
+  function persist(edits: Change[]) {
     // 每个文件只写一次。任一文件失败，已成功的部分不再参与重试。
     const errors: string[] = [];
     for (const scope of ["user", "project"] as const) {
-      const batch = [...changes.values()].filter(change => change.scope === scope && change.pending);
+      const batch = edits.filter(change => change.scope === scope && change.pending);
       if (!batch.length) continue;
       try {
         files[scope].save(batch);
@@ -65,8 +71,21 @@ export function createManager(catalog: CatalogSkill[], user: PreferenceFile, pro
     if (errors.length) throw new Error(errors.join("; "));
   }
 
+  function apply(targets: Row[], state: State | "default", autoSave: boolean) {
+    const edits = targets.map(row => edit(row, state));
+    if (autoSave) persist(edits);
+    else edits.forEach(record);
+  }
+
   return {
-    rows, policy, select, changeFor, save,
+    rows, policy, conflicts,
+    select(row: Row, state: State | "default", autoSave: boolean) {
+      apply([row], state, autoSave);
+    },
+    acceptAll(autoSave: boolean) {
+      apply(conflicts(), "default", autoSave);
+    },
+    save() { persist([...changes.values()]); },
     get changes() { return [...changes.values()]; },
   };
 }
