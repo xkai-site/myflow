@@ -1,6 +1,6 @@
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { discovery } from "../src/discovery.ts";
-import { preferenceReader } from "../src/visibility-policy.ts";
+import { preferenceReader } from "../src/preferences.ts";
 import { Type } from "typebox";
 import { DEFAULT_LIMIT, searchSkills, type SkillEntry } from "../src/search.ts";
 import { ALGORITHM_VERSION, createSkillCatalog, type RetrievalDetails } from "../src/skills.ts";
@@ -37,7 +37,7 @@ export default function retrieval(pi: ExtensionAPI) {
       const directory = ctx?.cwd ?? cwd;
       const lists = preferences(directory, message => ctx?.ui.notify(message, "error"));
       const skills = catalog(directory).filter(skill => {
-        const preference = lists[skill.scope]?.preference(skill.name);
+        const preference = lists[skill.scope]?.get(skill.name);
         const { effective } = discovery(skill.disableModelInvocation, preference);
         return effective === "resident" || effective === "on-demand";
       });

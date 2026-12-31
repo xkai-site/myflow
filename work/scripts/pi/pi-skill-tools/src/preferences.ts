@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { samePreference, type Preference } from "./discovery.ts";
+import { samePreference, type Choice, type Preference } from "./discovery.ts";
 
 function readJson(path: string): unknown {
   try {
@@ -20,7 +20,7 @@ function withConfigLock<T>(path: string, save: () => T): T {
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "EEXIST") {
       throw new Error(
-        `Visibility config is busy: ${path}. Retry when the other save finishes. ` +
+        `Skill preferences are busy: ${path}. Retry when the other save finishes. ` +
         `If the lock remains, remove the empty directory ${lock} only after all writers have exited.`,
         { cause: error },
       );
@@ -46,15 +46,10 @@ function writeJson(path: string, config: object) {
   }
 }
 
-export interface VisibilityEdit {
-  name: string;
-  hidden: boolean;
-}
-
 export interface PreferenceEdit {
   name: string;
   expected: Preference | undefined;
-  preference: Preference | undefined;
+  preference: Choice | undefined;
 }
 
 function globalNames(path: string, config: object) {
@@ -90,7 +85,7 @@ function projectNames(path: string, config: object): Set<string> {
   return names;
 }
 
-function isPreference(record: unknown): record is Exclude<Preference, "hidden"> {
+function isChoice(record: unknown): record is Choice {
   if (!record || typeof record !== "object" || !("baseline" in record) || !("state" in record)) return false;
   const { baseline, state } = record;
   if (baseline !== "resident" && baseline !== "manual") return false;
@@ -112,55 +107,45 @@ function readPreferences(path: string, root?: string) {
     const records = config.discovery;
     if (!records || typeof records !== "object" || Array.isArray(records)) throw new Error(`${path}: invalid discovery`);
     for (const [name, record] of Object.entries(records)) {
-      if (!denied.has(name) || !isPreference(record)) {
+      if (!denied.has(name) || !isChoice(record)) {
         throw new Error(`${path}: invalid discovery preference for ${name}`);
       }
       preferences.set(name, record);
     }
   }
-  return { config: { ...config }, denied, preferences };
+  return { config: { ...config }, preferences };
 }
 
 function preferenceFile(path: string, root?: string) {
   let current = readPreferences(path, root);
   return {
-    get denied() { return current.denied; },
-    preference(name: string) { return current.preferences.get(name); },
+    get entries(): ReadonlyMap<string, Preference> { return current.preferences; },
     refresh() {
       current = readPreferences(path, root);
     },
-    save(edits: readonly (VisibilityEdit | PreferenceEdit)[]) {
+    save(edits: readonly PreferenceEdit[]) {
       current = withConfigLock(path, () => {
         const next = readPreferences(path, root);
-        const { preferences, denied } = next;
-        for (const edit of edits) {
-          const { name } = edit;
-          const previous = preferences.get(name);
+        const { preferences } = next;
+        for (const { name, expected, preference } of edits) {
           // 锁保证文件级合并；同一项的过期草稿或通知不能覆盖另一个会话的决定。
-          if ("expected" in edit && !samePreference(previous, edit.expected)) {
+          if (!samePreference(preferences.get(name), expected)) {
             throw new Error(`${name} changed in another session. Reopen /skill-manager.`);
           }
-          if (!("expected" in edit) && typeof previous === "object") {
-            throw new Error(`Use /skill-manager to change ${name}`);
-          }
-          const value = "expected" in edit ? edit.preference : edit.hidden ? "hidden" : undefined;
-          if (value) {
-            denied.add(name);
-            preferences.set(name, value);
-          } else {
-            denied.delete(name);
-            preferences.delete(name);
-          }
+          if (preference) preferences.set(name, preference);
+          else preferences.delete(name);
         }
+        // 同一份例外表派生原文件的名单和带基准的记录，不维护第二份运行时状态。
         const config: Record<string, unknown> = next.config;
+        const names = [...preferences.keys()];
         const records = [...preferences].filter(([, value]) => value !== "hidden");
         if (records.length) config.discovery = Object.fromEntries(records);
         else delete config.discovery;
         if (root) {
           config.root = root;
-          config.hidden = Object.fromEntries([...denied].map(name => [`project:${name}`, true]));
-        } else config.denylist = [...denied];
-        if (root && !denied.size && Object.keys(config).length === 2) rmSync(path, { force: true });
+          config.hidden = Object.fromEntries(names.map(name => [`project:${name}`, true]));
+        } else config.denylist = names;
+        if (root && !names.length && Object.keys(config).length === 2) rmSync(path, { force: true });
         else writeJson(path, config);
         return next;
       });
@@ -168,40 +153,39 @@ function preferenceFile(path: string, root?: string) {
   };
 }
 
-export function globalVisibility(agentDir: string) {
+export function globalPreferences(agentDir: string) {
   return preferenceFile(join(agentDir, "config", "skill-visibility.json"));
 }
 
-export function projectVisibility(agentDir: string, cwd: string) {
+export function projectPreferences(agentDir: string, cwd: string) {
   const root = projectRoot(cwd);
   const id = createHash("sha256").update(root).digest("hex");
   const path = join(agentDir, "config", "skill-visibility", `${id}.json`);
   return Object.assign(preferenceFile(path, root), { cwd, root });
 }
 
-export type GlobalVisibility = ReturnType<typeof globalVisibility>;
-export type ProjectVisibility = ReturnType<typeof projectVisibility>;
+export type PreferenceFile = ReturnType<typeof preferenceFile>;
 
 // 每个消费者独立持有上次有效快照；一次刷新失败不影响另一作用域。
-export function preferenceReader(agentDir: string, initial?: GlobalVisibility) {
+export function preferenceReader(agentDir: string, initial?: PreferenceFile) {
   let user = initial;
-  let project: ProjectVisibility | undefined;
+  let project: ReturnType<typeof projectPreferences> | undefined;
   return (cwd: string, report: (message: string) => void) => {
     try {
       if (user) user.refresh();
-      else user = globalVisibility(agentDir);
+      else user = globalPreferences(agentDir);
     } catch (error) {
-      const fallback = user ? "Using the last valid global denylist" : "No global preferences available";
+      const fallback = user ? "Using the last valid global preferences" : "No global preferences available";
       report(`${fallback}: ${error}`);
     }
     if (project?.cwd !== cwd) project = undefined;
     try {
       if (project) project.refresh();
-      else project = projectVisibility(agentDir, cwd);
+      else project = projectPreferences(agentDir, cwd);
     } catch (error) {
-      const fallback = project ? "Using the last valid project denylist" : "Using only the global denylist";
+      const fallback = project ? "Using the last valid project preferences" : "No project preferences available";
       report(`${fallback}: ${error}`);
     }
-    return { user, project, temporary: undefined };
+    return { user: user?.entries, project: project?.entries, temporary: undefined };
   };
 }

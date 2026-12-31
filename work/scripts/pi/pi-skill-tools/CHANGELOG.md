@@ -5,11 +5,15 @@
 ### Added
 
 - `/skill-manager` 统一管理全局和项目 Skill 的 Resident、On Demand、Manual 状态，可恢复上游默认值。原生仅手动 Skill 可明确授权检索，但不能常驻。
-- 已选 On Demand 的普通 Skill 更新为仅手动时，暂时停止检索，保留偏好并在 TUI 提醒一次。可用 `/skill-manager y 名称` 恢复，或 `/skill-manager n 名称` 接受新默认值。
+- 已选 On Demand 的普通 Skill 更新为仅手动时，暂时停止检索，保留偏好并在 TUI 提醒一次。打开 `/skill-manager` 后选中 `!` 项，按 `Y` 恢复或 `N` 接受新默认值。
 
 ### Changed
 
-- `skill_select` 在匹配前应用发现偏好。旧版隐藏名单继续生效，不授予原生仅手动 Skill 检索权限。旧双栏命令和 CLI 仍可管理旧记录，新管理器的例外需用 `/skill-manager` 修改。
+- `skill_select` 在匹配前应用发现偏好。旧版隐藏名单继续生效，不授予原生仅手动 Skill 检索权限。
+
+### Removed
+
+- **破坏性变更**：删除 `/skill-visibility`、`skill-visibility list/apply`、`--skill-visibility`、PATH 注入和 `visibilityApi().list/apply`。请改用 `/skill-manager`，普通 Skill 按 `2` 隐藏、`D` 恢复默认。无替代 CLI 或公共管理 API，升级前请停用或改造依赖旧接口的自动化。
 
 ### Fixed
 

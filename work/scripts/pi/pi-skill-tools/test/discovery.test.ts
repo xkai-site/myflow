@@ -158,7 +158,8 @@ test("Pi: discovery, update consent and management outside the conversation", as
     const before = dialogs;
     await session.reload();
     assert.equal(warnings().length, 1);
-    assert.match(warnings()[0], /^correct changed to Manual after an update\. Restore On Demand\? \[y\/n\]\n\/skill-manager y correct/);
+    assert.equal(warnings()[0], "correct changed to Manual after an update. Restore On Demand?\n" +
+      "Open /skill-manager, select correct, then press Y to restore or N to keep Manual.");
     assert.equal(inputHooks, 0);
     await visible("y and n are ordinary prompt text", ["standard"]);
     assert.ok(messages.includes("y and n are ordinary prompt text"));
@@ -171,7 +172,11 @@ test("Pi: discovery, update consent and management outside the conversation", as
     assert.equal(dialogs, before);
     assert.equal(warnings().length, 1);
     assert.equal(readFileSync(config, "utf8"), pending);
-    const [ignored] = await manage();
+    const [ignored, , draft, review] = await manage("a", "N", "c", esc, esc, "d");
+    assert.match(review, /Pending\s+Default\s+\[Global\] correct/);
+    assert.match(draft, /Review & save \(1\)/);
+    assert.doesNotMatch(draft, /applied!|All changes saved/);
+    assert.match((await manage("a"))[1], /Auto-save: ON/);
     assert.match(ignored, /! › correct \[Global\]/);
     assert.match(ignored, /Upstream: Manual \| Preference: On Demand/);
     assert.match(ignored, /! Conflicts: 1/);
@@ -227,10 +232,32 @@ test("Pi: discovery, update consent and management outside the conversation", as
     await session.reload();
     await session.reload();
     assert.equal(warnings().length, 4);
-    const [, restored] = await manage("y");
+    const [, restored] = await manage("Y");
     assert.match(restored, /On Demand applied!/);
     assert.match(restored, /All changes saved/);
     assert.doesNotMatch(restored, /Conflicts/);
+    assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
+  });
+
+  await t.test("manager accepts n without a name, then follows upstream again", async () => {
+    skill("correct", false);
+    await session.reload();
+    await manage(tab, "\x1b[B", "2");
+    skill("correct", true);
+    await session.reload();
+    const [selected, applied] = await manage("n");
+    assert.match(selected, /! › correct \[Global\]/);
+    assert.match(applied, /Manual applied!/);
+    assert.doesNotMatch(applied, /Conflicts/);
+    assert.deepEqual(await candidates(), ["private", "standard"]);
+    skill("correct", false);
+    await session.reload();
+    await visible("Following after n", ["correct", "standard"]);
+    skill("correct", true);
+    await session.reload();
+    const [, current, unchanged] = await manage("\x1b[D", "y", "2");
+    assert.match(current, /› correct \[Global\]/);
+    assert.equal(unchanged, current, "Y must not grant retrieval without a pending conflict");
     assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
   });
 

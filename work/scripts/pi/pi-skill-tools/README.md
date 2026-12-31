@@ -39,7 +39,7 @@ pi install ./work/scripts/pi/pi-skill-tools
 
 - 用 `←` `→` 或 `Tab` 切栏，`↑` `↓` 选择，`PgUp` / `PgDn` 翻页。`Enter` 循环切换合法状态，或按 `1` Resident、`2` On Demand、`3` Manual 直接指定。`D` 删除例外，重新跟随上游。
 - `SKILL.md` 顶层 `disable-model-invocation` 省略或为 `false` 时默认 Resident；为 `true` 时默认 Manual，标明 `Cannot be Resident`，只能选 Manual 或 On Demand。后者显式允许检索，不修改原文件，也不绕过 Pi 原生提示词过滤。
-- `A` 切换自动保存，`C` 查看净变化，`S` 审核并保存，`Esc` 退出。`*` 表示有变更，审核页区分 `Saved` 和 `Pending`。退出前可保存或丢弃待保存项。自动保存默认开启；同一实例的两个管理命令共用此选项。
+- `A` 切换自动保存，`C` 查看净变化，`S` 审核并保存，`Esc` 退出。`*` 表示有变更，审核页区分 `Saved` 和 `Pending`。退出前可保存或丢弃待保存项。自动保存默认开启，重启或 `/reload` 后恢复开启。
 - `R` 查看只读资源：临时项、无法取得调用标记的项和未加载的项目记录。未知项不参与检索；未加载的全局记录保留但不展示。
 
 ### 上游变更与授权
@@ -47,21 +47,29 @@ pi install ./work/scripts/pi/pi-skill-tools
 只有一类更新需要你确认：原本可常驻，你选择了 On Demand，随后上游改成了 Manual。插件暂时按 Manual 处理，不替你授权检索，也不删除原偏好。启动 TUI 或 `/reload` 发现冲突时会显示一次黄色提醒，例如：
 
 ```text
-correct changed to Manual after an update. Restore On Demand? [y/n]
-/skill-manager y correct  or  /skill-manager n correct
+correct changed to Manual after an update. Restore On Demand?
+Open /skill-manager, select correct, then press Y to restore or N to keep Manual.
 ```
 
-用上面的完整命令回答。`y` 按新基准授权 On Demand，`n` 接受 Manual 并恢复跟随默认值。写入成功才显示绿色反馈。通知不会接管编辑器、暂停 Agent、发起模型调用或写入 Session。单独在编辑器键入 `y`、`n` 仍是普通文本。也可以不回答，稍后进入 `/skill-manager`，选中 `!` 项后按 `Y` 或 `N`，遵循当前自动保存设置。
+1. 在 Pi 编辑器输入 `/skill-manager`，按 `Enter`。三栏界面会选中 Manual 栏里第一个带 `!` 的冲突项。多项冲突时用 `↑` / `↓` 核对名称和来源。
+2. 在该项上按 `Y` 恢复 On Demand 并按新基准授权检索；按 `N` 接受 Manual 并恢复跟随上游。大小写均可。开启自动保存时立即写入，成功才显示绿色反馈。关闭自动保存时按 `S` 审核、`Enter` 保存。
+3. 按 `Esc` 返回编辑器。也可以忽略提醒，稍后再处理。通知不会接管编辑器、暂停 Agent、发起模型调用或写入 Session。单独在编辑器键入 `y`、`n` 仍是普通文本。
+
+如果已知具体名称，也可以在 TUI 直接执行 `/skill-manager y correct` 或 `/skill-manager n correct`。这种方式只处理尚有冲突的同名项，立即保存，不进入预览。
 
 同一声明变化跨会话只提醒一次。若尚未处理时上游恢复，原偏好自动生效，`!` 消失；再次观察到冲突才会再次提醒。描述或正文变化不计。普通 Skill 被选为 Manual 后上游改成 Manual，仍保留原选择；原生 Manual 已授权 On Demand 后上游放宽，也不会自动常驻。没有偏好的 Skill 始终跟随上游。增删或修改 Skill 后请 `/reload`，插件不监视文件。
 
-### 旧命令与双栏界面
+### 从 0.4.x 迁移（破坏性变更）
 
-`/skill-visibility`、`skill-visibility list/apply`、`pi -p --no-session --skill-visibility "…"` 和 `visibilityApi().list/apply` 保留原有提示词视角与 JSON 格式。`--hide` 只表示不常驻，`--restore` 可清除旧隐藏记录。新管理器保存的例外在旧接口中为只读，尝试清除会明确提示用 `/skill-manager`，避免意外删除检索限制或授权。`manual-only` 描述上游声明，不代表新管理器没有授权检索。用 `skill-visibility --help` 查看命令参数。
+**不再兼容旧操作接口，保留已有配置。** 升级前检查自己的脚本、快捷键和扩展，移除旧调用。升级后重启 Pi 或 `/reload`。
 
-`/skill-visibility` 仍用 `Enter` 在 `Visible` 和 `Hidden` 之间移动，审核页用 `Hide` / `Show` 表示动作。按 `R` 查看只读项，`Denylisted` 表示该项在名单中。启用新管理器的例外后，请到 `/skill-manager` 查看实际状态。
+| 已删除 | 迁移方式 |
+| --- | --- |
+| `/skill-visibility` 双栏界面 | 改用 `/skill-manager`。普通 Skill 原 `Hide` 对应 `2` On Demand，原 `Show` 对应 `1` Resident。`D` 清除例外，恢复跟随上游。 |
+| `skill-visibility list/apply`、`pi -p --skill-visibility` | 已移除包装脚本、PATH 注入和命令行参数，改用 TUI 查看和调整。没有替代的批处理命令。 |
+| `visibilityApi().list/apply` 和旧源码导入 | 不再提供旧 API 或对应的公共编程接口。依赖它的自动化需先停用或改造；不要把 `skill_select` 当成完整注册表或管理接口。 |
 
-两个界面均记忆各栏焦点。移动时临时跟随该项，不覆盖目标栏上次浏览的位置。切回原栏时选中原行的下一项，移走的是末项则选上一项。`C` 统计自打开界面以来的净变化，撤回已保存的修改时，在撤回操作保存前仍会列出。`S` 后按 `Enter` 确认，`Esc` 返回。退出时可按 `D` 只丢弃待保存项。重新开启自动保存时若有待保存项，需先确认；`/reload` 或重启后恢复开启。
+新界面记忆各栏焦点，移动时临时跟随当前项，不覆盖目标栏的浏览位置。`C` 统计自打开界面以来的净变化，撤回已保存的修改时，在撤回操作保存前仍会列出。`S` 后按 `Enter` 确认，`Esc` 返回。退出确认页按 `D` 只丢弃待保存项。重新开启自动保存时若有待保存项，需先确认。
 
 ### 全局与项目偏好文件
 
@@ -85,7 +93,7 @@ correct changed to Manual after an update. Restore On Demand? [y/n]
 
 - 浏览、只读操作和未确认的手动修改不创建文件。首次保存项目例外才创建项目清单；删除最后一项且无其他自定义字段时删除清单。TUI 不改 Skill 文件或项目 `.gitignore`。默认清单在仓库外，若自行把 Pi 配置目录放进仓库，请自行忽略该目录。
 - Visibility 在每轮开始、Retrieval 在每次查询时独立刷新两份清单，其他会话的保存无需 `/reload`。全局配置损坏会导致 Visibility 加载失败；运行中读取失败则沿用该入口上一次有效的设置。项目清单损坏时新会话报告错误并仅使用全局名单。没有有效快照时无法应用对应的用户偏好，原生 Manual 不会因此获得检索授权。批量保存时两份清单独立写入，失败的部分保留为待重试，不覆盖损坏的数据。若同一项已由其他会话修改，请重新打开管理器再决定。
-- 保存时独占相应清单旁的 `<文件名>.json.lock` 目录，从重读到替换或删除清单都持有锁。若提示清单正忙，等另一保存结束后重试。异常退出可能留下空锁目录，插件不会按时间自动清理。先退出所有可能写入该清单的 Pi 会话和 `skill-visibility` 进程，并确保清理期间不会启动新的写入；然后只对错误指出的空锁目录执行 `rmdir -- "/完整路径/清单.json.lock"`，再重新打开并重试。不要递归删除锁目录或删除清单文件。
+- 保存时独占相应清单旁的 `<文件名>.json.lock` 目录，从重读到替换或删除清单都持有锁。若提示清单正忙，等另一保存结束后重试。异常退出可能留下空锁目录，插件不会按时间自动清理。先退出所有可能写入该清单的 Pi 会话和其他写入进程，并确保清理期间不会启动新的写入；然后只对错误指出的空锁目录执行 `rmdir -- "/完整路径/清单.json.lock"`，再重新打开并重试。不要递归删除锁目录或删除清单文件。
 
 ### 对话中何时生效
 
@@ -136,7 +144,7 @@ Feedback 只监听 `tool_result`，通过 `pi.appendEntry()` 将成功调用写�
 
 使用 Node.js 24，在插件目录执行：
 
-- `npm run test:unit`：并行运行英文匹配、排序和可见性测试，不启动 Pi。
+- `npm run test:unit`：并行运行英文匹配、排序、管理器和偏好存储测试，不启动 Pi。
 - `npm test`：最多并行运行三个独立的测试文件。完整回归包含离线宿主测试，必须指定 Pi SDK 的 `dist/index.js` 绝对路径，否则测试失败：
 
 ```sh
