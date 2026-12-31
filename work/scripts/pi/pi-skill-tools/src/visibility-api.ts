@@ -1,4 +1,5 @@
 import type { CatalogSkill } from "./skills.ts";
+import { choose, discovery, type State } from "./discovery.ts";
 import { visibilityChanges } from "./visibility-changes.ts";
 import type { GlobalVisibility, ProjectVisibility } from "./visibility-policy.ts";
 
@@ -29,7 +30,21 @@ export function visibilityApi(catalog: CatalogSkill[], global: GlobalVisibility,
     return skill.scope !== "temporary" && changes.denied(skill.scope, skill.name);
   }
 
-  // 上游限制决定当前可见性，黑名单只记录用户选择。临时项即使可见也不能调整。
+  function policy(skill: VisibilityRow) {
+    const preference = skill.scope === "temporary" ? undefined : changes.preference(skill.scope, skill.name);
+    const editable = skill.scope !== "temporary" && !skill.unloaded && skill.disableModelInvocation !== undefined;
+    return { ...discovery(skill.disableModelInvocation, preference), preference, editable };
+  }
+
+  function select(skill: VisibilityRow, state: State | "default", autoSave: boolean) {
+    if (skill.scope === "temporary" || skill.unloaded || skill.disableModelInvocation === undefined) {
+      throw new Error("Read-only skill");
+    }
+    const value = state === "default" ? undefined : choose(skill.disableModelInvocation, state);
+    changes.set(skill.scope, skill.name, value, autoSave);
+  }
+
+  // 旧接口不能用一次 Show 操作间接清除用户的检索限制或授权。
   function status(skill: VisibilityRow) {
     const hidden = denied(skill);
     let visibility: "visible" | "hidden" | "manual-only" | "unknown" | "unloaded";
@@ -37,7 +52,7 @@ export function visibilityApi(catalog: CatalogSkill[], global: GlobalVisibility,
     else if (skill.disableModelInvocation === true) visibility = "manual-only";
     else if (skill.disableModelInvocation === undefined) visibility = "unknown";
     else visibility = hidden ? "hidden" : "visible";
-    return { visibility, denied: hidden, editable: !readOnly(skill) };
+    return { visibility, denied: hidden, editable: !readOnly(skill) && typeof policy(skill).preference !== "object" };
   }
 
   function rows() {
@@ -85,6 +100,7 @@ export function visibilityApi(catalog: CatalogSkill[], global: GlobalVisibility,
       else if (!skill) rejected.push({ name, reason: "unknown skill" });
       else if (matches.length > 1) rejected.push({ name, reason: "ambiguous scope" });
       else if (denied(skill) === deny) unchanged.push(target(skill));
+      else if (typeof policy(skill).preference === "object") rejected.push({ name, reason: "use /skill-manager" });
       else if (skill.scope === "temporary" || (deny && readOnly(skill))) rejected.push({ name, reason: "read-only" });
       else batch.move(skill.scope, name, deny, false);
     }
@@ -106,5 +122,5 @@ export function visibilityApi(catalog: CatalogSkill[], global: GlobalVisibility,
     return result;
   }
 
-  return { rows, status, changes, list, apply };
+  return { rows, policy, select, status, changes, list, apply };
 }

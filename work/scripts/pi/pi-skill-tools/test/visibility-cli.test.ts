@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -21,7 +21,7 @@ function setup(t: TestContext) {
     skill("alpha", "user", false), skill("beta", "project", false), skill("manual", "user", true),
     skill("unknown", "user", undefined), skill("temp", "temporary", false),
   ], global, project);
-  return { agent, global, project, api };
+  return { agent, home, global, project, api };
 }
 
 test("list filters exact names, omits paths and only includes descriptions on request", t => {
@@ -85,6 +85,68 @@ test("restore can clear manual and unloaded entries, but never guesses between s
   ]);
   assert.deepEqual(project.denied, new Set(["alpha"]));
   assert.deepEqual(global.denied, new Set(["other"]));
+});
+
+test("native Manual can be granted retrieval but never Resident; temporary and unknown stay read-only", t => {
+  const { api, agent } = setup(t);
+  const [, , manual, unknown, temp] = api.rows();
+  assert.throws(() => api.select(manual, "resident", true), /cannot be Resident/);
+  for (const skill of [unknown, temp]) {
+    for (const state of ["on-demand", "resident", "manual", "default"] as const) {
+      assert.throws(() => api.select(skill, state, true), /Read-only/);
+    }
+  }
+  assert.equal(api.policy(unknown).effective, undefined);
+  assert.equal(api.policy(temp).effective, "resident");
+  assert.equal(existsSync(agent), false);
+  api.select(manual, "on-demand", true);
+  assert.equal(api.policy(manual).effective, "on-demand");
+  assert.equal(api.list(["manual"])[0].visibility, "manual-only");
+  assert.deepEqual(api.apply([], ["manual"]).rejected, [{ name: "manual", reason: "use /skill-manager" }]);
+  api.select(manual, "manual", true);
+  assert.equal(api.policy(manual).preference, undefined);
+  assert.equal(api.policy(manual).effective, "manual");
+});
+
+test("legacy records in both scopes follow upstream without granting retrieval; new preferences are isolated", t => {
+  const { agent, home, global, project, api } = setup(t);
+  const [alpha, beta] = api.rows();
+  global.save([{ name: "alpha", hidden: true }]);
+  project.save([{ name: "beta", hidden: true }]);
+  for (const row of [alpha, beta]) {
+    assert.equal(api.policy(row).effective, "on-demand");
+    const manual = { ...row, disableModelInvocation: true };
+    assert.equal(api.policy(manual).effective, "manual");
+    assert.equal(api.policy(manual).conflict, false);
+    assert.equal(api.policy(row).effective, "on-demand");
+  }
+  api.select(alpha, "manual", true);
+  api.select({ ...beta, disableModelInvocation: true }, "on-demand", true);
+  const other = join(home, "other");
+  mkdirSync(other);
+  const second = visibilityApi([], globalVisibility(agent), projectVisibility(agent, other));
+  assert.equal(second.policy(alpha).effective, "manual");
+  assert.equal(second.policy({ ...alpha, scope: "project" }).effective, "resident");
+  assert.equal(second.policy({ ...beta, disableModelInvocation: true }).effective, "manual");
+  assert.equal(api.policy({ ...beta, disableModelInvocation: true }).effective, "on-demand");
+  assert.equal(api.apply([], ["alpha"]).rejected.length, 1);
+  assert.equal(api.policy(alpha).effective, "manual");
+});
+
+test("a stale decision cannot overwrite another session; an independent project draft still saves", t => {
+  const { agent, global, project, api } = setup(t);
+  const [alpha, beta] = api.rows();
+  api.select(alpha, "on-demand", true);
+  const file = join(agent, "config", "skill-visibility.json");
+  const newer = visibilityApi([], globalVisibility(agent), project);
+  api.select(alpha, "default", false);
+  api.select(beta, "manual", false);
+  newer.select(alpha, "manual", true);
+  const saved = readFileSync(file, "utf8");
+  assert.throws(() => api.changes.save(), /another session/);
+  assert.equal(readFileSync(file, "utf8"), saved);
+  assert.deepEqual(api.changes.entries.map(({ name, pending }) => [name, pending]), [["alpha", true], ["beta", false]]);
+  assert.equal(visibilityApi([], global, project).policy(beta).effective, "manual");
 });
 
 test("a partial write reports the saved scope and returns only pending edits as failures", t => {

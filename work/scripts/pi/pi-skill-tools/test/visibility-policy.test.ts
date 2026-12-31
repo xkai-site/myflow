@@ -48,6 +48,26 @@ test("user skills share the global file without creating per-project files", t =
   assert.deepEqual(readdirSync(join(agent, "config")), ["skill-visibility.json"]);
 });
 
+test("invalid discovery data cannot grant access or be overwritten while refreshing or saving", t => {
+  const agent = mkdtempSync(join(tmpdir(), "skill-discovery-"));
+  t.after(() => rmSync(agent, { recursive: true, force: true }));
+  const file = join(agent, "config", "skill-visibility.json");
+  const list = globalVisibility(agent);
+  list.save([{ name: "demo", hidden: true }]);
+  for (const discovery of [
+    null, [], { demo: { baseline: "manual", state: "resident" } },
+    { demo: { state: "on-demand" } }, { missing: { baseline: "manual", state: "on-demand" } },
+    { demo: { state: "on-demand", baseline: "manual", notice: "invalid" } },
+  ]) {
+    const malformed = JSON.stringify({ denylist: ["demo"], discovery });
+    write(file, malformed);
+    assert.throws(() => list.refresh(), /invalid discovery/);
+    assert.throws(() => list.save([{ name: "other", hidden: true }]), /invalid discovery/);
+    assert.equal(list.preference("demo"), "hidden");
+    assert.equal(readFileSync(file, "utf8"), malformed);
+  }
+});
+
 test("a concurrent global hide fails without losing the winner and can be retried", t => {
   const agent = mkdtempSync(join(tmpdir(), "skill-global-race-"));
   t.after(() => rmSync(agent, { recursive: true, force: true }));

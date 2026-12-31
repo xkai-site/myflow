@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { samePreference, type Preference } from "./discovery.ts";
 
 function readJson(path: string): unknown {
   try {
@@ -50,40 +51,18 @@ export interface VisibilityEdit {
   hidden: boolean;
 }
 
-function applyEdits(names: Set<string>, edits: readonly VisibilityEdit[]) {
-  for (const { name, hidden } of edits) {
-    if (hidden) names.add(name);
-    else names.delete(name);
-  }
+export interface PreferenceEdit {
+  name: string;
+  expected: Preference | undefined;
+  preference: Preference | undefined;
 }
 
-function readGlobalConfig(path: string) {
-  const config = readJson(path);
-  if (config === undefined) return { denylist: new Set<string>() };
-  const names = config && typeof config === "object" && "denylist" in config && config.denylist;
+function globalNames(path: string, config: object) {
+  const names = "denylist" in config && config.denylist;
   if (!Array.isArray(names) || !names.every(name => typeof name === "string" && name.trim())) {
     throw new Error(`${path}: denylist must be an array of non-empty skill names`);
   }
-  return { ...config, denylist: new Set<string>(names.map(name => name.trim())) };
-}
-
-export function globalVisibility(agentDir: string) {
-  const path = join(agentDir, "config", "skill-visibility.json");
-  return {
-    denied: readGlobalConfig(path).denylist,
-    refresh() {
-      this.denied = readGlobalConfig(path).denylist;
-    },
-    save(edits: readonly VisibilityEdit[]) {
-      this.denied = withConfigLock(path, () => {
-        // 持锁重新读取，保留其他会话的选择、未加载项和不属于本插件的字段。
-        const config = readGlobalConfig(path);
-        applyEdits(config.denylist, edits);
-        writeJson(path, { ...config, denylist: [...config.denylist] });
-        return config.denylist;
-      });
-    },
-  };
+  return new Set<string>(names.map(name => name.trim()));
 }
 
 function projectRoot(cwd: string) {
@@ -95,10 +74,8 @@ function projectRoot(cwd: string) {
   }
 }
 
-function readProjectNames(path: string): Set<string> {
-  const config = readJson(path);
-  if (config === undefined) return new Set();
-  const hidden = config && typeof config === "object" && "hidden" in config && config.hidden;
+function projectNames(path: string, config: object): Set<string> {
+  const hidden = "hidden" in config && config.hidden;
   if (!hidden || typeof hidden !== "object" || Array.isArray(hidden)) {
     throw new Error(`${path}: hidden must be an object`);
   }
@@ -113,31 +90,118 @@ function readProjectNames(path: string): Set<string> {
   return names;
 }
 
-export function projectVisibility(agentDir: string, cwd: string) {
-  const root = projectRoot(cwd);
-  const id = createHash("sha256").update(root).digest("hex");
-  const path = join(agentDir, "config", "skill-visibility", `${id}.json`);
+function isPreference(record: unknown): record is Exclude<Preference, "hidden"> {
+  if (!record || typeof record !== "object" || !("baseline" in record) || !("state" in record)) return false;
+  const { baseline, state } = record;
+  if (baseline !== "resident" && baseline !== "manual") return false;
+  if (state !== "on-demand" && state !== "manual") return false;
+  if (baseline === state) return false;
+  if (!("notice" in record)) return true;
+  return baseline === "resident" && state === "on-demand" && typeof record.notice === "string" && !!record.notice;
+}
+
+function readPreferences(path: string, root?: string) {
+  const config = readJson(path);
+  if (config !== undefined && (!config || typeof config !== "object" || Array.isArray(config))) {
+    throw new Error(`${path}: expected a configuration object`);
+  }
+  const denied = config === undefined ? new Set<string>() : root ? projectNames(path, config) : globalNames(path, config);
+  const preferences = new Map<string, Preference>();
+  for (const name of denied) preferences.set(name, "hidden");
+  if (config && "discovery" in config) {
+    const records = config.discovery;
+    if (!records || typeof records !== "object" || Array.isArray(records)) throw new Error(`${path}: invalid discovery`);
+    for (const [name, record] of Object.entries(records)) {
+      if (!denied.has(name) || !isPreference(record)) {
+        throw new Error(`${path}: invalid discovery preference for ${name}`);
+      }
+      preferences.set(name, record);
+    }
+  }
+  return { config: { ...config }, denied, preferences };
+}
+
+function preferenceFile(path: string, root?: string) {
+  let current = readPreferences(path, root);
   return {
-    cwd, root,
-    denied: readProjectNames(path),
+    get denied() { return current.denied; },
+    preference(name: string) { return current.preferences.get(name); },
     refresh() {
-      this.denied = readProjectNames(path);
+      current = readPreferences(path, root);
     },
-    save(edits: readonly VisibilityEdit[]) {
-      this.denied = withConfigLock(path, () => {
-        const names = readProjectNames(path);
-        applyEdits(names, edits);
-        if (names.size) {
-          const entries = [...names].map(name => [`project:${name}`, true]);
-          writeJson(path, { root, hidden: Object.fromEntries(entries) });
-        } else {
-          rmSync(path, { force: true });
+    save(edits: readonly (VisibilityEdit | PreferenceEdit)[]) {
+      current = withConfigLock(path, () => {
+        const next = readPreferences(path, root);
+        const { preferences, denied } = next;
+        for (const edit of edits) {
+          const { name } = edit;
+          const previous = preferences.get(name);
+          // 锁保证文件级合并；同一项的过期草稿或通知不能覆盖另一个会话的决定。
+          if ("expected" in edit && !samePreference(previous, edit.expected)) {
+            throw new Error(`${name} changed in another session. Reopen /skill-manager.`);
+          }
+          if (!("expected" in edit) && typeof previous === "object") {
+            throw new Error(`Use /skill-manager to change ${name}`);
+          }
+          const value = "expected" in edit ? edit.preference : edit.hidden ? "hidden" : undefined;
+          if (value) {
+            denied.add(name);
+            preferences.set(name, value);
+          } else {
+            denied.delete(name);
+            preferences.delete(name);
+          }
         }
-        return names;
+        const config: Record<string, unknown> = next.config;
+        const records = [...preferences].filter(([, value]) => value !== "hidden");
+        if (records.length) config.discovery = Object.fromEntries(records);
+        else delete config.discovery;
+        if (root) {
+          config.root = root;
+          config.hidden = Object.fromEntries([...denied].map(name => [`project:${name}`, true]));
+        } else config.denylist = [...denied];
+        if (root && !denied.size && Object.keys(config).length === 2) rmSync(path, { force: true });
+        else writeJson(path, config);
+        return next;
       });
     },
   };
 }
 
+export function globalVisibility(agentDir: string) {
+  return preferenceFile(join(agentDir, "config", "skill-visibility.json"));
+}
+
+export function projectVisibility(agentDir: string, cwd: string) {
+  const root = projectRoot(cwd);
+  const id = createHash("sha256").update(root).digest("hex");
+  const path = join(agentDir, "config", "skill-visibility", `${id}.json`);
+  return Object.assign(preferenceFile(path, root), { cwd, root });
+}
+
 export type GlobalVisibility = ReturnType<typeof globalVisibility>;
 export type ProjectVisibility = ReturnType<typeof projectVisibility>;
+
+// 每个消费者独立持有上次有效快照；一次刷新失败不影响另一作用域。
+export function preferenceReader(agentDir: string, initial?: GlobalVisibility) {
+  let user = initial;
+  let project: ProjectVisibility | undefined;
+  return (cwd: string, report: (message: string) => void) => {
+    try {
+      if (user) user.refresh();
+      else user = globalVisibility(agentDir);
+    } catch (error) {
+      const fallback = user ? "Using the last valid global denylist" : "No global preferences available";
+      report(`${fallback}: ${error}`);
+    }
+    if (project?.cwd !== cwd) project = undefined;
+    try {
+      if (project) project.refresh();
+      else project = projectVisibility(agentDir, cwd);
+    } catch (error) {
+      const fallback = project ? "Using the last valid project denylist" : "Using only the global denylist";
+      report(`${fallback}: ${error}`);
+    }
+    return { user, project, temporary: undefined };
+  };
+}

@@ -10,6 +10,7 @@ skill-visibility apply [--hide NAME...] [--restore NAME...]
 
 Exact names only. JSON output. Global changes affect all projects.
 apply saves immediately. Only prompt visibility changes, starting next turn.
+Use /skill-manager in Pi for discovery preferences and retrieval grants.
 `;
 
 export function addVisibilityBin() {

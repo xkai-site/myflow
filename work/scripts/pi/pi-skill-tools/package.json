@@ -1,7 +1,7 @@
 {
   "name": "pi-skill-tools",
   "version": "0.4.1",
-  "description": "Filter, search and record skill retrievals and reads in local Pi sessions",
+  "description": "Manage skill discovery, search skills and record retrievals and reads in local Pi sessions",
   "type": "module",
   "private": true,
   "license": "MIT",

@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, rmdirSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
+import type { Component } from "@earendil-works/pi-tui";
+import { packageRoot, setupHost, write } from "./host.ts";
+
+const enter = "\r";
+const esc = "\x1b";
+const tab = "\t";
+
+test("Pi: discovery, update consent and management outside the conversation", async t => {
+  const { sdk, ai, agentDir, cwd, respond } = await setupHost(t);
+  const config = join(agentDir, "config", "skill-visibility.json");
+  const tui = await import(pathToFileURL(join(sdk.getPackageDir(), "../pi-tui/dist/index.js")).href);
+  const themes = await import(pathToFileURL(join(sdk.getPackageDir(), "dist/modes/interactive/theme/theme.js")).href);
+  const theme = themes.getThemeByName("dark");
+  const runtime = await sdk.ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false });
+  const notifications: { message: string; type: string }[] = [];
+  const warnings = () => notifications.filter(item => item.type === "warning").map(item => item.message);
+  const errors: unknown[] = [];
+  let interact: ((screen: Component) => void) | undefined;
+  let dialogs = 0;
+  let inputHooks = 0;
+  let requests = 0;
+  let prompt = "";
+  let messages = "";
+  function skill(name: string, manual: boolean, description = "Fixture") {
+    const root = name === "private" ? join(cwd, ".agents") : agentDir;
+    const file = join(root, "skills", name, "SKILL.md");
+    write(file, `---\nname: ${name}\ndescription: ${description}\ndisable-model-invocation: ${manual}\n---\nBody of ${name}`);
+  }
+  skill("correct", false);
+  skill("private", true);
+  skill("quiet", false);
+  skill("standard", false);
+
+  async function start(entries: string[]) {
+    const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+    const loader = new sdk.DefaultResourceLoader({
+      cwd, agentDir, settingsManager, noContextFiles: true, noExtensions: true,
+      additionalExtensionPaths: entries.map(name => join(packageRoot, "extensions", `${name}.ts`)),
+    });
+    await loader.reload();
+    assert.deepEqual(loader.getExtensions().errors, []);
+    const sessionManager = sdk.SessionManager.inMemory(cwd);
+    const { session } = await sdk.createAgentSession({
+      cwd, agentDir, settingsManager, sessionManager, resourceLoader: loader, modelRuntime: runtime,
+      model: runtime.getModel("openai", "gpt-4o"),
+    });
+    session.agent.streamFunction = (model: Parameters<typeof respond>[0], context: { messages: unknown[] }) => {
+      requests++;
+      prompt = ai.getCurrentSystemPrompt(context.messages);
+      messages = JSON.stringify(context.messages);
+      assert.doesNotMatch(messages, /Restore On Demand|skill-manager [yn] |applied!/);
+      return respond(model);
+    };
+    await session.bindExtensions({
+      mode: "tui", onError: (error: unknown) => errors.push(error),
+      uiContext: {
+        theme,
+        notify(message: string, type: string) { notifications.push({ message, type }); },
+        onTerminalInput() { inputHooks++; },
+        async custom(factory: (...args: unknown[]) => Component, options?: { blocked?: object }) {
+          dialogs++;
+          assert.equal(options?.blocked, undefined);
+          assert.ok(interact, "no unsolicited UI");
+          let result: boolean | undefined;
+          const terminal = { terminal: { rows: 24 }, requestRender() {} };
+          const screen = factory(terminal, theme, tui.getKeybindings(), (value: boolean) => { result = value; });
+          interact(screen);
+          if (result === undefined) screen.handleInput!(esc);
+          assert.notEqual(result, undefined);
+          return result;
+        },
+      },
+    });
+    return session;
+  }
+
+  // 刻意让 Visibility 先运行。Retrieval 不应因前面的过滤丢失已加载的标记。
+  let session = await start(["visibility", "feedback", "retrieval"]);
+  t.after(() => session.dispose());
+  async function manage(...keys: string[]) {
+    const frames: string[] = [];
+    interact = screen => {
+      for (const key of ["", ...keys]) {
+        if (key) screen.handleInput!(key);
+        frames.push(stripVTControlCharacters(screen.render(120).join("\n")));
+        assert.ok(screen.render(35).every(line => tui.visibleWidth(line) <= 35));
+      }
+    };
+    await command("/skill-manager");
+    interact = undefined;
+    assert.equal(frames.length, keys.length + 1);
+    return frames;
+  }
+  async function command(text: string) {
+    const before = session.sessionManager.getEntries().slice();
+    const count = requests;
+    await session.prompt(text);
+    assert.deepEqual(session.sessionManager.getEntries(), before);
+    assert.equal(requests, count);
+    assert.deepEqual(errors, []);
+  }
+  async function candidates() {
+    const result = await session.getToolDefinition("skill_select").execute("browse", {});
+    return result.details.candidates;
+  }
+  async function visible(text: string, names: string[]) {
+    await session.prompt(text);
+    assert.deepEqual([...prompt.matchAll(/<name>([^<]+)<\/name>/g)].map(match => match[1]).sort(), names);
+    assert.deepEqual(errors, []);
+  }
+
+  await t.test("three regions, preview, review, legal choices and explicit invocation", async () => {
+    await visible("Before", ["correct", "quiet", "standard"]);
+    assert.deepEqual(await candidates(), ["correct", "quiet", "standard"]);
+    const frames = await manage("a", "2", tab, "1", enter, "\x1b[D", "3", "s", enter, "a");
+    assert.match(frames[0], /Resident \(3\).*On Demand \(0\).*Manual \(1\)/);
+    assert.match(frames[2], /› correct \[Global\]/);
+    assert.match(frames[3], /private \| Upstream: Manual .*Cannot be Resident/);
+    assert.match(frames[4], /cannot be Resident/);
+    assert.match(frames[5], /› private \[Project\]/);
+    assert.match(frames[7], /S Review & save \(3\)/);
+    assert.match(frames[8], /Pending\s+Manual\s+\[Global\] quiet/);
+    assert.match(frames[8], /Pending\s+On Demand\s+\[Project\] private/);
+    assert.match(frames[10], /Auto-save: ON.*All changes saved/);
+    assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
+    for (const name of ["correct", "private", "quiet", "standard"]) {
+      await visible(`/skill:${name} demo`, ["standard"]);
+      assert.ok(messages.includes(`Body of ${name}`));
+    }
+    assert.deepEqual(warnings(), []);
+  });
+
+  await t.test("changed description, Manual preference and more permissive upstream need no consent", async () => {
+    skill("correct", false, "Revised");
+    skill("quiet", true);
+    skill("private", false);
+    await session.reload();
+    await visible("Updated", ["standard"]);
+    assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
+    assert.deepEqual(warnings(), []);
+    skill("quiet", false);
+    skill("private", true);
+    await session.reload();
+    // 磁盘尚未 reload 的变动不能改变已加载的处理结果。
+    skill("quiet", true);
+    skill("correct", true);
+    await visible("Still loaded", ["standard"]);
+    assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
+  });
+
+  await t.test("ignore safely, deduplicate across reload and new session, rearm after upstream returns", async () => {
+    const before = dialogs;
+    await session.reload();
+    assert.equal(warnings().length, 1);
+    assert.match(warnings()[0], /^correct changed to Manual after an update\. Restore On Demand\? \[y\/n\]\n\/skill-manager y correct/);
+    assert.equal(inputHooks, 0);
+    await visible("y and n are ordinary prompt text", ["standard"]);
+    assert.ok(messages.includes("y and n are ordinary prompt text"));
+    assert.deepEqual(await candidates(), ["private", "standard"]);
+    const pending = readFileSync(config, "utf8");
+    skill("correct", true, "Unrelated changes");
+    await session.reload();
+    session.dispose();
+    session = await start(["retrieval", "visibility", "feedback"]);
+    assert.equal(dialogs, before);
+    assert.equal(warnings().length, 1);
+    assert.equal(readFileSync(config, "utf8"), pending);
+    const [ignored] = await manage();
+    assert.match(ignored, /! › correct \[Global\]/);
+    assert.match(ignored, /Upstream: Manual \| Preference: On Demand/);
+    assert.match(ignored, /! Conflicts: 1/);
+    assert.equal(readFileSync(config, "utf8"), pending);
+    skill("correct", false);
+    await session.reload();
+    await visible("Back", ["standard"]);
+    assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
+    assert.doesNotMatch((await manage())[0], /Conflicts/);
+    skill("correct", true);
+    await session.reload();
+    assert.equal(warnings().length, 2);
+  });
+
+  await t.test("only successful saves acknowledge y; grant survives restart and never promotes to Resident", async () => {
+    const lock = `${config}.lock`;
+    mkdirSync(lock);
+    await command("/skill-manager y correct");
+    assert.equal(notifications.at(-1)?.type, "error");
+    assert.match(notifications.at(-1)!.message, /busy/);
+    assert.deepEqual(await candidates(), ["private", "standard"]);
+    rmdirSync(lock);
+    await command("/skill-manager y correct");
+    assert.equal(notifications.at(-1)?.message, theme.fg("success", "On Demand applied!"));
+    await session.reload();
+    assert.equal(warnings().length, 2);
+    assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
+    await visible("Allowed", ["standard"]);
+    skill("correct", false);
+    await session.reload();
+    await visible("Relaxed", ["standard"]);
+    assert.equal(warnings().length, 2);
+  });
+
+  await t.test("reset, n and delayed manager decisions follow future defaults", async () => {
+    const reset = await manage(tab, "\x1b[B", "d");
+    assert.match(reset[3], /correct \| Upstream: Resident \| Preference: Default/);
+    await visible("Reset", ["correct", "standard"]);
+    await manage("2");
+    skill("correct", true);
+    await session.reload();
+    assert.equal(warnings().length, 3);
+    await command("/skill-manager n correct");
+    assert.equal(notifications.at(-1)?.message, theme.fg("success", "Manual applied!"));
+    await session.reload();
+    assert.deepEqual(await candidates(), ["private", "standard"]);
+    assert.doesNotMatch((await manage())[0], /Conflicts/);
+    skill("correct", false);
+    await session.reload();
+    await visible("Following", ["correct", "standard"]);
+    await manage("2");
+    skill("correct", true);
+    await session.reload();
+    await session.reload();
+    assert.equal(warnings().length, 4);
+    const [, restored] = await manage("y");
+    assert.match(restored, /On Demand applied!/);
+    assert.match(restored, /All changes saved/);
+    assert.doesNotMatch(restored, /Conflicts/);
+    assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
+  });
+
+  await t.test("Retrieval alone consumes project grants and global restrictions; Visibility alone filters only the prompt", async () => {
+    skill("quiet", false);
+    session.dispose();
+    session = await start(["retrieval"]);
+    await visible("Just retrieval", ["quiet", "standard"]);
+    assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
+    session.dispose();
+    session = await start(["visibility"]);
+    assert.equal(session.getToolDefinition("skill_select"), undefined);
+    await visible("Just visibility", ["standard"]);
+  });
+});

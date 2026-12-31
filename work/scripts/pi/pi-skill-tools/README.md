@@ -1,6 +1,14 @@
 # pi-skill-tools
 
-三个可独立加载的 Pi 扩展。Visibility 分别控制全局和项目级 Skill 在系统提示词中的可见性；Retrieval 用 `skill_select` 搜索已注册的 Skill；Feedback 在本地 Session 中记录检索和读取。手动调用仍用 Pi 的 `/skill:name`。
+用 `/skill-manager` 选择 Skill 何时进入 Agent 上下文。Visibility 控制系统提示词，Retrieval 提供 `skill_select` 检索，Feedback 在本地 Session 中记录检索和读取。三者可以独立启停。
+
+| 发现状态 | 系统提示词 | `skill_select` | `/skill:name` |
+| --- | --- | --- | --- |
+| Resident（常驻） | 是 | 是 | 是 |
+| On Demand（按需） | 否 | 是 | 是 |
+| Manual（手动） | 否 | 否 | 是 |
+
+表中假定两个过滤入口都启用。只启用 Retrieval 时，提示词遵循 Pi 原生规则；只启用 Visibility 时，不提供搜索工具。发现状态不是文件访问权限，也不能清除历史上下文。
 
 ## 安装
 
@@ -25,44 +33,58 @@ pi install ./work/scripts/pi/pi-skill-tools
 
 只启用 Feedback 时，设置 `"extensions": ["extensions/feedback.ts"]`。此时仍记录注册入口的读取，但不会提供 `skill_select`。
 
-## Visibility
+## Skill Discovery Management
 
-输入 `/skill-visibility` 打开双栏界面。两栏只列出可调整的 Skill：`Visible` 表示按当前设置会出现在系统提示词中，`Hidden` 表示被黑名单隐藏。其他扩展仍可进一步过滤。用 `←` `→` 或 `Tab` 切栏，`↑` `↓` 选择，`PgUp` / `PgDn` 翻页，`Esc` 退出。
+输入 `/skill-manager` 打开三栏管理界面。它与更新提醒一起由 `extensions/visibility.ts` 注册，原来的包入口和扩展白名单不用改。每栏先列 `[Project]`，再列 `[Global]`，组内按名称排序。选中项下方显示上游默认值和你的偏好，所在栏表示生效状态（手动保存时为预览）。窄屏只显示当前栏。
 
-两栏都先列出 `[Project]`，再列出 `[Global]`，同一来源按名称排序。`*` 表示该项有变更，不代表是否已保存。底部 `Changes` 显示变更总数，`S Review & save (N)` 中的数字是待保存数量。变更全部保存后，底部持续显示 `All changes saved`。
+- 用 `←` `→` 或 `Tab` 切栏，`↑` `↓` 选择，`PgUp` / `PgDn` 翻页。`Enter` 循环切换合法状态，或按 `1` Resident、`2` On Demand、`3` Manual 直接指定。`D` 删除例外，重新跟随上游。
+- `SKILL.md` 顶层 `disable-model-invocation` 省略或为 `false` 时默认 Resident；为 `true` 时默认 Manual，标明 `Cannot be Resident`，只能选 Manual 或 On Demand。后者显式允许检索，不修改原文件，也不绕过 Pi 原生提示词过滤。
+- `A` 切换自动保存，`C` 查看净变化，`S` 审核并保存，`Esc` 退出。`*` 表示有变更，审核页区分 `Saved` 和 `Pending`。退出前可保存或丢弃待保存项。自动保存默认开启；同一实例的两个管理命令共用此选项。
+- `R` 查看只读资源：临时项、无法取得调用标记的项和未加载的项目记录。未知项不参与检索；未加载的全局记录保留但不展示。
 
-按 **Enter** 移动选中项。焦点临时跟随该项，不覆盖目标栏上次浏览的位置。切回原栏时选中原行的下一项，移走的是末项则选上一项。两栏分别记忆位置，排序变化后仍优先定位到之前选中的 Skill。
+### 上游变更与授权
 
-- **`R` 查看只读项**：分组查看仅手动、临时、调用标记未知的 Skill 和未加载的项目记录。临时项单独标明可见性。按 `R` 或 `Esc` 返回，双栏位置不变。没有只读项时不显示此入口。
-- **`Denylisted` 标记**：表示该只读项仍保留你之前的隐藏选择。只读页不能修改记录。上游恢复普通调用或项目重新加载该 Skill 后，它会按原有选择回到 `Visible` 或 `Hidden`。
-- **`A` 切换自动保存**：默认 `Auto-save: ON`，移动后立即保存。关闭时只预览修改。设置在当前扩展实例中保留，`/reload` 或重启后恢复开启。重新开启时若有待保存项，需先确认。
-- **`C` 查看本次变更**：`Hide` 表示隐藏，`Show` 表示设为可见。清单显示来源、`Pending`（待保存）和 `Saved`（已保存），可用方向键或翻页键滚动。按打开界面时的状态统计净变化，移回原栏会抵消；若是在撤回已保存的修改，撤回操作在保存前仍会列出。
-- **`S` 审核并保存**：检查待保存项，按 `Enter` 确认，`Esc` 返回继续编辑。直接退出时若仍有待保存项，可按 `Enter` 保存并退出、`D` 放弃待保存项并退出，或 `Esc` 返回。放弃不会回滚已保存的修改。
+只有一类更新需要你确认：原本可常驻，你选择了 On Demand，随后上游改成了 Manual。插件暂时按 Manual 处理，不替你授权检索，也不删除原偏好。启动 TUI 或 `/reload` 发现冲突时会显示一次黄色提醒，例如：
 
-| 来源或状态 | 可执行的操作 |
-| --- | --- |
-| `Global` 用户级（含全局包） | 更新全局名单，对同一 Pi 配置下的所有项目生效。 |
-| `Project` 项目级 | 只更新当前项目清单，不影响同名用户级 Skill。 |
-| 仅手动、调用标记未知 | 仅供查看，保留已有隐藏记录。 |
-| 临时资源 | 只读，不保存到项目清单。 |
-| 本项目隐藏但当前未加载 | 仅供查看。不显示未加载的全局默认项。 |
+```text
+correct changed to Manual after an update. Restore On Demand? [y/n]
+/skill-manager y correct  or  /skill-manager n correct
+```
 
-Pi 识别 `SKILL.md` 顶层的 `disable-model-invocation`，不是 `disable`。缺省或显式 `false` 都遵循上述黑名单；`true` 表示仅手动。上游标记变化不会清除已有选择：例如隐藏后改成仅手动，再改回 `false`，该 Skill 仍不常驻，但恢复可检索。修改上游文件后执行 `/reload`。
+用上面的完整命令回答。`y` 按新基准授权 On Demand，`n` 接受 Manual 并恢复跟随默认值。写入成功才显示绿色反馈。通知不会接管编辑器、暂停 Agent、发起模型调用或写入 Session。单独在编辑器键入 `y`、`n` 仍是普通文本。也可以不回答，稍后进入 `/skill-manager`，选中 `!` 项后按 `Y` 或 `N`，遵循当前自动保存设置。
 
-### 全局与项目清单
+同一声明变化跨会话只提醒一次。若尚未处理时上游恢复，原偏好自动生效，`!` 消失；再次观察到冲突才会再次提醒。描述或正文变化不计。普通 Skill 被选为 Manual 后上游改成 Manual，仍保留原选择；原生 Manual 已授权 On Demand 后上游放宽，也不会自动常驻。没有偏好的 Skill 始终跟随上游。增删或修改 Skill 后请 `/reload`，插件不监视文件。
 
-用户级 Skill 写入 `config/skill-visibility.json`（默认 `~/.pi/agent/config/skill-visibility.json`）。名单使用实际名称，不带 `/skill:`。编辑时保留未加载的名称和其他配置字段：
+### 旧命令与双栏界面
+
+`/skill-visibility`、`skill-visibility list/apply`、`pi -p --no-session --skill-visibility "…"` 和 `visibilityApi().list/apply` 保留原有提示词视角与 JSON 格式。`--hide` 只表示不常驻，`--restore` 可清除旧隐藏记录。新管理器保存的例外在旧接口中为只读，尝试清除会明确提示用 `/skill-manager`，避免意外删除检索限制或授权。`manual-only` 描述上游声明，不代表新管理器没有授权检索。用 `skill-visibility --help` 查看命令参数。
+
+`/skill-visibility` 仍用 `Enter` 在 `Visible` 和 `Hidden` 之间移动，审核页用 `Hide` / `Show` 表示动作。按 `R` 查看只读项，`Denylisted` 表示该项在名单中。启用新管理器的例外后，请到 `/skill-manager` 查看实际状态。
+
+两个界面均记忆各栏焦点。移动时临时跟随该项，不覆盖目标栏上次浏览的位置。切回原栏时选中原行的下一项，移走的是末项则选上一项。`C` 统计自打开界面以来的净变化，撤回已保存的修改时，在撤回操作保存前仍会列出。`S` 后按 `Enter` 确认，`Esc` 返回。退出时可按 `D` 只丢弃待保存项。重新开启自动保存时若有待保存项，需先确认；`/reload` 或重启后恢复开启。
+
+### 全局与项目偏好文件
+
+沿用原路径和名称，不复制、删除或批量改写旧清单。用户级 Skill 写入 `config/skill-visibility.json`（默认 `~/.pi/agent/config/skill-visibility.json`）。名单使用实际名称，不带 `/skill:`。保存时保留未加载的名称和其他配置字段：
 
 ```json
 {
-  "denylist": ["break-ui", "frontend-design"]
+  "denylist": ["break-ui", "correct", "frontend-design"],
+  "discovery": {
+    "correct": { "baseline": "manual", "state": "on-demand" },
+    "frontend-design": { "baseline": "resident", "state": "manual" }
+  }
 }
 ```
 
 项目级 Skill 单独写入 Pi 用户配置目录 `config/skill-visibility/<项目根路径的 SHA-256>.json`，记录根路径和 `hidden` 名单，例如 `{"project:demo": true}`。以最近的 `.git` 目录或文件所在目录为根，同一工作树的子目录共享，非 Git 项目使用 Pi 工作目录。移动项目目录会使用新的清单。旧项目清单里的 `user:` 例外不再生效，也不会自动提升为全局设置；下次保存项目清单时清理。
 
-- 浏览、只读操作和未确认的手动修改不创建文件。只有首次保存项目级隐藏项才创建项目清单，保存移出最后一项的修改时删除。TUI 不改 Skill 文件或项目 `.gitignore`。默认清单在仓库外，若自行把 Pi 配置目录放进仓库，请自行忽略该目录。
-- 全局和项目名单在每轮开始时刷新，其他已打开的会话也会读取各自适用的新设置，无需 `/reload`。全局配置损坏会导致 Visibility 加载失败；运行中读取失败则沿用对应名单上一次有效的设置。项目清单损坏时新会话报告错误并仅使用全局名单。批量保存时每份清单分别写入一次；若部分失败，已保存项和待重试项会分开显示，不会覆盖损坏的清单。
+两份清单都用 `discovery` 按名称记录例外。`baseline` 是选择时的上游默认状态，`state` 是偏好，不写临时生效值。冲突提醒的 `notice` 标识只用于去重，未回答仍可处理。所有例外都不常驻，所以相应名称也在 `denylist` 或 `hidden`。选择当前上游默认值即删除例外。请用同一版本的管理器编辑，旧版插件不理解新授权和检索限制，尤其旧版项目写入会丢弃扩展字段。
+
+只有旧名单记录（如示例中的 `break-ui`）时按 `Hidden (legacy)` 解释：普通声明时 On Demand，原生 Manual 时仍为 Manual，恢复普通声明后又可检索。旧名单没有可靠的原始声明，既不推断授权也不产生更新提醒；用新管理器明确指定后才记录基准。未列出的 Skill 不需要迁移。
+
+- 浏览、只读操作和未确认的手动修改不创建文件。首次保存项目例外才创建项目清单；删除最后一项且无其他自定义字段时删除清单。TUI 不改 Skill 文件或项目 `.gitignore`。默认清单在仓库外，若自行把 Pi 配置目录放进仓库，请自行忽略该目录。
+- Visibility 在每轮开始、Retrieval 在每次查询时独立刷新两份清单，其他会话的保存无需 `/reload`。全局配置损坏会导致 Visibility 加载失败；运行中读取失败则沿用该入口上一次有效的设置。项目清单损坏时新会话报告错误并仅使用全局名单。没有有效快照时无法应用对应的用户偏好，原生 Manual 不会因此获得检索授权。批量保存时两份清单独立写入，失败的部分保留为待重试，不覆盖损坏的数据。若同一项已由其他会话修改，请重新打开管理器再决定。
 - 保存时独占相应清单旁的 `<文件名>.json.lock` 目录，从重读到替换或删除清单都持有锁。若提示清单正忙，等另一保存结束后重试。异常退出可能留下空锁目录，插件不会按时间自动清理。先退出所有可能写入该清单的 Pi 会话和 `skill-visibility` 进程，并确保清理期间不会启动新的写入；然后只对错误指出的空锁目录执行 `rmdir -- "/完整路径/清单.json.lock"`，再重新打开并重试。不要递归删除锁目录或删除清单文件。
 
 ### 对话中何时生效
@@ -71,13 +93,9 @@ Pi 识别 `SKILL.md` 顶层的 `disable-model-invocation`，不是 `disable`。�
 
 ## Retrieval
 
-`skill_select({ query, limit })` 每次从 `pi.getCommands()` 获取完整的已注册 Skill，在匹配和截断前排除 `disable-model-invocation: true` 的条目。关键词、精确名称和空查询浏览共用这一范围。
+`skill_select({ query, limit })` 每次从 `pi.getCommands()` 获取已注册 Skill，先按生效状态保留 Resident 与 On Demand，再匹配、排序和截断。关键词、精确名称和空查询浏览共用这一范围。未加载的资源既不能检索，也不能手动调用。
 
-- Visibility 黑名单只隐藏提示词条目。未声明 `disable-model-invocation` 或显式设为 `false` 的 Skill 仍可检索。
-- 声明为 `true` 的 Skill 即使也在黑名单中，仍只能通过 `/skill:name` 手动调用，不会被检索到。此设置不限制文件读取。
-- Pi 未加载的资源（例如在包配置里排除的 Skill）既不能检索，也不能手动调用。
-
-Pi 的命令列表不带调用标记。默认由 Retrieval 先于 Visibility 在 `before_agent_start` 从 `systemPromptOptions.skills` 读取 `disableModelInvocation`，只按入口路径保存标记，不以当轮提示词为候选集。首轮前直接调用工具或前置扩展移除条目时，使用 Pi 的 `loadSkills` 仅补载缺少标记的注册入口，不扫描默认目录。此时以磁盘文件为准，无法补载的入口不参与检索。修改 Skill 后请执行 `/reload`。
+Pi 的命令列表不带调用标记。Retrieval 在 `session_start` 用 Pi `loadSkills` 补载缺少标记的注册入口，不扫描默认目录；按入口路径缓存，之后优先用 `before_agent_start` 的 `systemPromptOptions.skills` 更新标记。管理命令也可直接读取 `ctx.getSystemPromptOptions()`。候选集不依赖提示词过滤顺序，无法补载且没有宿主标记的入口不参与检索。
 
 - `query`：准确名称或简短任务关键词，如 `React rendering performance`。省略或留空时按名称浏览。
 - `limit`：返回条数，声明为 1–20 的整数，默认 5。参数由 Pi 在执行工具前转换和校验。
@@ -125,6 +143,6 @@ Feedback 只监听 `tool_result`，通过 `pi.appendEntry()` 将成功调用写�
 PI_SDK=/path/to/node_modules/@earendil-works/pi-coding-agent/dist/index.js npm test
 ```
 
-宿主测试隔离临时配置、项目和 Session，模拟模型响应，检查工具参数和输出、各类资源、提示词、手动调用、注册表刷新和配置错误隔离。`test/feedback.test.ts` 通过真实 Agent 循环、CodeMode 沙箱和 SessionManager 验证并发调用、路径识别、持久化、压缩、恢复、分支、独立启停和采集故障。共享配置和 Session 的步骤串行执行。
+宿主测试隔离临时配置、项目和 Session，模拟模型响应，检查工具参数和输出、各类资源、提示词、手动调用、注册表刷新和配置错误隔离。`test/discovery.test.ts` 通过真实扩展加载、命令分发和反向加载顺序检查三栏交互、授权、通知去重、撤销和上下文隔离。`test/feedback.test.ts` 通过真实 Agent 循环、CodeMode 沙箱和 SessionManager 验证并发调用、路径识别、持久化、压缩、恢复、分支、独立启停和采集故障。共享配置和 Session 的步骤串行执行。
 
 另用 `npm run eval` 运行[离线检索基准](eval/README.md)。固定 20 项目录、75 条查询，报告 Top-1、Hit@5、负例误召回和逐条变化；另用 64 组英文词对检查漏匹配与误归并。不依赖 Pi SDK。评估结果不作为契约测试的通过条件。两类测试都不验证真实模型是否主动搜索。

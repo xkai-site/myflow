@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `/skill-manager` 统一管理全局和项目 Skill 的 Resident、On Demand、Manual 状态，可恢复上游默认值。原生仅手动 Skill 可明确授权检索，但不能常驻。
+- 已选 On Demand 的普通 Skill 更新为仅手动时，暂时停止检索，保留偏好并在 TUI 提醒一次。可用 `/skill-manager y 名称` 恢复，或 `/skill-manager n 名称` 接受新默认值。
+
+### Changed
+
+- `skill_select` 在匹配前应用发现偏好。旧版隐藏名单继续生效，不授予原生仅手动 Skill 检索权限。旧双栏命令和 CLI 仍可管理旧记录，新管理器的例外需用 `/skill-manager` 修改。
+
 ### Fixed
 
 - 保存全局或项目 Skill 可见性清单时按文件加锁，避免并发保存覆盖其他会话的改动。清单正忙时保存失败，可在另一保存结束后重试；批量保存中已成功的清单无需重试。
