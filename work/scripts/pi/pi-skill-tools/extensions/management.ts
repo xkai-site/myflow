@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
-import { discovery, labels } from "./discovery.ts";
-import { createManager } from "./manager.ts";
-import { runManagerCommand } from "./manager-cli.ts";
-import { manageSkills } from "./manager-ui.ts";
-import { globalPreferences, projectPreferences, type PreferenceFile, type PreferenceEdit } from "./preferences.ts";
-import { createSkillCatalog, type CatalogSkill } from "./skills.ts";
+import { discovery, labels } from "../src/discovery.ts";
+import { createManager } from "../src/manager.ts";
+import { runManagerCommand } from "../src/manager-cli.ts";
+import { manageSkills } from "../src/manager-ui.ts";
+import { globalPreferences, projectPreferences, type PreferenceFile, type PreferenceEdit } from "../src/preferences.ts";
+import { createSkillCatalog, type CatalogSkill } from "../src/skills.ts";
 
 // 只有已观察到的声明往返才开启下一次提醒。未知、未加载、描述变化都不改变处理记录。
 function observe(ctx: ExtensionContext, file: PreferenceFile, skills: CatalogSkill[]) {
@@ -30,8 +30,9 @@ function observe(ctx: ExtensionContext, file: PreferenceFile, skills: CatalogSki
   for (const message of warnings) ctx.ui.notify(message, "warning");
 }
 
-export function registerManagement(pi: ExtensionAPI, agentDir: string) {
-  const catalog = createSkillCatalog(pi);
+export default function management(pi: ExtensionAPI) {
+  const agentDir = getAgentDir();
+  const { catalog } = createSkillCatalog(pi);
   let autoSave = true;
 
   function open(cwd: string, skills = catalog(cwd)) {
@@ -68,22 +69,14 @@ export function registerManagement(pi: ExtensionAPI, agentDir: string) {
         ctx.ui.notify("/skill-manager requires interactive mode.", "warning");
         return;
       }
+      if (args.trim()) {
+        ctx.ui.notify("Use /skill-manager without arguments to review preferences.", "info");
+        return;
+      }
       try {
         const skills = catalog(ctx.cwd, ctx.getSystemPromptOptions().skills);
         const { manager, root } = open(ctx.cwd, skills);
-        if (!args.trim()) {
-          autoSave = await manageSkills(ctx, manager, root, autoSave);
-          return;
-        }
-        const answer = /^([yn])\s+(.+)$/.exec(args.trim());
-        const skill = skills.find(row => row.name === answer?.[2]);
-        if (!answer || !skill || !manager.policy(skill).conflict) {
-          ctx.ui.notify("No matching conflict. Use /skill-manager to review current preferences.", "warning");
-          return;
-        }
-        const state = answer[1] === "y" ? "on-demand" : "manual";
-        manager.select(skill, state, true);
-        ctx.ui.notify(ctx.ui.theme.fg("success", `${labels[state]} applied!`), "info");
+        autoSave = await manageSkills(ctx, manager, root, autoSave);
       } catch (error) {
         ctx.ui.notify(replaceControlCharacters(String(error)), "error");
       }

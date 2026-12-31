@@ -1,6 +1,6 @@
 # pi-skill-tools
 
-用 `/skill-manager` 选择 Skill 何时进入 Agent 上下文。Visibility 控制系统提示词，Retrieval 提供 `skill_select` 检索，Feedback 在本地 Session 中记录检索和读取。三者可以独立启停。
+用 `/skill-manager` 选择 Skill 何时进入 Agent 上下文。Management 管理偏好和冲突，Visibility 过滤系统提示词，Retrieval 提供 `skill_select` 检索，Feedback 在本地 Session 中记录检索和读取。四个扩展可以独立启停。
 
 | 发现状态 | 系统提示词 | `skill_select` | `/skill:name` |
 | --- | --- | --- | --- |
@@ -20,22 +20,24 @@
 pi install ./work/scripts/pi/pi-skill-tools
 ```
 
-本地包从源码路径加载，默认启用三个入口。用 `pi config` 可分别开关 `extensions/visibility.ts`、`extensions/retrieval.ts`、`extensions/feedback.ts`。安装、改变配置或增删 Skill 后，重启 Pi 或执行 `/reload`。
+默认启用全部四个入口。可以用 `pi config` 分别开关，也可以在 `settings.json` 的 `packages` 中指定扩展。安装、改变扩展选择或增删 Skill 后，重启 Pi 或执行 `/reload`。
 
-也可以在 `settings.json` 的 `packages` 中用对象替换原包条目。例如保留检索和可见性控制，**关闭 Feedback**（`source` 换成实际安装来源）：
+**从 0.5.0 升级**：未限制扩展的包条目无需更改。如果原来用 `packages[].extensions` 显式列出旧入口，要继续使用 `/skill-manager`、冲突提醒或 CLI，请在原列表中加上 `extensions/management.ts`。不要删除 `extensions/visibility.ts`，除非你希望提示词遵循 Pi 原生规则。以下示例只关闭 Feedback（`source` 换成实际安装来源）：
 
 ```json
 {
   "source": "/path/to/pi-skill-tools",
-  "extensions": ["extensions/retrieval.ts", "extensions/visibility.ts"]
+  "extensions": ["extensions/management.ts", "extensions/retrieval.ts", "extensions/visibility.ts"]
 }
 ```
+
+只启用 Management 可以管理偏好，但不会过滤提示词或提供检索。关闭 Management 后，Visibility 和 Retrieval 仍各自执行已保存的偏好；未确认的上游收紧仍按 Manual Only 处理，只是不再主动提醒。
 
 只启用 Feedback 时，设置 `"extensions": ["extensions/feedback.ts"]`。此时仍记录注册入口的读取，但不会提供 `skill_select`。
 
 ## Skill Discovery Management
 
-输入 `/skill-manager` 打开三栏管理界面。它与更新提醒一起由 `extensions/visibility.ts` 注册，原来的包入口和扩展白名单不用改。每栏先列 `[Project]`，再列 `[Global]`，组内按名称排序。所在栏表示生效状态（手动保存时为预览），窄屏只显示当前栏。
+输入不带参数的 `/skill-manager` 打开三栏管理界面。每栏先列 `[Project]`，再列 `[Global]`，组内按名称排序。所在栏表示生效状态（手动保存时为预览），窄屏只显示当前栏。
 
 - 用 `←` `→` 或 `Tab` 切栏，`↑` `↓` 选择，`PgUp` / `PgDn` 翻页。`Enter` 循环切换合法状态（冲突项改为接受上游），或按 `1` Resident、`2` On Demand、`3` Manual Only 直接指定。`D` 删除例外，重新跟随上游。
 - `SKILL.md` 顶层 `disable-model-invocation` 省略或为 `false` 时默认 Resident；为 `true` 时默认 Manual Only，只能选 Manual Only 或 On Demand。后者显式允许检索，不修改原文件，也不绕过 Pi 原生提示词过滤。
@@ -65,13 +67,11 @@ Accept All? [B]   On Demand → Manual Only (2)
 
 按 `Esc` 返回编辑器。也可以忽略提醒，稍后再处理。通知不会接管编辑器、暂停 Agent、发起模型调用或写入 Session。单独在编辑器键入 `y`、`n` 仍是普通文本。
 
-如果已知具体名称，也可以在 TUI 直接执行 `/skill-manager y correct` 或 `/skill-manager n correct`。这种方式只处理尚有冲突的同名项，立即保存，不进入预览。
-
 每个作用域、每个 Skill 的一轮连续冲突只提醒一次。全局记录跨项目共享，项目记录按项目根目录隔离。忽略、重启或 `/reload` 不会重复提醒。若尚未处理时观察到上游恢复，原偏好自动生效，冲突移出清单；此后再次冲突才会再次提醒。描述或正文变化不计。普通 Skill 被选为 Manual Only 后上游也改成 Manual Only，仍保留原选择；原生 Manual Only 已授权 On Demand 后上游放宽，也不会自动常驻。没有偏好的 Skill 始终跟随上游。增删或修改 Skill 后请 `/reload`，插件不监视文件。
 
 ### `skill-manager` CLI
 
-CLI 和 `/skill-manager` 共用管理器。启用 Visibility 后可显式调用 CLI。插件不修改 PATH，也不向 Agent 的提示词或工具列表添加管理入口。在 MyFlow 根目录执行以下命令即可在当前 Shell 使用（Windows 用 Git Bash）：
+CLI 和 `/skill-manager` 共用管理器。只需启用 Management，不依赖 Visibility 或 Retrieval。插件不修改 PATH，也不向 Agent 的提示词或工具列表添加管理入口。在 MyFlow 根目录执行以下命令即可在当前 Shell 使用（Windows 用 Git Bash）：
 
 ```sh
 export PATH="$PWD/work/scripts/pi/pi-skill-tools/bin:$PATH"
@@ -148,7 +148,8 @@ skill-manager accept --all
 只有旧名单记录（如示例中的 `break-ui`）时沿用旧隐藏语义：普通声明时 On Demand，原生 Manual Only 时仍为 Manual Only，恢复普通声明后又可检索。旧名单没有可靠的原始声明，既不推断授权也不产生更新提醒；用新管理器明确指定后才记录基准。未列出的 Skill 不需要迁移。
 
 - 浏览、只读操作和未确认的手动修改不创建文件。首次保存项目例外才创建项目清单；删除最后一项且无其他自定义字段时删除清单。TUI 不改 Skill 文件或项目 `.gitignore`。默认清单在仓库外，若自行把 Pi 配置目录放进仓库，请自行忽略该目录。
-- Visibility 在每轮开始、Retrieval 在每次查询时独立刷新两份清单，其他会话的保存无需 `/reload`。全局配置损坏会导致 Visibility 加载失败；运行中读取失败则沿用该入口上一次有效的设置。项目清单损坏时新会话报告错误并仅使用全局名单。没有有效快照时无法应用对应的用户偏好，原生 Manual Only 不会因此获得检索授权。批量保存时两份清单独立写入，失败的部分保留为待重试，不覆盖损坏的数据。若同一项已由其他会话修改，请重新打开管理器再决定。
+- Visibility 在每轮开始、Retrieval 在每次查询时独立刷新两份清单。文件不存在时跟随上游，删除文件也会清除对应快照。读取或校验失败时，错误会指出文件和原因。清单本身是符号链接但目标丢失时，也按读取失败处理。该入口沿用同一清单上一次有效的快照；没有快照时，暂停该作用域的自主发现，仍可用 `/skill:name` 手动调用。另一作用域不受影响。
+- 请按错误提示修复原文件或从备份恢复。下一次刷新即会应用修复或其他会话保存的修改，无需 `/reload`。插件不会用空名单覆盖损坏的文件。批量保存时两份清单独立写入，失败的部分保留为待重试。若同一项已由其他会话修改，请重新打开管理器再决定。
 - 保存时独占相应清单旁的 `<文件名>.json.lock` 目录，从重读到替换或删除清单都持有锁。若提示清单正忙，等另一保存结束后重试。异常退出可能留下空锁目录，插件不会按时间自动清理。先退出所有可能写入该清单的 Pi 会话和其他写入进程，并确保清理期间不会启动新的写入；然后只对错误指出的空锁目录执行 `rmdir -- "/完整路径/清单.json.lock"`，再重新打开并重试。不要递归删除锁目录或删除清单文件。
 
 ### 对话中何时生效
@@ -207,6 +208,6 @@ Feedback 只监听 `tool_result`，通过 `pi.appendEntry()` 将成功调用写�
 PI_SDK=/path/to/node_modules/@earendil-works/pi-coding-agent/dist/index.js npm test
 ```
 
-宿主测试隔离临时配置、项目和 Session，通过真实 Pi Bash 工具和 print 子进程检查 CLI 输出、退出码和偏好共享。对话测试模拟模型响应，检查工具参数和输出、各类资源、提示词、手动调用、注册表刷新和配置错误隔离。`test/discovery.test.ts` 通过真实扩展加载、命令分发和反向加载顺序检查三栏交互、授权、通知去重、撤销和上下文隔离。`test/feedback.test.ts` 通过真实 Agent 循环、CodeMode 沙箱和 SessionManager 验证并发调用、路径识别、持久化、压缩、恢复、分支、独立启停和采集故障。共享配置和 Session 的步骤串行执行。
+宿主测试隔离临时配置、项目和 Session，通过真实 Pi Bash 工具和 print 子进程检查 CLI 输出、退出码和偏好共享。对话测试模拟模型响应，检查工具参数和输出、各类资源、提示词、手动调用、注册表刷新和配置错误隔离。`test/host.test.ts` 在默认安装和独立入口下检查损坏清单的作用域隔离、快照和恢复。`test/discovery.test.ts` 通过不同扩展组合、命令分发和反向加载顺序检查三栏交互、授权、通知去重、撤销和上下文隔离。`test/feedback.test.ts` 通过真实 Agent 循环、CodeMode 沙箱和 SessionManager 验证并发调用、路径识别、持久化、压缩、恢复、分支、独立启停和采集故障。共享配置和 Session 的步骤串行执行。
 
 另用 `npm run eval` 运行[离线检索基准](eval/README.md)。固定 20 项目录、75 条查询，报告 Top-1、Hit@5、负例误召回和逐条变化；另用 64 组英文词对检查漏匹配与误归并。不依赖 Pi SDK。评估结果不作为契约测试的通过条件。两类测试都不验证真实模型是否主动搜索。

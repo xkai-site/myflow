@@ -1,6 +1,6 @@
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { discovery, labels } from "../src/discovery.ts";
-import { preferenceReader } from "../src/preferences.ts";
+import { preferenceReader, reportPreferenceErrors } from "../src/preferences.ts";
 import { Type } from "typebox";
 import { DEFAULT_LIMIT, searchSkills, type SkillEntry } from "../src/search.ts";
 import { ALGORITHM_VERSION, createSkillCatalog, type RetrievalDetails } from "../src/skills.ts";
@@ -11,7 +11,7 @@ function formatMatch({ name, description, path }: SkillEntry): string {
 }
 
 export default function retrieval(pi: ExtensionAPI) {
-  const catalog = createSkillCatalog(pi);
+  const { catalog, remember } = createSkillCatalog(pi);
   const preferences = preferenceReader(getAgentDir());
   let cwd = process.cwd();
   pi.on("session_start", (_event, ctx) => {
@@ -19,6 +19,8 @@ export default function retrieval(pi: ExtensionAPI) {
     // 前置扩展可能在首轮就移除条目。在加载时取得标记，不依赖 before_agent_start 顺序。
     catalog(cwd);
   });
+
+  pi.on("before_agent_start", ({ systemPromptOptions }) => remember(systemPromptOptions.skills));
 
   pi.registerTool({
     name: "skill_select",
@@ -35,10 +37,12 @@ export default function retrieval(pi: ExtensionAPI) {
     }),
     async execute(_id, { query, limit = DEFAULT_LIMIT }, _signal, _update, ctx) {
       const directory = ctx?.cwd ?? cwd;
-      const lists = preferences(directory, message => ctx?.ui.notify(message, "error"));
+      const lists = preferences(directory);
+      reportPreferenceErrors(lists.errors, ctx);
       const skills = catalog(directory).filter(skill => {
-        const preference = lists[skill.scope]?.get(skill.name);
-        const { effective } = discovery(skill.disableModelInvocation, preference);
+        const entries = lists[skill.scope];
+        if (entries === "paused") return false;
+        const { effective } = discovery(skill.disableModelInvocation, entries?.get(skill.name));
         return effective === "resident" || effective === "on-demand";
       });
       const matches = searchSkills(skills, query, limit);

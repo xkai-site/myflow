@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { samePreference, type Choice, type Preference } from "./discovery.ts";
 
 function readJson(path: string): unknown {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    // 链接目标丢失也会报 ENOENT。只有清单本身不存在时才跟随默认值并允许新建。
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && !lstatSync(path, { throwIfNoEntry: false })) return undefined;
     throw new Error(`Cannot read ${path}: ${error}`, { cause: error });
   }
 }
@@ -95,6 +97,12 @@ function isChoice(record: unknown): record is Choice {
   return baseline === "resident" && state === "on-demand" && typeof record.notice === "string" && !!record.notice;
 }
 
+function preferencePath(agentDir: string, root?: string) {
+  if (!root) return join(agentDir, "config", "skill-visibility.json");
+  const id = createHash("sha256").update(root).digest("hex");
+  return join(agentDir, "config", "skill-visibility", `${id}.json`);
+}
+
 function readPreferences(path: string, root?: string) {
   const config = readJson(path);
   if (config !== undefined && (!config || typeof config !== "object" || Array.isArray(config))) {
@@ -113,7 +121,7 @@ function readPreferences(path: string, root?: string) {
       preferences.set(name, record);
     }
   }
-  return { config: { ...config }, preferences };
+  return { config, preferences };
 }
 
 function preferenceFile(path: string, root?: string) {
@@ -136,7 +144,7 @@ function preferenceFile(path: string, root?: string) {
           else preferences.delete(name);
         }
         // 同一份例外表派生原文件的名单和带基准的记录，不维护第二份运行时状态。
-        const config: Record<string, unknown> = next.config;
+        const config: Record<string, unknown> = { ...next.config };
         const names = [...preferences.keys()];
         const records = [...preferences].filter(([, value]) => value !== "hidden");
         if (records.length) config.discovery = Object.fromEntries(records);
@@ -154,38 +162,45 @@ function preferenceFile(path: string, root?: string) {
 }
 
 export function globalPreferences(agentDir: string) {
-  return preferenceFile(join(agentDir, "config", "skill-visibility.json"));
+  return preferenceFile(preferencePath(agentDir));
 }
 
 export function projectPreferences(agentDir: string, cwd: string) {
   const root = projectRoot(cwd);
-  const id = createHash("sha256").update(root).digest("hex");
-  const path = join(agentDir, "config", "skill-visibility", `${id}.json`);
-  return Object.assign(preferenceFile(path, root), { cwd, root });
+  return Object.assign(preferenceFile(preferencePath(agentDir, root), root), { cwd, root });
 }
 
 export type PreferenceFile = ReturnType<typeof preferenceFile>;
 
-// 每个消费者独立持有上次有效快照；一次刷新失败不影响另一作用域。
-export function preferenceReader(agentDir: string, initial?: PreferenceFile) {
-  let user = initial;
-  let project: ReturnType<typeof projectPreferences> | undefined;
-  return (cwd: string, report: (message: string) => void) => {
-    try {
-      if (user) user.refresh();
-      else user = globalPreferences(agentDir);
-    } catch (error) {
-      const fallback = user ? "Using the last valid global preferences" : "No global preferences available";
-      report(`${fallback}: ${error}`);
+// 每个消费者独立刷新。快照按配置文件隔离，同一工作树的子目录共享项目快照。
+export function preferenceReader(agentDir: string) {
+  const snapshots = new Map<string, ReadonlyMap<string, Preference>>();
+  return (cwd: string) => {
+    const errors: string[] = [];
+    function read(scope: "global" | "project"): ReadonlyMap<string, Preference> | "paused" {
+      let path: string | undefined;
+      try {
+        const root = scope === "project" ? projectRoot(cwd) : undefined;
+        path = preferencePath(agentDir, root);
+        const { config, preferences } = readPreferences(path, root);
+        // 文件不存在时跟随上游；删除文件也撤销旧快照中的授权。
+        if (config === undefined) snapshots.delete(path);
+        else snapshots.set(path, preferences);
+        return preferences;
+      } catch (error) {
+        const last = path === undefined ? undefined : snapshots.get(path);
+        const action = last ? `Using the last valid ${scope} preferences` : `Automatic ${scope} skill discovery paused`;
+        errors.push(`${action}: ${error}`);
+        return last ?? "paused";
+      }
     }
-    if (project?.cwd !== cwd) project = undefined;
-    try {
-      if (project) project.refresh();
-      else project = projectPreferences(agentDir, cwd);
-    } catch (error) {
-      const fallback = project ? "Using the last valid project preferences" : "No project preferences available";
-      report(`${fallback}: ${error}`);
-    }
-    return { user: user?.entries, project: project?.entries, temporary: undefined };
+    return { user: read("global"), project: read("project"), temporary: undefined, errors };
   };
+}
+
+export function reportPreferenceErrors(errors: string[], ctx?: ExtensionContext) {
+  for (const message of errors) {
+    if (ctx?.hasUI) ctx.ui.notify(message, "error");
+    else console.error(message);
+  }
 }

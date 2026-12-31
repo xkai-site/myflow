@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { createManager } from "../src/manager.ts";
-import { globalPreferences, projectPreferences, type PreferenceFile } from "../src/preferences.ts";
+import { globalPreferences, preferenceReader, projectPreferences, type PreferenceFile } from "../src/preferences.ts";
 import { write } from "./host.ts";
 
 const onDemand = { baseline: "resident", state: "on-demand" } as const;
@@ -141,6 +141,33 @@ test("project lists follow worktrees, not nested directories or .gitignore", t =
   open(repo).save([{ name: "beta", expected: "hidden", preference: undefined }]);
   assert.equal(existsSync(file), false);
   assert.deepEqual(readdirSync(other), [".git"]);
+});
+
+test("a reader shares snapshots within a worktree, never across projects or after deletion", t => {
+  const { home, agent, dir } = setup(t);
+  const first = join(home, "first");
+  const nested = join(first, "nested");
+  const other = join(home, "other");
+  mkdirSync(join(first, ".git"), { recursive: true });
+  mkdirSync(nested);
+  mkdirSync(other);
+  const read = preferenceReader(agent);
+  const grant = { baseline: "manual", state: "on-demand" } as const;
+  projectPreferences(agent, first).save([{ name: "private", expected: undefined, preference: grant }]);
+  const [file] = readdirSync(dir);
+  const granted = new Map([["private", grant]]);
+  assert.deepEqual(read(first).project, granted);
+  write(join(dir, file), "{");
+  projectPreferences(agent, other).save([add("alpha")]);
+  const second = join(dir, readdirSync(dir).find(name => name !== file)!);
+  write(second, "{");
+  assert.equal(read(other).project, "paused");
+  assert.deepEqual(read(nested).project, granted);
+  assert.equal(read(join(home, "unavailable")).project, "paused");
+  rmSync(join(dir, file));
+  assert.deepEqual(read(first).project, new Map());
+  write(join(dir, file), "{");
+  assert.equal(read(first).project, "paused");
 });
 
 test("a busy project leaves only that scope pending and can be retried after lock recovery", t => {

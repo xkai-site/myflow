@@ -25,6 +25,8 @@ test("Pi: discovery, update consent and management outside the conversation", as
   let interact: ((screen: Component) => void) | undefined;
   let dialogs = 0;
   let inputHooks = 0;
+  const blocked: string[] = [];
+  const block = (kind: string) => () => { blocked.push(kind); };
   let requests = 0;
   let prompt = "";
   let messages = "";
@@ -64,6 +66,10 @@ test("Pi: discovery, update consent and management outside the conversation", as
         theme,
         notify(message: string, type: string) { notifications.push({ message, type }); },
         onTerminalInput() { inputHooks++; },
+        select: block("select"),
+        confirm: block("confirm"),
+        input: block("input"),
+        editor: block("editor"),
         async custom(factory: (...args: unknown[]) => Component, options?: { blocked?: object }) {
           dialogs++;
           assert.equal(options?.blocked, undefined);
@@ -82,14 +88,18 @@ test("Pi: discovery, update consent and management outside the conversation", as
   }
 
   // 刻意让 Visibility 先运行。Retrieval 不应因前面的过滤丢失已加载的标记。
-  let session = await start(["visibility", "feedback", "retrieval"]);
+  let session = await start(["visibility", "feedback", "retrieval", "management"]);
   t.after(() => session.dispose());
   async function manage(...keys: string[]) {
     const frames: string[] = [];
     interact = screen => {
       for (const key of ["", ...keys]) {
         if (key) screen.handleInput!(key);
-        frames.push(stripVTControlCharacters(screen.render(120).join("\n")));
+        const raw = screen.render(120).join("\n");
+        const frame = stripVTControlCharacters(raw);
+        const applied = frame.match(/(?:On Demand|Manual Only|Upstream defaults) applied!/);
+        if (applied) assert.ok(raw.includes(theme.fg("success", applied[0])));
+        frames.push(frame);
         assert.ok(screen.render(35).every(line => tui.visibleWidth(line) <= 35));
       }
     };
@@ -162,14 +172,20 @@ test("Pi: discovery, update consent and management outside the conversation", as
     assert.equal(warnings().length, 1);
     assert.equal(warnings()[0], "correct is now Manual Only because its upstream policy changed. Review in /skill-manager.");
     assert.equal(inputHooks, 0);
-    await visible("y and n are ordinary prompt text", ["standard"]);
-    assert.ok(messages.includes("y and n are ordinary prompt text"));
+    assert.deepEqual(blocked, []);
+    for (const text of ["y", "n"]) {
+      const previous = requests;
+      await visible(text, ["standard"]);
+      assert.equal(requests, previous + 1);
+      assert.equal(session.messages.at(-2).content[0].text, text);
+    }
     assert.deepEqual(await candidates(), ["private", "standard"]);
     const pending = readFileSync(config, "utf8");
+    assert.ok(JSON.parse(pending).discovery.correct.notice);
     skill("correct", true, "Unrelated changes");
     await session.reload();
     session.dispose();
-    session = await start(["retrieval", "visibility", "feedback"]);
+    session = await start(["management", "retrieval", "visibility", "feedback"]);
     assert.equal(dialogs, before);
     assert.equal(warnings().length, 1);
     assert.equal(readFileSync(config, "utf8"), pending);
@@ -193,16 +209,27 @@ test("Pi: discovery, update consent and management outside the conversation", as
     assert.equal(warnings().length, 2);
   });
 
-  await t.test("only successful saves acknowledge y; grant survives restart and never promotes to Resident", async () => {
+  await t.test("old command arguments cannot resolve a pending conflict", async () => {
+    const pending = readFileSync(config, "utf8");
+    for (const answer of ["y", "n"]) {
+      await command(`/skill-manager ${answer} correct`);
+      assert.equal(readFileSync(config, "utf8"), pending);
+      assert.deepEqual(await candidates(), ["private", "standard"]);
+      assert.match((await manage())[0], /Accept All\? \[B\].*\(1\)\n› correct \[Global\]/);
+    }
+  });
+
+  await t.test("only successful saves acknowledge Y; grant survives restart and never promotes to Resident", async () => {
     const lock = `${config}.lock`;
     mkdirSync(lock);
-    await command("/skill-manager y correct");
-    assert.equal(notifications.at(-1)?.type, "error");
-    assert.match(notifications.at(-1)!.message, /busy/);
+    const [, failed] = await manage("Y");
+    assert.match(failed, /Save failed: .*busy/);
+    assert.match(failed, /Accept All\?/);
+    assert.doesNotMatch(failed, /applied!|All changes saved/);
     assert.deepEqual(await candidates(), ["private", "standard"]);
     rmdirSync(lock);
-    await command("/skill-manager y correct");
-    assert.equal(notifications.at(-1)?.message, theme.fg("success", "On Demand applied!"));
+    const [, saved] = await manage("Y");
+    assert.match(saved, /On Demand applied!/);
     await session.reload();
     assert.equal(warnings().length, 2);
     assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
@@ -222,8 +249,9 @@ test("Pi: discovery, update consent and management outside the conversation", as
     skill("correct", true);
     await session.reload();
     assert.equal(warnings().length, 3);
-    await command("/skill-manager n correct");
-    assert.equal(notifications.at(-1)?.message, theme.fg("success", "Manual Only applied!"));
+    const [, accepted] = await manage(enter);
+    assert.match(accepted, /Manual Only applied!/);
+    assert.ok(!globalPreferences(agentDir).entries.has("correct"));
     await session.reload();
     assert.deepEqual(await candidates(), ["private", "standard"]);
     assert.doesNotMatch((await manage())[0], /Accept All\?|\*/);
@@ -277,6 +305,42 @@ test("Pi: discovery, update consent and management outside the conversation", as
     await visible("Just visibility", ["standard"]);
   });
 
+  await t.test("management, filtering and retrieval are independent across load orders and reloads", async () => {
+    skill("pending", true);
+    globalPreferences(agentDir).save([{
+      name: "pending", expected: undefined, preference: { baseline: "resident", state: "on-demand" },
+    }]);
+    const pending = readFileSync(config, "utf8");
+    const before = warnings().length;
+    for (const entries of [
+      ["visibility"], ["retrieval"], ["visibility", "retrieval"], ["retrieval", "visibility"],
+      ["management"], ["management", "retrieval"], ["visibility", "management"],
+      ["management", "retrieval", "visibility", "feedback"], ["feedback", "visibility", "retrieval", "management"],
+    ]) {
+      session.dispose();
+      session = await start(entries);
+      const manages = entries.includes("management");
+      const filters = entries.includes("visibility");
+      const searches = entries.includes("retrieval");
+      await session.reload();
+      const commands = session.extensionRunner.getRegisteredCommands();
+      assert.equal(commands.filter(({ name }: { name: string }) => name === "skill-manager").length, manages ? 1 : 0);
+      assert.equal(session.extensionRunner.getFlags().has("skill-manager"), manages);
+      assert.equal(warnings().length, before + Number(manages));
+      if (manages) assert.match((await manage())[0], /Accept All\? \[B\].*\(1\)\n› pending \[Global\]/);
+      else assert.equal(readFileSync(config, "utf8"), pending);
+      await visible(`Enabled: ${entries.join(", ")}`, filters ? ["standard"] : ["quiet", "standard"]);
+      if (searches) assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
+      else assert.equal(session.getToolDefinition("skill_select"), undefined);
+    }
+    session.dispose();
+    session = await start(["management"]);
+    const [, saved] = await manage("N");
+    assert.match(saved, /Manual Only applied!/);
+    assert.ok(!globalPreferences(agentDir).entries.has("pending"));
+    assert.equal(warnings().length, before + 1);
+  });
+
   await t.test("the list and Accept All exclude individual decisions even before saving", async () => {
     const names = ["delta", "echo", "foxtrot", "golf"];
     const project = "project-update";
@@ -288,7 +352,7 @@ test("Pi: discovery, update consent and management outside the conversation", as
     projectPreferences(agentDir, cwd).save([onDemand(project)]);
     const previous = warnings().length;
     session.dispose();
-    session = await start(["visibility", "feedback", "retrieval"]);
+    session = await start(["visibility", "feedback", "retrieval", "management"]);
     await session.reload();
     assert.equal(warnings().length, previous + 5);
     const before = readFileSync(config, "utf8");
@@ -329,5 +393,6 @@ test("Pi: discovery, update consent and management outside the conversation", as
     for (const name of names.slice(1)) assert.ok(!saved.has(name));
     assert.doesNotMatch((await manage())[0], /Accept All\?|\*/);
     assert.equal(inputHooks, 0);
+    assert.deepEqual(blocked, []);
   });
 });
