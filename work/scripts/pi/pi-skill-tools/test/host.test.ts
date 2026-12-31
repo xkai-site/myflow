@@ -40,7 +40,6 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
   const temporary = addSkill(join(home, "cli"), "temporary-demo");
   write(config, JSON.stringify({ denylist: ["dual-blocked", "local-demo", "package-demo", "project-demo", "temporary-demo"] }));
 
-  // 只提供宿主 pi，插件必须自行让 Bash 找到 skill-manager。
   const bin = join(packageRoot, "bin");
   const hostBin = join(dirname(process.env.PI_SDK!), "../../../.bin");
   assert.ok(existsSync(join(hostBin, "pi")));
@@ -136,7 +135,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       .map((entry: { message: unknown }) => entry.message);
     assert.deepEqual(listedSkills(ai.getCurrentSystemPrompt(saved)), visible);
     for (const text of [prompt, JSON.stringify(saved)]) {
-      assert.doesNotMatch(text, /package-demo|local-demo|native-hidden|dual-blocked/);
+      assert.doesNotMatch(text, /package-demo|local-demo|native-hidden|dual-blocked|skill-manager/);
     }
   });
 
@@ -179,7 +178,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     }
   });
 
-  await t.test("only advertise manager help through Bash, once across reloads, with no new tool or legacy interface", async () => {
+  await t.test("keep management out of the Agent prompt, tools and PATH across reloads", () => {
     assert.match(session.extensionRunner.getCommand("skill-manager").description, /Manual Only/);
     assert.match(session.getToolDefinition("skill_select").description, /Manual Only/);
     assert.ok(session.extensionRunner.getFlags().has("skill-manager"));
@@ -187,23 +186,18 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     assert.equal(session.extensionRunner.getCommand("skill-visibility"), undefined);
     assert.equal(session.extensionRunner.getFlags().has("skill-visibility"), false);
     assert.equal(session.getToolDefinition("skill-visibility"), undefined);
-    assert.equal(process.env.PATH, [originalPath, bin].join(delimiter));
-    assert.equal(prompt.match(/skill-manager --help/g)?.length, 1);
-    assert.doesNotMatch(prompt, /skill-manager apply|skill-manager list|skill-manager accept/);
-    const active = session.getActiveToolNames();
-    session.setActiveToolsByName(active.filter((name: string) => name !== "bash"));
-    await session.prompt("No Bash");
-    assert.doesNotMatch(prompt, /skill-manager --help/);
-    session.setActiveToolsByName(active);
-    await session.prompt("Bash restored");
-    assert.equal(prompt.match(/skill-manager --help/g)?.length, 1);
+    assert.equal(process.env.PATH, originalPath);
+    assert.doesNotMatch(prompt, /skill-manager/);
+    assert.doesNotMatch(session.getToolDefinition("skill_select").description, /skill-manager/);
   });
 
   await t.test("Bash CLI and print flag use Pi's registry, share live preferences and never submit stdin", async t => {
     const previousSettings = readFileSync(settings, "utf8");
     const before = session.messages.slice();
     const projectDir = join(agentDir, "config", "skill-visibility");
+    process.env.PATH = [bin, originalPath].join(delimiter);
     t.after(async () => {
+      process.env.PATH = originalPath;
       write(settings, previousSettings);
       rmSync(projectDir, { recursive: true, force: true });
       write(config, JSON.stringify({ denylist: [] }));
@@ -221,9 +215,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       return JSON.parse(result.stdout);
     }
     const bash = sdk.createBashTool(cwd);
-    const command = prompt.match(/`(skill-manager --help)`/)?.[1];
-    assert.ok(command);
-    const help = await bash.execute("help", { command });
+    const help = await bash.execute("help", { command: "skill-manager --help" });
     assert.match(help.content[0].text, /skill-manager list .*--conflicts/);
     assert.match(help.content[0].text, /skill-manager list --manual-only[\s\S]*skill-manager apply --on-demand alpha beta[\s\S]*skill-manager list alpha beta/);
     const listing = await bash.execute("list", { command: "skill-manager list project-demo default-demo" });
@@ -245,7 +237,6 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     assert.deepEqual(run(["list", "--manual-only", global.name]), [{
       ...global, ...resident, effective: "manual-only", preference: "manual-only", baseline: "resident",
     }]);
-    // 严格按帮助中的三步操作，名称来自 list，不能把 JSON 或拼接的 Shell 命令传给 apply。
     const names = run(["list", "--manual-only"]).map((row: { name: string }) => row.name);
     const dual = { name: "dual-blocked", scope: "global" };
     assert.deepEqual(names, [global.name, dual.name, native.name, project.name]);
@@ -687,8 +678,8 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       await session.reload();
       assert.deepEqual(loader.getExtensions().errors, []);
       await session.prompt(`Only ${entry}`);
-      assert.equal(process.env.PATH, entry === "visibility" ? [originalPath, bin].join(delimiter) : originalPath);
-      assert.equal(prompt.includes("skill-manager --help"), entry === "visibility");
+      assert.equal(process.env.PATH, originalPath);
+      assert.doesNotMatch(prompt, /skill-manager/);
       assert.equal(session.extensionRunner.getCommand("skill-visibility"), undefined);
       assert.equal(session.extensionRunner.getFlags().has("skill-visibility"), false);
       assert.equal(session.extensionRunner.getFlags().has("skill-manager"), entry === "visibility");

@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { discovery, labels } from "./discovery.ts";
 import { createManager } from "./manager.ts";
-import { addManagerBin, runManagerCommand } from "./manager-cli.ts";
+import { runManagerCommand } from "./manager-cli.ts";
 import { manageSkills } from "./manager-ui.ts";
 import { globalPreferences, projectPreferences, type PreferenceFile, type PreferenceEdit } from "./preferences.ts";
 import { createSkillCatalog, type CatalogSkill } from "./skills.ts";
@@ -33,7 +33,6 @@ function observe(ctx: ExtensionContext, file: PreferenceFile, skills: CatalogSki
 export function registerManagement(pi: ExtensionAPI, agentDir: string) {
   const catalog = createSkillCatalog(pi);
   let autoSave = true;
-  let removeBin: (() => void) | undefined;
 
   function open(cwd: string, skills = catalog(cwd)) {
     const project = projectPreferences(agentDir, cwd);
@@ -50,7 +49,6 @@ export function registerManagement(pi: ExtensionAPI, agentDir: string) {
       runManagerCommand(input, () => open(ctx.cwd).manager);
       return;
     }
-    removeBin ??= addManagerBin();
     for (const scope of ["user", "project"] as const) {
       try {
         const file = scope === "user" ? globalPreferences(agentDir) : projectPreferences(agentDir, ctx.cwd);
@@ -61,11 +59,6 @@ export function registerManagement(pi: ExtensionAPI, agentDir: string) {
         ctx.ui.notify(`Cannot check ${scope} discovery preferences: ${error}`, "error");
       }
     }
-  });
-
-  pi.on("session_shutdown", () => {
-    removeBin?.();
-    removeBin = undefined;
   });
 
   pi.registerCommand("skill-manager", {

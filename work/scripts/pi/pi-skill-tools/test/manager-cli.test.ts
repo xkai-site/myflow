@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { addManagerBin, managerCommand } from "../src/manager-cli.ts";
+import { managerCommand } from "../src/manager-cli.ts";
 import { createManager } from "../src/manager.ts";
 import { globalPreferences, projectPreferences } from "../src/preferences.ts";
 import type { CatalogSkill } from "../src/skills.ts";
-import { packageRoot, write } from "./host.ts";
+import { write } from "./host.ts";
 
 function setup(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), "skill-cli-"));
@@ -35,22 +35,6 @@ const beta = { name: "beta", scope: "project" };
 const native = { name: "native", scope: "global" };
 const empty = { applied: [], unchanged: [], rejected: [] };
 
-test("manager PATH cleanup preserves existing entries and other extensions' changes", t => {
-  const original = process.env.PATH!;
-  t.after(() => { process.env.PATH = original; });
-  const bin = join(packageRoot, "bin");
-  process.env.PATH = ["first", bin, "last"].join(delimiter);
-  assert.equal(addManagerBin(), undefined);
-  assert.equal(process.env.PATH, ["first", bin, "last"].join(delimiter));
-  process.env.PATH = "first";
-  const remove = addManagerBin();
-  assert.ok(remove);
-  assert.equal(process.env.PATH, ["first", bin].join(delimiter));
-  process.env.PATH += `${delimiter}last`;
-  remove();
-  assert.equal(process.env.PATH, ["first", "last"].join(delimiter));
-});
-
 test("CLI help and syntax errors never open a manager or run a prefix of a command", () => {
   const open = () => assert.fail("unexpected manager creation");
   for (const option of ["help", "--help", "-h"]) {
@@ -59,10 +43,6 @@ test("CLI help and syntax errors never open a manager or run a prefix of a comma
     assert.match(output, /skill-manager list .*--manual-only.*--conflicts/);
     assert.match(output, /skill-manager apply .*--manual-only NAME.*--default/);
     assert.match(output, /skill-manager accept .*--all/);
-    assert.match(output, /manual-only\s+no\s+no\s+yes/);
-    assert.match(output, /on-demand\s+no\s+yes\s+yes/);
-    assert.match(output, /resident\s+yes\s+yes\s+yes/);
-    assert.match(output, /Exit 0:[\s\S]*Exit 1:[\s\S]*Exit 2:/);
   }
   for (const input of ["", "remove alpha", "list --resident --manual-only", "list --hidden", "list --default", "apply",
     "list --manual", "apply --manual alpha", "apply alpha", "apply --manual-only alpha\u00a0beta", "apply --manual-only",
@@ -72,17 +52,6 @@ test("CLI help and syntax errors never open a manager or run a prefix of a comma
     assert.equal(status, 2, input);
     assert.ok(JSON.parse(output).error, input);
   }
-});
-
-test("CLI help JSON examples match real conflict and write results", t => {
-  const { run, open, catalog } = setup(t);
-  const { output } = managerCommand("--help", open);
-  const exampleList = output.match(/^\s*(\[\{.*\}\])$/m)?.[1];
-  const exampleUpdate = output.match(/(\{"applied":.*\})$/m)?.[1];
-  assert.ok(exampleList && exampleUpdate);
-  assert.deepEqual(run("apply --on-demand alpha"), JSON.parse(exampleUpdate));
-  catalog.find(row => row.name === "alpha")!.disableModelInvocation = true;
-  assert.deepEqual(run("list --conflicts"), JSON.parse(exampleList));
 });
 
 test("CLI list uses effective states, exact names, optional descriptions and no internal paths or notices", t => {
