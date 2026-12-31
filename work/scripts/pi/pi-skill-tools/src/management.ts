@@ -3,6 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { discovery, labels } from "./discovery.ts";
 import { createManager } from "./manager.ts";
+import { runManagerCommand } from "./manager-cli.ts";
 import { manageSkills } from "./manager-ui.ts";
 import { globalPreferences, projectPreferences, type PreferenceFile, type PreferenceEdit } from "./preferences.ts";
 import { createSkillCatalog, type CatalogSkill } from "./skills.ts";
@@ -33,7 +34,21 @@ export function registerManagement(pi: ExtensionAPI, agentDir: string) {
   const catalog = createSkillCatalog(pi);
   let autoSave = true;
 
+  function open(cwd: string, skills = catalog(cwd)) {
+    const project = projectPreferences(agentDir, cwd);
+    return { manager: createManager(skills, globalPreferences(agentDir), project), root: project.root };
+  }
+
+  pi.registerFlag("skill-manager", {
+    type: "string",
+    description: "Manage skill discovery in print mode. Usage: pi -p --no-session --skill-manager=help",
+  });
   pi.on("session_start", (_event, ctx) => {
+    const input = pi.getFlag("skill-manager");
+    if (ctx.mode === "print" && typeof input === "string") {
+      runManagerCommand(input, () => open(ctx.cwd).manager);
+      return;
+    }
     for (const scope of ["user", "project"] as const) {
       try {
         const file = scope === "user" ? globalPreferences(agentDir) : projectPreferences(agentDir, ctx.cwd);
@@ -55,10 +70,9 @@ export function registerManagement(pi: ExtensionAPI, agentDir: string) {
       }
       try {
         const skills = catalog(ctx.cwd, ctx.getSystemPromptOptions().skills);
-        const project = projectPreferences(agentDir, ctx.cwd);
-        const manager = createManager(skills, globalPreferences(agentDir), project);
+        const { manager, root } = open(ctx.cwd, skills);
         if (!args.trim()) {
-          autoSave = await manageSkills(ctx, manager, project.root, autoSave);
+          autoSave = await manageSkills(ctx, manager, root, autoSave);
           return;
         }
         const answer = /^([yn])\s+(.+)$/.exec(args.trim());

@@ -1,0 +1,20 @@
+#!/bin/sh
+# Pi 的扩展参数是单个字符串，禁止把一个名称拆成多个修改目标。
+for arg do
+  case "$arg" in
+    ''|*[[:space:]]*)
+      printf '%s\n' '{"error":"Expected individual skill names and options without whitespace"}'
+      exit 2
+      ;;
+  esac
+done
+
+# 不将管道输入当作 Pi 提示词。宿主未加载管理入口时不能以空输出报告成功。
+output=$(pi -p --no-session --offline --skill-manager="$*" </dev/null)
+status=$?
+if [ -z "$output" ]; then
+  printf '%s\n' '{"error":"No response from skill-manager. Check Pi, the Visibility extension and its configuration."}'
+  exit 1
+fi
+printf '%s\n' "$output"
+exit "$status"

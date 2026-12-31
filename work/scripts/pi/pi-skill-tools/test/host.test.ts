@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
@@ -171,12 +172,91 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     }
   });
 
-  await t.test("register only the manager command without a visibility flag, tool or PATH change", () => {
+  await t.test("register the manager command and print flag without a new tool, legacy interface or PATH change", () => {
     assert.ok(session.extensionRunner.getCommand("skill-manager"));
+    assert.ok(session.extensionRunner.getFlags().has("skill-manager"));
+    assert.equal(session.getToolDefinition("skill-manager"), undefined);
     assert.equal(session.extensionRunner.getCommand("skill-visibility"), undefined);
     assert.equal(session.extensionRunner.getFlags().has("skill-visibility"), false);
     assert.equal(session.getToolDefinition("skill-visibility"), undefined);
     assert.equal(process.env.PATH, originalPath);
+  });
+
+  await t.test("Bash CLI and print flag use Pi's registry, share live preferences and never submit stdin", async t => {
+    const previousSettings = readFileSync(settings, "utf8");
+    const before = session.messages.slice();
+    const projectDir = join(agentDir, "config", "skill-visibility");
+    const hostBin = join(dirname(process.env.PI_SDK!), "../../../.bin");
+    assert.ok(existsSync(join(hostBin, "pi")));
+    t.after(async () => {
+      process.env.PATH = originalPath;
+      write(settings, previousSettings);
+      rmSync(projectDir, { recursive: true, force: true });
+      write(config, JSON.stringify({ denylist: [] }));
+      addSkill(agentDir, "default-demo");
+      addSkill(join(cwd, ".agents"), "project-demo");
+      await session.reload();
+    });
+    process.env.PATH = [join(packageRoot, "bin"), hostBin, originalPath].join(delimiter);
+    write(settings, JSON.stringify({ packages: [packageRoot, fixture], defaultProjectTrust: "always" }));
+    // Windows 下也通过 Pi 使用的 Bash 启动无扩展名的包装脚本。
+    function run(args: string[], status = 0, executable = "skill-manager") {
+      const result = spawnSync(sdk.getShellConfig().shell, ["-c", 'exec "$@"', "test", executable, ...args], {
+        cwd, encoding: "utf8", timeout: 30000, input: executable === "pi" ? "" : "not a prompt\n",
+      });
+      assert.equal(result.status, status, `${result.error ?? ""} ${result.stderr} ${result.stdout}`);
+      return JSON.parse(result.stdout);
+    }
+    const bash = sdk.createBashTool(cwd);
+    const help = await bash.execute("help", { command: "skill-manager --help" });
+    assert.match(help.content[0].text, /skill-manager list .*--conflicts/);
+    const listing = await bash.execute("list", { command: "skill-manager list project-demo default-demo" });
+    const global = { name: "default-demo", scope: "global" };
+    const project = { name: "project-demo", scope: "project" };
+    const native = { name: "native-hidden", scope: "global" };
+    const resident = { upstream: "resident", effective: "resident", preference: null, baseline: null,
+      conflict: false, editable: true, unloaded: false };
+    assert.deepEqual(JSON.parse(listing.content[0].text), [{ ...global, ...resident }, { ...project, ...resident }]);
+    const details = run(["-p", "--no-session", "--offline", "--skill-manager", "list package-demo --resident --descriptions"], 0, "pi");
+    assert.deepEqual(details, [{ name: "package-demo", scope: "global", ...resident, description }]);
+    assert.match(run(["apply", "--manual", "default-demo project-demo"], 2).error, /whitespace/);
+    assert.match(run(["apply", "--manual"], 2).error, /Expected a name/);
+    const invalid = run(["apply", "--manual", project.name, "--resident", native.name, "missing"], 1);
+    assert.deepEqual(invalid.applied, []);
+    assert.deepEqual(invalid.rejected.map((item: { name: string }) => item.name), [native.name, "missing"]);
+    assert.equal(existsSync(projectDir), false);
+    const applied = run(["apply", "--on-demand", global.name, project.name, native.name]);
+    assert.deepEqual(applied, { applied: [global, project, native], unchanged: [], rejected: [] });
+    assert.deepEqual(session.messages, before);
+    const candidates = async () => (await session.getToolDefinition("skill_select").execute("check", { limit: 20 })).details.candidates;
+    assert.deepEqual(await candidates(), [...catalog, native.name].sort());
+    await session.prompt("After CLI changes");
+    assert.deepEqual(listedSkills(prompt), catalog.filter(name => ![global.name, project.name].includes(name)));
+
+    for (const [root, name] of [[agentDir, global.name], [join(cwd, ".agents"), project.name]]) {
+      addSkill(root, name, "Updated", "disable-model-invocation: true\n");
+    }
+    const unchanged = readFileSync(config, "utf8");
+    const conflicts = run(["list", "--conflicts"]);
+    assert.deepEqual(conflicts, [global, project].map(target => ({ ...target, ...resident,
+      upstream: "manual", effective: "manual", preference: "on-demand", baseline: "resident", conflict: true,
+    })));
+    assert.equal(readFileSync(config, "utf8"), unchanged, "CLI must not consume a TUI notice");
+    assert.deepEqual(run(["apply", "--on-demand", global.name]).applied, [global]);
+    assert.deepEqual(run(["accept", "--all"]), { applied: [project], unchanged: [], rejected: [] });
+    assert.deepEqual(readdirSync(projectDir), []);
+    assert.deepEqual(run(["list", "--conflicts"]), []);
+    assert.deepEqual(run(["apply", "--default", native.name, "--on-demand", global.name]), {
+      applied: [native], unchanged: [global], rejected: [],
+    });
+    await session.reload();
+    assert.deepEqual(await candidates(), catalog.filter(name => name !== project.name));
+    await session.prompt("After accepting upstream");
+    assert.deepEqual(listedSkills(prompt), catalog.filter(name => ![global.name, project.name].includes(name)));
+    write(config, "{");
+    assert.ok(run(["apply", "--default", global.name], 1).error);
+    assert.equal(readFileSync(config, "utf8"), "{");
+    assert.deepEqual(errors, []);
   });
 
   await t.test("/skill-manager keeps independent cursors and saves changes to the skill's scope", async t => {
@@ -581,6 +661,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       assert.equal(process.env.PATH, originalPath);
       assert.equal(session.extensionRunner.getCommand("skill-visibility"), undefined);
       assert.equal(session.extensionRunner.getFlags().has("skill-visibility"), false);
+      assert.equal(session.extensionRunner.getFlags().has("skill-manager"), entry === "visibility");
       if (entry === "visibility") {
         assert.ok(session.extensionRunner.getCommand("skill-manager"));
         assert.equal(session.getToolDefinition("skill_select"), undefined);

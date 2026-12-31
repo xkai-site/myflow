@@ -2,7 +2,14 @@ import { choose, discovery, samePreference, type State } from "./discovery.ts";
 import type { PreferenceEdit, PreferenceFile } from "./preferences.ts";
 import type { CatalogSkill } from "./skills.ts";
 
-export type Row = Pick<CatalogSkill, "name" | "scope" | "disableModelInvocation"> & { unloaded?: boolean };
+export type Row = Pick<CatalogSkill, "name" | "scope" | "disableModelInvocation"> & {
+  description?: string;
+  unloaded?: boolean;
+};
+
+function editable(row: Row): row is Row & { scope: "user" | "project"; disableModelInvocation: boolean } {
+  return row.scope !== "temporary" && !row.unloaded && row.disableModelInvocation !== undefined;
+}
 
 interface Change extends PreferenceEdit {
   scope: "user" | "project";
@@ -32,7 +39,7 @@ export function createManager(catalog: CatalogSkill[], user: PreferenceFile, pro
     const current = discovery(row.disableModelInvocation, preference);
     // 上游收紧时，原栏是收紧前的用户选择，而不是临时生效的 Manual。
     const original = typeof before === "object" ? before.state : discovery(row.disableModelInvocation, before).effective;
-    return { ...current, preference, moved: current.effective !== original };
+    return { ...current, preference, editable: editable(row), moved: current.effective !== original };
   }
 
   function conflicts() {
@@ -47,8 +54,8 @@ export function createManager(catalog: CatalogSkill[], user: PreferenceFile, pro
   }
 
   function edit(row: Row, state: State | "default"): Change {
+    if (!editable(row)) throw new Error("Read-only skill");
     const { scope, name, disableModelInvocation } = row;
-    if (scope === "temporary" || row.unloaded || disableModelInvocation === undefined) throw new Error("Read-only skill");
     const preference = state === "default" ? undefined : choose(disableModelInvocation, state);
     const prior = changeFor(row);
     const expected = prior ? prior.expected : initial[scope].get(name);
@@ -78,7 +85,7 @@ export function createManager(catalog: CatalogSkill[], user: PreferenceFile, pro
   }
 
   return {
-    rows, policy, conflicts,
+    rows, policy, conflicts, changeFor,
     select(row: Row, state: State | "default", autoSave: boolean) {
       apply([row], state, autoSave);
     },

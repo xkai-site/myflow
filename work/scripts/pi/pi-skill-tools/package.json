@@ -5,9 +5,10 @@
   "type": "module",
   "private": true,
   "license": "MIT",
+  "bin": { "skill-manager": "./bin/skill-manager" },
   "scripts": {
     "test": "node --test --test-concurrency=3 \"test/*.test.{ts,mjs}\"",
-    "test:unit": "node --test --test-concurrency=2 test/english.test.ts test/search.test.ts test/manager.test.ts test/visibility-policy.test.ts",
+    "test:unit": "node --test --test-concurrency=2 test/english.test.ts test/search.test.ts test/manager.test.ts test/manager-cli.test.ts test/visibility-policy.test.ts",
     "eval": "node eval/run.ts"
   },
   "peerDependencies": {

@@ -69,6 +69,50 @@ Accept All? [B]   On Demand → Manual (2)
 
 每个作用域、每个 Skill 的一轮连续冲突只提醒一次。全局记录跨项目共享，项目记录按项目根目录隔离。忽略、重启或 `/reload` 不会重复提醒。若尚未处理时观察到上游恢复，原偏好自动生效，冲突移出清单；此后再次冲突才会再次提醒。描述或正文变化不计。普通 Skill 被选为 Manual 后上游改成 Manual，仍保留原选择；原生 Manual 已授权 On Demand 后上游放宽，也不会自动常驻。没有偏好的 Skill 始终跟随上游。增删或修改 Skill 后请 `/reload`，插件不监视文件。
 
+### `skill-manager` CLI
+
+CLI 和 `/skill-manager` 共用管理器。先安装插件并启用 Visibility。`pi install` 不修改你的 Shell PATH；在 MyFlow 根目录执行以下命令即可在当前 Shell 使用（Windows 用 Git Bash）：
+
+```sh
+export PATH="$PWD/work/scripts/pi/pi-skill-tools/bin:$PATH"
+skill-manager --help
+skill-manager list --on-demand
+skill-manager list correct deploy --descriptions
+skill-manager apply --on-demand correct --manual deploy
+skill-manager apply --resident alpha --default beta
+skill-manager list --conflicts
+skill-manager accept deploy
+skill-manager accept --all
+```
+
+包装脚本在当前工作目录启动一个离线、无会话的 Pi 进程，使用该进程的注册表，不读取管道输入。也可直接使用 Pi 的 print 参数，例如 `pi -p --offline --no-session --skill-manager="list --conflicts"`。直接调用时不要附加提示词或管道输入。CLI 不消费 TUI 的冲突提醒。
+
+- `list [NAME...]`：按名称排序。可选一个筛选器：`--resident`、`--on-demand`、`--manual` 对应管理器的三栏，`--read-only` 对应只读页，`--conflicts` 只列待处理项。`--descriptions` 可与任一筛选器组合。未命中返回 `[]`。
+- `apply`：每个 `--resident`、`--on-demand`、`--manual`、`--default` 后跟一个或多个名称，可组合。`--default` 清除例外。对上游 Manual 使用 `--on-demand` 是明确授权检索，不能用 `--resident` 让它常驻。
+- `accept NAME...`：仅对仍有冲突的项接受上游；`accept --all` 接受全部剩余冲突。若需保留某项的检索权限，先 `apply --on-demand NAME`，再 `accept --all`。
+
+名称精确匹配，区分大小写，不带 `/skill:`，不含空白且不以 `-` 开头。同一操作的重复名称只处理一次。修改立即保存，作用域由注册来源决定，全局修改影响所有项目。
+
+#### JSON 与退出码
+
+除帮助文本外，`skill-manager` 的标准输出是一行 JSON，宿主诊断写入标准错误。`list` 返回数组，例如：
+
+```json
+[{"name":"correct","scope":"global","upstream":"manual","effective":"manual","preference":"on-demand","baseline":"resident","conflict":true,"editable":true,"unloaded":false}]
+```
+
+`scope` 为 `global`、`project` 或 `temporary`。`upstream` 和 `baseline` 为 `resident`、`manual` 或 `null`；`effective` 还可为 `on-demand`。`preference` 为 `on-demand`、`manual`、旧名单的 `hidden` 或 `null`。`null` 表示未知或未设置。`conflict`、`editable`、`unloaded` 分别表示待处理、可编辑、未加载。仅指定 `--descriptions` 时附加 `description`，未加载时为 `null`。
+
+`apply` 和 `accept` 返回三个数组，例如：
+
+```json
+{"applied":[{"name":"correct","scope":"global"}],"unchanged":[],"rejected":[{"name":"deploy","reason":"Skill preferences are busy: ..."}]}
+```
+
+- `0`：成功，包括无变化。`applied` 只含已写入的项，`unchanged` 是无需写入的项。
+- `1`：`rejected` 列出被拒绝的名称及原因。名称不存在、作用域歧义、只读或非法状态等校验失败时整批不写；通过校验后按作用域分别保存，部分失败时以 `applied` 为准。配置读取或宿主启动失败返回 `{"error":"..."}`。
+- `2`：参数错误（包括给同名项指定不同操作），返回 `{"error":"..."}`，不写入。脚本应判断退出码与结果字段，不依赖错误文案。
+
 ### 从 0.4.x 迁移（破坏性变更）
 
 **不再兼容旧操作接口，保留已有配置。** 升级前检查自己的脚本、快捷键和扩展，移除旧调用。升级后重启 Pi 或 `/reload`。
@@ -76,7 +120,7 @@ Accept All? [B]   On Demand → Manual (2)
 | 已删除 | 迁移方式 |
 | --- | --- |
 | `/skill-visibility` 双栏界面 | 改用 `/skill-manager`。普通 Skill 原 `Hide` 对应 `2` On Demand，原 `Show` 对应 `1` Resident。`D` 清除例外，恢复跟随上游。 |
-| `skill-visibility list/apply`、`pi -p --skill-visibility` | 已移除包装脚本、PATH 注入和命令行参数，改用 TUI 查看和调整。没有替代的批处理命令。 |
+| `skill-visibility list/apply`、`pi -p --skill-visibility` | 改用 `skill-manager list/apply` 或 `pi -p --skill-manager`。普通 Skill 的 `--hide` 改用 `--on-demand`，`--restore` 改用 `--default`。新 JSON 契约见上文，不再自动注入 PATH。 |
 | `visibilityApi().list/apply` 和旧源码导入 | 不再提供旧 API 或对应的公共编程接口。依赖它的自动化需先停用或改造；不要把 `skill_select` 当成完整注册表或管理接口。 |
 
 新界面记忆各栏焦点，移动时临时跟随当前项，不覆盖目标栏的浏览位置。`C` 统计自打开界面以来的净变化，撤回已保存的修改时，在撤回操作保存前仍会列出。`S` 后按 `Enter` 确认，`Esc` 返回。退出确认页按 `D` 只丢弃待保存项。重新开启自动保存时若有待保存项，需先确认。
@@ -154,13 +198,13 @@ Feedback 只监听 `tool_result`，通过 `pi.appendEntry()` 将成功调用写�
 
 使用 Node.js 24，在插件目录执行：
 
-- `npm run test:unit`：并行运行英文匹配、排序、管理器和偏好存储测试，不启动 Pi。
+- `npm run test:unit`：并行运行英文匹配、排序、管理器、CLI 和偏好存储测试，不启动 Pi。
 - `npm test`：最多并行运行三个独立的测试文件。完整回归包含离线宿主测试，必须指定 Pi SDK 的 `dist/index.js` 绝对路径，否则测试失败：
 
 ```sh
 PI_SDK=/path/to/node_modules/@earendil-works/pi-coding-agent/dist/index.js npm test
 ```
 
-宿主测试隔离临时配置、项目和 Session，模拟模型响应，检查工具参数和输出、各类资源、提示词、手动调用、注册表刷新和配置错误隔离。`test/discovery.test.ts` 通过真实扩展加载、命令分发和反向加载顺序检查三栏交互、授权、通知去重、撤销和上下文隔离。`test/feedback.test.ts` 通过真实 Agent 循环、CodeMode 沙箱和 SessionManager 验证并发调用、路径识别、持久化、压缩、恢复、分支、独立启停和采集故障。共享配置和 Session 的步骤串行执行。
+宿主测试隔离临时配置、项目和 Session，通过真实 Pi Bash 工具和 print 子进程检查 CLI 输出、退出码和偏好共享。对话测试模拟模型响应，检查工具参数和输出、各类资源、提示词、手动调用、注册表刷新和配置错误隔离。`test/discovery.test.ts` 通过真实扩展加载、命令分发和反向加载顺序检查三栏交互、授权、通知去重、撤销和上下文隔离。`test/feedback.test.ts` 通过真实 Agent 循环、CodeMode 沙箱和 SessionManager 验证并发调用、路径识别、持久化、压缩、恢复、分支、独立启停和采集故障。共享配置和 Session 的步骤串行执行。
 
 另用 `npm run eval` 运行[离线检索基准](eval/README.md)。固定 20 项目录、75 条查询，报告 Top-1、Hit@5、负例误召回和逐条变化；另用 64 组英文词对检查漏匹配与误归并。不依赖 Pi SDK。评估结果不作为契约测试的通过条件。两类测试都不验证真实模型是否主动搜索。
