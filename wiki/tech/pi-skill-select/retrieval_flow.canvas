@@ -1,0 +1,28 @@
+{
+	"nodes":[
+		{"id":"3c09c515c1d95140","type":"group","x":-280,"y":-40,"width":580,"height":720,"color":"5","label":"skill_select · Retrieval"},
+		{"id":"1c38cbdc7a4df57c","type":"text","text":"Agent：当前任务需要哪些能力？","x":-220,"y":-320,"width":460,"height":60,"color":"4"},
+		{"id":"622f4647639ea79a","type":"text","text":"skill_select({ query, limit })\n名称、任务关键词或空查询；默认 5 条","x":-220,"y":-210,"width":460,"height":100,"color":"6"},
+		{"id":"8b99ede5ca8d9d04","type":"text","text":"Skill Catalog\npi.getCommands() 的注册入口 + 调用标记\n不以 System Prompt 为候选集","x":-220,"y":0,"width":460,"height":120},
+		{"id":"b6ab93dc105bc109","type":"text","text":"Global / Project 偏好\n检索时按作用域刷新","x":-670,"y":160,"width":320,"height":100,"color":"2"},
+		{"id":"bd41c89216e6017e","type":"text","text":"Skill Policy：仅保留 Resident / On Demand\n排除 Manual、未授权的冲突项及未知标记","x":-220,"y":160,"width":460,"height":100,"color":"5"},
+		{"id":"3d1dac9506e2f69e","type":"text","text":"空查询 → 按名称浏览\n精确名称命中 → 只返回该项\n其他查询 → 对名称和描述做词法加权匹配","x":-220,"y":300,"width":460,"height":120},
+		{"id":"88d8655d647353b2","type":"text","text":"词法匹配只保留正分，分数降序，同分按名称\n最后应用 limit，不用浏览结果填补零命中","x":-220,"y":460,"width":460,"height":90},
+		{"id":"f6875ee735df3e94","type":"text","text":"候选名称、描述摘要、入口路径或未命中提示","x":-220,"y":590,"width":460,"height":70},
+		{"id":"4331eab982b7a1dc","type":"text","text":"Agent 决定是否 read，不自动执行 Skill","x":-220,"y":740,"width":460,"height":70,"color":"6"},
+		{"id":"dc9cd2308d0c9421","type":"text","text":"Feedback：成功的 skill_select\n记录候选、total 等，含零命中","x":370,"y":580,"width":350,"height":90,"color":"4"},
+		{"id":"da1732b8716c804a","type":"text","text":"Feedback：成功的原生 read\n按注册入口匹配，包含 Manual\n不要求此前有检索记录","x":370,"y":720,"width":350,"height":120,"color":"4"}
+	],
+	"edges":[
+		{"id":"beed95c661f567c3","fromNode":"1c38cbdc7a4df57c","fromSide":"bottom","toNode":"622f4647639ea79a","toSide":"top"},
+		{"id":"4c23bdb94054e14d","fromNode":"622f4647639ea79a","fromSide":"bottom","toNode":"8b99ede5ca8d9d04","toSide":"top"},
+		{"id":"81780016be2bb415","fromNode":"8b99ede5ca8d9d04","fromSide":"bottom","toNode":"bd41c89216e6017e","toSide":"top"},
+		{"id":"9376c945f9592701","fromNode":"b6ab93dc105bc109","fromSide":"right","toNode":"bd41c89216e6017e","toSide":"left"},
+		{"id":"9cdaf4a9cc0b6a15","fromNode":"bd41c89216e6017e","fromSide":"bottom","toNode":"3d1dac9506e2f69e","toSide":"top"},
+		{"id":"c7445fd660e2db03","fromNode":"3d1dac9506e2f69e","fromSide":"bottom","toNode":"88d8655d647353b2","toSide":"top"},
+		{"id":"8899c20dbf105b90","fromNode":"88d8655d647353b2","fromSide":"bottom","toNode":"f6875ee735df3e94","toSide":"top"},
+		{"id":"7a537fd4e3e405f6","fromNode":"f6875ee735df3e94","fromSide":"bottom","toNode":"4331eab982b7a1dc","toSide":"top"},
+		{"id":"92166ad826cde661","fromNode":"f6875ee735df3e94","fromSide":"right","toNode":"dc9cd2308d0c9421","toSide":"left","label":"details"},
+		{"id":"f31b2e40747fbaf6","fromNode":"4331eab982b7a1dc","fromSide":"right","toNode":"da1732b8716c804a","toSide":"left","label":"读取成功"}
+	]
+}

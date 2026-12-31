@@ -159,6 +159,29 @@ test("Pi: Feedback through the agent loop", async t => {
     assert.deepEqual(errors, []);
   });
 
+  await t.test("discovery filters retrieval, never observations of registered reads", async t => {
+    const file = join(agentDir, "config", "skill-visibility.json");
+    const previous = readFileSync(file, "utf8");
+    t.after(() => write(file, previous));
+    write(file, JSON.stringify({ denylist: ["alpha", "gamma"], discovery: {
+      alpha: { baseline: "manual", state: "on-demand" }, gamma: { baseline: "resident", state: "manual" },
+    } }));
+    const { events } = await run(
+      call("discover", "skill_select", {}),
+      call("demand", "read", { path: alpha }),
+      call("resident", "read", { path: beta }),
+      call("manual", "read", { path: join(agentDir, "skills", "gamma", "SKILL.md") }),
+    );
+    assert.deepEqual(new Set(events), new Set([
+      { customType: "myflow:skill-retrieval", data: {
+        query: "", limit: 5, candidates: ["alpha", "beta"], total: 2, algorithmVersion, toolCallId: "discover",
+      } },
+      { customType: "myflow:skill-read", data: { name: "alpha", toolCallId: "demand" } },
+      { customType: "myflow:skill-read", data: { name: "beta", toolCallId: "resident" } },
+      { customType: "myflow:skill-read", data: { name: "gamma", toolCallId: "manual" } },
+    ]));
+  });
+
   await t.test("persist, compact, reopen and branch without replaying or leaking custom entries", async () => {
     const file = manager.getSessionFile()!;
     const saved = feedback(manager.getBranch());

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
@@ -40,6 +40,13 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
   const temporary = addSkill(join(home, "cli"), "temporary-demo");
   write(config, JSON.stringify({ denylist: ["dual-blocked", "local-demo", "package-demo", "project-demo", "temporary-demo"] }));
 
+  const bin = join(packageRoot, "bin");
+  const hostBin = join(dirname(process.env.PI_SDK!), "../../../.bin");
+  assert.ok(existsSync(join(hostBin, "pi")));
+  const inheritedPath = process.env.PATH!;
+  t.after(() => { process.env.PATH = inheritedPath; });
+  const originalPath = [hostBin, ...inheritedPath.split(delimiter).filter(dir => dir !== bin)].join(delimiter);
+  process.env.PATH = originalPath;
   const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: true });
   const loader = new sdk.DefaultResourceLoader({
     cwd, agentDir, settingsManager, additionalSkillPaths: [temporary], noContextFiles: true,
@@ -59,9 +66,6 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     model: modelRuntime.getModel("openai", "gpt-4o"),
   });
   const errors: unknown[] = [];
-  const bin = join(packageRoot, "bin");
-  const pathEntries = () => process.env.PATH!.split(delimiter).filter(entry => entry === bin);
-  const originalEntries = pathEntries();
   await session.bindExtensions({ onError: (error: unknown) => errors.push(error) });
   t.after(() => session.dispose());
 
@@ -131,7 +135,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       .map((entry: { message: unknown }) => entry.message);
     assert.deepEqual(listedSkills(ai.getCurrentSystemPrompt(saved)), visible);
     for (const text of [prompt, JSON.stringify(saved)]) {
-      assert.doesNotMatch(text, /package-demo|local-demo|native-hidden|dual-blocked/);
+      assert.doesNotMatch(text, /package-demo|local-demo|native-hidden|dual-blocked|skill-manager/);
     }
   });
 
@@ -174,63 +178,113 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     }
   });
 
-  await t.test("the Bash wrapper and print flag use the registry without adding a tool or prompting", async t => {
-    const previousPath = process.env.PATH;
+  await t.test("keep management out of the Agent prompt, tools and PATH across reloads", () => {
+    assert.match(session.extensionRunner.getCommand("skill-manager").description, /Manual Only/);
+    assert.match(session.getToolDefinition("skill_select").description, /Manual Only/);
+    assert.ok(session.extensionRunner.getFlags().has("skill-manager"));
+    assert.equal(session.getToolDefinition("skill-manager"), undefined);
+    assert.equal(session.extensionRunner.getCommand("skill-visibility"), undefined);
+    assert.equal(session.extensionRunner.getFlags().has("skill-visibility"), false);
+    assert.equal(session.getToolDefinition("skill-visibility"), undefined);
+    assert.equal(process.env.PATH, originalPath);
+    assert.doesNotMatch(prompt, /skill-manager/);
+    assert.doesNotMatch(session.getToolDefinition("skill_select").description, /skill-manager/);
+  });
+
+  await t.test("Bash CLI and print flag use Pi's registry, share live preferences and never submit stdin", async t => {
     const previousSettings = readFileSync(settings, "utf8");
     const before = session.messages.slice();
-    t.after(() => {
-      process.env.PATH = previousPath;
+    const projectDir = join(agentDir, "config", "skill-visibility");
+    process.env.PATH = [bin, originalPath].join(delimiter);
+    t.after(async () => {
+      process.env.PATH = originalPath;
       write(settings, previousSettings);
-      rmSync(join(agentDir, "config", "skill-visibility"), { recursive: true, force: true });
+      rmSync(projectDir, { recursive: true, force: true });
       write(config, JSON.stringify({ denylist: [] }));
+      addSkill(agentDir, "default-demo");
+      addSkill(join(cwd, ".agents"), "project-demo");
+      await session.reload();
     });
-    assert.deepEqual(pathEntries(), [bin]);
-    assert.equal(session.getToolDefinition("skill-visibility"), undefined);
-    // 子进程使用被测宿主的 pi，不依赖开发机安装，也不跳过真实的项目授权检查。
-    const hostBin = join(dirname(process.env.PI_SDK!), "../../../.bin");
-    assert.ok(existsSync(join(hostBin, "pi")));
-    process.env.PATH = `${hostBin}${delimiter}${previousPath}`;
     write(settings, JSON.stringify({ packages: [packageRoot, fixture], defaultProjectTrust: "always" }));
-    const bash = sdk.createBashTool(cwd);
-    const help = await bash.execute("help", { command: "skill-visibility --help" });
-    assert.match(help.content[0].text, /skill-visibility list .*--visible\|--hidden\|--read-only.*--descriptions/);
-    assert.match(help.content[0].text, /skill-visibility apply .*--hide .*--restore/);
-    const response = await bash.execute("list", { command: "skill-visibility list project-demo default-demo" });
-    assert.deepEqual(JSON.parse(response.content[0].text), [
-      { name: "default-demo", scope: "global", visibility: "visible", denied: false, editable: true },
-      { name: "project-demo", scope: "project", visibility: "visible", denied: false, editable: true },
-    ]);
-    assert.deepEqual(session.messages, before);
-
-    function run(command: string, args: string[], status = 0) {
-      // Windows 不能用 CreateProcess 直接启动无扩展名的 Shell 脚本。
-      const result = spawnSync(sdk.getShellConfig().shell, ["-c", 'exec "$@"', "test", command, ...args], {
-        cwd, encoding: "utf8", timeout: 30000,
+    // Windows 下也通过 Pi 使用的 Bash 启动无扩展名的包装脚本。
+    function run(args: string[], status = 0, executable = "skill-manager") {
+      const result = spawnSync(sdk.getShellConfig().shell, ["-c", 'exec "$@"', "test", executable, ...args], {
+        cwd, encoding: "utf8", timeout: 30000, input: executable === "pi" ? "" : "not a prompt\n",
       });
       assert.equal(result.status, status, `${result.error ?? ""} ${result.stderr} ${result.stdout}`);
       return JSON.parse(result.stdout);
     }
-    const details = run("pi", ["-p", "--no-session", "--skill-visibility", "list package-demo --visible --descriptions"]);
-    assert.deepEqual(details, [{ name: "package-demo", scope: "global", visibility: "visible", denied: false, editable: true, description }]);
-    const failed = run("skill-visibility", ["apply", "--hide", "project-demo", "native-hidden", "unknown"], 1);
-    assert.deepEqual(failed.rejected, [
-      { name: "native-hidden", reason: "read-only" }, { name: "unknown", reason: "unknown skill" },
-    ]);
-    assert.equal(existsSync(join(agentDir, "config", "skill-visibility")), false);
-    const applied = run("skill-visibility", ["apply", "--hide", "default-demo", "project-demo"]);
-    assert.deepEqual(applied.hidden, [
-      { name: "default-demo", scope: "global" }, { name: "project-demo", scope: "project" },
-    ]);
+    const bash = sdk.createBashTool(cwd);
+    const help = await bash.execute("help", { command: "skill-manager --help" });
+    assert.match(help.content[0].text, /skill-manager list .*--conflicts/);
+    assert.match(help.content[0].text, /skill-manager list --manual-only[\s\S]*skill-manager apply --on-demand alpha beta[\s\S]*skill-manager list alpha beta/);
+    const listing = await bash.execute("list", { command: "skill-manager list project-demo default-demo" });
+    const global = { name: "default-demo", scope: "global" };
+    const project = { name: "project-demo", scope: "project" };
+    const native = { name: "native-hidden", scope: "global" };
+    const resident = { upstream: "resident", effective: "resident", preference: null, baseline: null,
+      conflict: false, editable: true, unloaded: false };
+    assert.deepEqual(JSON.parse(listing.content[0].text), [{ ...global, ...resident }, { ...project, ...resident }]);
+    const details = run(["-p", "--no-session", "--offline", "--skill-manager", "list package-demo --resident --descriptions"], 0, "pi");
+    assert.deepEqual(details, [{ name: "package-demo", scope: "global", ...resident, description }]);
+    assert.match(run(["apply", "--manual-only", "default-demo project-demo"], 2).error, /whitespace/);
+    assert.match(run(["apply", "--manual-only"], 2).error, /Expected a name/);
+    const invalid = run(["apply", "--manual-only", project.name, "--resident", native.name, "missing"], 1);
+    assert.deepEqual(invalid.applied, []);
+    assert.deepEqual(invalid.rejected.map((item: { name: string }) => item.name), [native.name, "missing"]);
+    assert.equal(existsSync(projectDir), false);
+    assert.deepEqual(run(["apply", "--manual-only", global.name, project.name]).applied, [global, project]);
+    assert.deepEqual(run(["list", "--manual-only", global.name]), [{
+      ...global, ...resident, effective: "manual-only", preference: "manual-only", baseline: "resident",
+    }]);
+    const names = run(["list", "--manual-only"]).map((row: { name: string }) => row.name);
+    const dual = { name: "dual-blocked", scope: "global" };
+    assert.deepEqual(names, [global.name, dual.name, native.name, project.name]);
+    const applied = run(["apply", "--on-demand", ...names]);
+    assert.deepEqual(applied, { applied: [global, dual, native, project], unchanged: [], rejected: [] });
+    const verified = run(["list", ...names]);
+    assert.deepEqual(verified.map((row: { name: string }) => row.name), names);
+    assert.ok(verified.every((row: { effective: string }) => row.effective === "on-demand"));
+    assert.deepEqual(run(["apply", "--default", dual.name]).applied, [dual]);
+    assert.deepEqual(session.messages, before);
+    const candidates = async () => (await session.getToolDefinition("skill_select").execute("check", { limit: 20 })).details.candidates;
+    assert.deepEqual(await candidates(), [...catalog, native.name].sort());
     await session.prompt("After CLI changes");
-    assert.deepEqual(listedSkills(prompt), catalog.filter(name => !["default-demo", "project-demo"].includes(name)));
-    const restored = run("skill-visibility", ["apply", "--restore", "project-demo", "--hide", "default-demo"]);
-    assert.deepEqual(restored.unchanged, [{ name: "default-demo", scope: "global" }]);
-    assert.deepEqual(restored.restored, [{ name: "project-demo", scope: "project" }]);
-    await session.prompt("After CLI restore");
-    assert.deepEqual(listedSkills(prompt), catalog.filter(name => name !== "default-demo"));
+    assert.deepEqual(listedSkills(prompt), catalog.filter(name => ![global.name, project.name].includes(name)));
+
+    for (const [root, name] of [[agentDir, global.name], [join(cwd, ".agents"), project.name]]) {
+      addSkill(root, name, "Updated", "disable-model-invocation: true\n");
+    }
+    const unchanged = readFileSync(config, "utf8");
+    const conflicts = run(["list", "--conflicts"]);
+    assert.deepEqual(conflicts, [global, project].map(target => ({ ...target, ...resident,
+      upstream: "manual-only", effective: "manual-only", preference: "on-demand", baseline: "resident", conflict: true,
+    })));
+    assert.equal(readFileSync(config, "utf8"), unchanged, "CLI must not consume a TUI notice");
+    assert.deepEqual(run(["apply", "--on-demand", global.name]).applied, [global]);
+    assert.deepEqual(run(["accept", "--all"]), { applied: [project], unchanged: [], rejected: [] });
+    assert.deepEqual(readdirSync(projectDir), []);
+    assert.deepEqual(run(["list", "--conflicts"]), []);
+    assert.deepEqual(run(["apply", "--default", native.name, "--on-demand", global.name]), {
+      applied: [native], unchanged: [global], rejected: [],
+    });
+    await session.reload();
+    assert.deepEqual(await candidates(), catalog.filter(name => name !== project.name));
+    await session.prompt("After accepting upstream");
+    assert.deepEqual(listedSkills(prompt), catalog.filter(name => ![global.name, project.name].includes(name)));
+    write(config, "{");
+    assert.ok(run(["apply", "--default", global.name], 1).error);
+    assert.equal(readFileSync(config, "utf8"), "{");
+    assert.deepEqual(errors, []);
   });
 
-  await t.test("/skill-visibility keeps independent cursors and saves changes to the skill's scope", async t => {
+  await t.test("/skill-manager keeps independent cursors and saves changes to the skill's scope", async t => {
+    const onDemand = { baseline: "resident", state: "on-demand" };
+    const projectPolicy = {
+      root: realpathSync.native(cwd),
+      hidden: { "project:project-demo": true },
+      discovery: { "project-demo": onDemand },
+    };
     const policies = join(agentDir, "config", "skill-visibility");
     t.after(() => {
       rmSync(policies, { recursive: true, force: true });
@@ -271,7 +325,10 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
           capture();
         }
       };
-      await session.prompt("/skill-visibility");
+      const count = notifications.length;
+      await session.prompt("/skill-manager");
+      assert.deepEqual(notifications.slice(count), []);
+      assert.equal(frames.length, steps.length + 1);
       assert.deepEqual(errors, []);
       for (const frame of frames) assert.doesNotMatch(frame, /[\u00b7\p{Script=Han}]/u);
       return frames;
@@ -283,40 +340,31 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     const left = "\x1b[D";
     const right = "\x1b[C";
     const esc = "\x1b";
+    const tab = "\t";
     const before = session.messages.slice();
     rmSync(config);
-    const [empty, last, restricted, , , temporary, back] = await open(up, "r", enter, down, down, esc);
-    assert.match(empty, /Visible \(5\).*Hidden \(0\)/);
-    assert.match(empty, /R Read-only: 3/);
+    const [empty, last, restricted, unchanged, back] = await open(up, "r", enter, esc);
+    assert.match(empty, /Resident \(5\).*On Demand \(0\).*Manual Only \(2\)/);
+    assert.match(empty, /R Read-only: 1/);
     assert.match(empty, /enabled-demo \[Global\]/);
-    assert.doesNotMatch(empty, /not-a-skill|temporary-demo|native-hidden|dual-blocked/);
-    assert.match(empty, /› project-demo \[Project\]/);
+    assert.doesNotMatch(empty, /not-a-skill|temporary-demo/);
+    assert.match(empty, /› project-demo \[Project\].*│.*│\s+dual-blocked \[Global\]/);
+    assert.match(empty, /│.*│\s+native-hidden \[Global\]/);
     assert.match(empty, /C Changes: 0/);
     assert.doesNotMatch(empty, /saved|Review & save/i);
     assert.match(last, /› package-demo \[Global\]/);
-    assert.match(restricted, /Manual only \(2\)\n› dual-blocked \[Global\]\n  native-hidden \[Global\]/);
-    assert.match(temporary, /Temporary \(1\)\n› temporary-demo \[Visible\]/);
-    assert.doesNotMatch(temporary, /Clear denylist|Enter Move/);
+    assert.match(restricted, /Temporary \(1\)\n› temporary-demo \[Resident\]/);
+    assert.doesNotMatch(restricted, /D Default|Enter Move/);
+    assert.equal(unchanged, restricted);
     assert.equal(back, last);
     assert.equal(existsSync(policies), false);
     assert.equal(existsSync(config), false);
 
     assert.match(empty, /Enter Move/);
     assert.match(empty, /Auto-save: ON/);
+    assert.match(empty, /1 Resident\s+2 On Demand\s+3 Manual Only\s+D Default/);
     assert.doesNotMatch(empty, /Enter: Hide|Enter: Restore/);
-    await t.test("read-only entries scroll without moving or changing either column", async () => {
-      terminal.terminal.rows = 10;
-      const frames = await open(down, "r", "\x1b[6~", "x", "r");
-      terminal.terminal.rows = 24;
-      assert.match(frames[2], /Read-only skills \(1\/3\)/);
-      assert.match(frames[3], /Read-only skills \(3\/3\)/);
-      assert.match(frames[3], /› temporary-demo/);
-      assert.equal(frames[3], frames[4]);
-      assert.equal(frames[1], frames[5]);
-      assert.equal(existsSync(config), false);
-    });
-
-    await t.test("both columns sort by source then name; read-only skills use the same source colors", async t => {
+    await t.test("all three columns sort by source then name and use distinct source colors", async t => {
       const root = join(cwd, ".agents");
       const files = ["z-project", "y-project", "x-project"].map(name => addSkill(root, name));
       files.push(addSkill(root, "manual-project", "Manual", "disable-model-invocation: true\n"));
@@ -334,22 +382,39 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
         assert.ok(frame.includes(global));
       }
       const frames = await open("a", enter, left, enter, left, down, down, enter, left, enter,
-        checkTags, "r", checkTags, esc, esc, "d");
+        checkTags, esc, "d");
       const rows = frames[10].split("\n").slice(2, 6);
-      assert.deepEqual(rows.map(row => row.match(/[\w-]+-(?:project|demo)/g)), [
-        ["y-project", "project-demo"], ["z-project", "x-project"],
-        ["local-demo", "default-demo"], ["package-demo", "enabled-demo"],
+      assert.deepEqual(rows.map(row => row.match(/[\w-]+-(?:project|demo|blocked|hidden)/g)), [
+        ["y-project", "project-demo", "manual-project"], ["z-project", "x-project", "dual-blocked"],
+        ["local-demo", "default-demo", "native-hidden"], ["package-demo", "enabled-demo"],
       ]);
+    });
+
+    await t.test("Enter cycles through all states; skills marked Manual Only upstream can opt into On Demand", async () => {
+      const frames = await open("a", enter, enter, enter, "3", "1", left, "2", "d", "a");
+      assert.match(frames[2], /│\s+\* › project-demo \[Project\].*│/);
+      assert.match(frames[3], /│.*│\s+\* › project-demo \[Project\]/);
+      assert.equal(frames[4], frames[1]);
+      assert.equal(frames[5], frames[3]);
+      assert.equal(frames[6], frames[1]);
+      assert.match(frames[7], /› dual-blocked \[Global\]/);
+      assert.doesNotMatch(frames[7], /Upstream:|Preference:|1 Resident/);
+      assert.match(frames[7], /2 On Demand\s+3 Manual Only\s+D Default/);
+      assert.match(frames[8], /│\s+\* › dual-blocked \[Global\].*│/);
+      assert.equal(frames[9], frames[7]);
+      assert.match(frames[10], /Auto-save: ON.*Changes: 0/);
+      assert.equal(existsSync(config), false);
+      assert.equal(existsSync(policies), false);
     });
 
     await t.test("manual changes stay in the UI until confirmed; exit offers discard", async () => {
       const frames = await open("a", enter, left, enter, left, down, down, enter, "s", esc, esc, "d");
       assert.match(frames[1], /Auto-save: OFF/);
-      assert.match(frames[8], /C Changes: 3\s+R Read-only: 3\s+S Review & save \(3\)/);
+      assert.match(frames[8], /C Changes: 3\s+R Read-only: 1\s+S Review & save \(3\)/);
       assert.doesNotMatch(frames[8], /\+\d+\/-\d+|All changes saved/);
-      assert.match(frames[9], /Visibility changes \| 3 pending, 0 saved/);
-      assert.match(frames[9], /Pending\s+Hide\s+\[Global\] default-demo/);
-      assert.match(frames[9], /Pending\s+Hide\s+\[Project\] project-demo/);
+      assert.match(frames[9], /Discovery changes \| 3 pending, 0 saved/);
+      assert.match(frames[9], /Pending\s+On Demand\s+\[Global\] default-demo/);
+      assert.match(frames[9], /Pending\s+On Demand\s+\[Project\] project-demo/);
       assert.match(frames[11], /D Discard pending and close/);
       assert.equal(existsSync(config), false);
       assert.equal(existsSync(policies), false);
@@ -357,17 +422,19 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
 
     await t.test("undo clears the marker and save hint; confirming exit saves only the remaining change", async t => {
       t.after(() => rmSync(config, { force: true }));
-      const frames = await open(enter, enter, down, enter, esc, enter);
+      const frames = await open(enter, "d", down, enter, esc, enter);
       assert.match(frames[1], /\* › project-demo \[Project\]/);
       assert.equal(frames[2], frames[0]);
       assert.match(frames[5], /Enter Save and close/);
-      assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { denylist: ["default-demo"] });
+      assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), {
+        denylist: ["default-demo"], discovery: { "default-demo": onDemand },
+      });
       assert.equal(existsSync(policies), false);
     });
 
     await t.test("long reviews scroll, and reversing a move removes it from the review", async () => {
-      terminal.terminal.rows = 10;
-      const frames = await open(enter, left, enter, left, enter, "c", down, esc, enter, "c", esc, esc, "d");
+      terminal.terminal.rows = 13;
+      const frames = await open(enter, left, enter, left, enter, "c", down, esc, "d", "c", esc, esc, "d");
       terminal.terminal.rows = 24;
       assert.match(frames[6], /1-2 of 3/);
       assert.match(frames[7], /2-3 of 3/);
@@ -387,18 +454,20 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       assert.match(frames[6], /Changes: 2 .*All changes saved/);
       assert.match(frames[7], /0 pending, 2 saved/);
       assert.equal(frames[8], frames[6]);
-      assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { denylist: ["default-demo"] });
+      assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), {
+        denylist: ["default-demo"], discovery: { "default-demo": onDemand },
+      });
       const projectFile = join(policies, readdirSync(policies)[0]);
       const policy = readFileSync(projectFile, "utf8");
-      assert.deepEqual(JSON.parse(policy).hidden, { "project:project-demo": true });
-      const restore = await open(right, enter, right, enter, "s", screen => {
-        assert.match(stripVTControlCharacters(screen.render(40).join("\n")), /Show project-demo \[Project\] Pending/);
+      assert.deepEqual(JSON.parse(policy), projectPolicy);
+      const restore = await open(right, "d", right, "d", "s", screen => {
+        assert.match(stripVTControlCharacters(screen.render(40).join("\n")), /Default project-demo \[Project\] Pending/);
         write(projectFile, "{");
       }, enter, esc, () => write(projectFile, policy), "a", esc, "a", enter);
       assert.match(restore[2], /\* › project-demo \[Project\]/);
       assert.match(restore[7], /Save failed/);
-      assert.match(restore[7], /Pending\s+Show\s+\[Project\] project-demo/);
-      assert.match(restore[7], /Saved\s+Show\s+\[Global\] default-demo/);
+      assert.match(restore[7], /Pending\s+Default\s+\[Project\] project-demo/);
+      assert.match(restore[7], /Saved\s+Default\s+\[Global\] default-demo/);
       assert.match(restore[8], /Changes: 2 .*S Review & save \(1\)/);
       assert.doesNotMatch(restore[8], /All changes saved/);
       assert.match(restore[10], /Enter Save and enable auto-save/);
@@ -411,21 +480,23 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     });
 
     const [, , , added, returned, again, review] = await open(down, down, enter, left, right, "c", screen => {
-      assert.match(stripVTControlCharacters(screen.render(23).join("\n")), /Hide enabled-demo \[Glo…/);
+      assert.match(stripVTControlCharacters(screen.render(23).join("\n")), /On Demand enabled-demo…/);
     }, esc, screen => {
       const frame = screen.render(90).join("\n");
       assert.ok(frame.includes(theme.fg("success", "All changes saved")));
       assert.ok(frame.includes(theme.fg("accent", "› enabled-demo") + " " + theme.fg("muted", "[Global]")));
       const narrow = screen.render(45);
       assert.ok(narrow.every(line => tui.visibleWidth(line) <= 45));
-      assert.equal(stripVTControlCharacters(narrow[2]), "    project-demo [Pr… │ * › enabled-demo [Gl…");
+      assert.equal(stripVTControlCharacters(narrow[2]), "* › enabled-demo [Global]");
     });
     assert.match(added, /│\s+\* › enabled-demo \[Global\]/);
     assert.match(added, /Changes: 1 .*All changes saved/);
-    assert.match(review, /Saved\s+Hide\s+\[Global\] enabled-demo/);
+    assert.match(review, /Saved\s+On Demand\s+\[Global\] enabled-demo/);
     assert.match(returned, /› local-demo \[Global\]/);
     assert.equal(again, added);
-    assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { denylist: ["enabled-demo"] });
+    assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), {
+      denylist: ["enabled-demo"], discovery: { "enabled-demo": onDemand },
+    });
     assert.equal(existsSync(policies), false);
     assert.deepEqual(session.messages, before);
     await session.prompt("After adding");
@@ -440,18 +511,18 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     assert.deepEqual(session.messages.slice(0, before.length), before);
     await checkRetrievalScope();
 
-    // 上游改为仅手动再恢复时，先前的隐藏选择仍在，检索独立跟随 metadata。
+    // 上游改为仅手动时暂时停止检索；恢复声明后重新使用原来的 On Demand 偏好。
     addSkill(agentDir, "enabled-demo", "Fixture enabled", "disable-model-invocation: true\n");
     await session.reload();
-    const [main, , record, unchanged, afterX, backToMain] = await open("r", down, enter, "x", esc);
-    assert.match(main, /Visible \(4\).*Hidden \(0\)/);
-    assert.doesNotMatch(main, /enabled-demo/);
-    assert.match(record, /› enabled-demo \[Global\] \[Denylisted\]/);
-    assert.doesNotMatch(record, /Clear denylist|Removal pending/);
-    assert.equal(record, unchanged);
-    assert.equal(afterX, record);
+    const preference = readFileSync(config, "utf8");
+    const [main, record, backToMain] = await open("r", esc);
+    assert.match(main, /Resident \(4\).*On Demand \(0\).*Manual Only \(3\)/);
+    assert.match(main, /│.*│\s+\* › enabled-demo \[Global\]/);
+    assert.match(main, /Accept All\? \[B\].*On Demand → Manual Only \(1\)\n› enabled-demo \[Global\]/);
+    assert.doesNotMatch(main, /Upstream:|Preference:|! Restore/);
+    assert.doesNotMatch(record, /enabled-demo/);
     assert.equal(backToMain, main);
-    assert.deepEqual(JSON.parse(readFileSync(config, "utf8")).denylist, ["enabled-demo"]);
+    assert.equal(readFileSync(config, "utf8"), preference);
     const result = await session.getToolDefinition("skill_select").execute("check", { query: "enabled-demo" });
     assert.equal(result.details.total, catalog.length - 1);
     assert.ok(!result.details.candidates.includes("enabled-demo"));
@@ -460,25 +531,46 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     await session.prompt("After metadata change");
     assert.deepEqual(listedSkills(prompt), visible);
     await checkRetrievalScope();
-    const [restored] = await open("\t", enter);
+    const [restored] = await open(tab, "d");
     assert.match(restored, /│\s+enabled-demo \[Global\]/);
     assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), { denylist: [] });
 
-    // 在两边都浏览过，再在排序靠前的位置插入条目。切回时仍选中原来的条目。
+    await t.test("returning to the original column clears the star even before a saved move is reversed on disk", async () => {
+      const [, original, moved, , back, review, , saved] = await open(down, "2", "a", "1", "s", enter, "a");
+      assert.match(moved, /\* › default-demo \[Global\]/);
+      assert.match(back, /› default-demo \[Global\]\s+│/);
+      assert.doesNotMatch(back, /\*/);
+      assert.match(back, /Review & save \(1\)/);
+      assert.match(review, /Pending\s+Default\s+\[Global\] default-demo/);
+      assert.equal(saved, original);
+    });
+
+    await t.test("changing the stored preference without changing the column does not leave a star", async () => {
+      write(config, JSON.stringify({ denylist: ["default-demo"] }));
+      const [, , moved, back, review] = await open(tab, "3", "2", "c", esc);
+      assert.match(moved, /\* › default-demo/);
+      assert.match(back, /│\s+› default-demo \[Global\].*│/);
+      assert.doesNotMatch(back, /\*/);
+      assert.match(review, /Saved\s+On Demand\s+\[Global\] default-demo/);
+    });
+
+    // 在三栏都浏览过，再在排序靠前的位置插入条目。切回时仍选中原来的条目。
     write(config, JSON.stringify({ denylist: ["default-demo", "local-demo", "package-demo"], extra: true }));
     terminal.terminal.rows = 10;
-    const frames = await open(right, down, down, left, down, enter, left, right, enter, right, "\t");
-    assert.match(frames[6], /│\s+\* › enabled-demo/);
-    assert.match(frames[7], /› project-demo/);
-    assert.match(frames[8], /│\s+› package-demo/);
-    assert.match(frames[9], /› package-demo/);
-    assert.match(frames[10], /│\s+› local-demo/);
-    assert.match(frames[11], /› project-demo/);
+    const frames = await open(right, down, down, right, down, tab, down, enter, left, right, "1", right, tab, tab);
+    assert.match(frames[5], /│.*│\s+› native-hidden/);
+    assert.match(frames[8], /│\s+\* › enabled-demo/);
+    assert.match(frames[9], /› project-demo/);
+    assert.match(frames[10], /│\s+› package-demo/);
+    assert.match(frames[11], /› package-demo/);
+    assert.match(frames[12], /│\s+› local-demo/);
+    assert.match(frames[13], /│.*│\s+› native-hidden/);
+    assert.match(frames[14], /› project-demo/);
     terminal.terminal.rows = 24;
     assert.equal(existsSync(policies), false);
 
     write(config, JSON.stringify({ denylist: ["default-demo", "project-demo"], extra: true }));
-    const [, selected, removed] = await open("\t", enter);
+    const [, selected, removed] = await open(tab, "d");
     assert.match(selected, /│\s+› default-demo \[Global\]/);
     assert.match(removed, /\* › default-demo \[Global\]\s+│/);
     const global = readFileSync(config, "utf8");
@@ -486,7 +578,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     const moved = (await open(enter)).at(-1)!;
     assert.match(moved, /│\s+\* › project-demo \[Project\]/);
     const file = join(policies, readdirSync(policies)[0]);
-    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).hidden, { "project:project-demo": true });
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), projectPolicy);
     assert.equal(readFileSync(config, "utf8"), global);
     await session.reload();
     await session.prompt("After project change");
@@ -504,19 +596,37 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     await session.prompt("After a global restore");
     assert.deepEqual(listedSkills(prompt), expected);
 
+    await t.test("read-only entries scroll without moving or changing any column", async () => {
+      const policy = JSON.stringify({ hidden: { ...projectPolicy.hidden, "project:missing": true, "project:other": true } });
+      write(file, policy);
+      terminal.terminal.rows = 13;
+      const frames = await open(down, "r", "\x1b[6~", "x", "r");
+      terminal.terminal.rows = 24;
+      assert.match(frames[2], /Read-only skills \(1\/3\)/);
+      assert.match(frames[3], /Read-only skills \(3\/3\)/);
+      assert.match(frames[3], /› other \[Project\] \[Preference saved\]/);
+      assert.equal(frames[3], frames[4]);
+      assert.equal(frames[1], frames[5]);
+      assert.equal(readFileSync(file, "utf8"), policy);
+      assert.equal(readFileSync(config, "utf8"), global);
+    });
+
     await t.test("unloaded project records are informational only, even with auto-save off", async () => {
       const policy = JSON.stringify({ hidden: { "project:project-demo": true, "project:missing": true } });
       write(file, policy);
-      const frames = await open("a", "r", down, down, down, "x", enter, esc, "a");
-      assert.match(frames[5], /Unloaded \(1\)\n› missing \[Project\] \[Denylisted\]/);
-      assert.equal(frames[6], frames[5]);
-      assert.equal(frames[7], frames[5]);
+      const frames = await open("a", "r", down, "x", enter, "d", screen => {
+        assert.ok(screen.render(90).join("\n").includes(theme.fg("mdLink", "[Project]")));
+      }, esc, "a");
+      assert.match(frames[3], /Unloaded \(1\)\n› missing \[Project\] \[Preference saved\]/);
+      assert.equal(frames[4], frames[3]);
+      assert.equal(frames[5], frames[3]);
+      assert.equal(frames[6], frames[3]);
       assert.equal(frames[8], frames[1]);
       assert.match(frames[9], /Auto-save: ON.*Changes: 0/);
       assert.equal(readFileSync(file, "utf8"), policy);
     });
 
-    const [, saved, , , failed] = await open(enter, up, () => write(file, "{"), enter);
+    const [, saved, , , failed] = await open(enter, up, () => write(file, "{"), "d");
     assert.match(saved, /All changes saved/);
     assert.match(failed, /Save failed/);
     assert.doesNotMatch(failed, /All changes saved/);
@@ -525,7 +635,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     assert.equal(readFileSync(file, "utf8"), "{");
     const length = session.messages.length;
     await session.prompt("After failed save");
-    assert.match(notifications.at(-1)!, /Using the last valid project denylist/);
+    assert.match(notifications.at(-1)!, /Using the last valid project preferences/);
     assert.deepEqual(listedSkills(prompt), expected);
     assert.equal(session.messages[length].role, "user");
   });
@@ -541,7 +651,8 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       assert.deepEqual((await search({ query: "local-demo" })).names, ["local-demo"]);
       await session.prompt("Invalid policy");
       assert.match(prompt, /<name>default-demo<\/name>/);
-      assert.doesNotMatch(prompt, /native-hidden/);
+      assert.doesNotMatch(prompt, /native-hidden|skill-manager --help/);
+      assert.equal(process.env.PATH, originalPath);
     }
   });
 
@@ -567,12 +678,17 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       await session.reload();
       assert.deepEqual(loader.getExtensions().errors, []);
       await session.prompt(`Only ${entry}`);
+      assert.equal(process.env.PATH, originalPath);
+      assert.doesNotMatch(prompt, /skill-manager/);
+      assert.equal(session.extensionRunner.getCommand("skill-visibility"), undefined);
+      assert.equal(session.extensionRunner.getFlags().has("skill-visibility"), false);
+      assert.equal(session.extensionRunner.getFlags().has("skill-manager"), entry === "visibility");
       if (entry === "visibility") {
-        assert.deepEqual(pathEntries(), [bin]);
+        assert.ok(session.extensionRunner.getCommand("skill-manager"));
         assert.equal(session.getToolDefinition("skill_select"), undefined);
         assert.doesNotMatch(prompt, /default-demo/);
       } else {
-        assert.deepEqual(pathEntries(), originalEntries);
+        assert.equal(session.extensionRunner.getCommand("skill-manager"), undefined);
         assert.match(prompt, /<name>default-demo<\/name>/);
         assert.deepEqual((await search({ query: "default-demo" })).names, ["default-demo"]);
         assert.deepEqual((await search({ query: "native-hidden" })).names, []);
