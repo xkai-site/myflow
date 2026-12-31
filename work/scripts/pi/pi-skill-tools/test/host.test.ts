@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import type { Component } from "@earendil-works/pi-tui";
-import { projectPreferences } from "../src/preferences.ts";
+import { globalPreferences, projectPreferences } from "../src/preferences.ts";
 import { packageRoot, setupHost, write } from "./host.ts";
 
 function addSkill(root: string, name: string, description = `Fixture ${name}`, extra = "") {
@@ -120,10 +120,11 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
   });
 
   let prompt = "";
-  let messages = "";
+  let lastMessage = "";
   session.agent.streamFunction = (model: { api: string; provider: string; id: string }, context: { messages: unknown[] }) => {
     prompt = ai.getCurrentSystemPrompt(context.messages);
-    messages = JSON.stringify(context.messages);
+    // 同一 Skill 可能已在历史中展开过，只验证本次发给模型的输入。
+    lastMessage = JSON.stringify(context.messages.at(-1));
     return respond(model);
   };
 
@@ -143,7 +144,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
   await t.test("native invocation expands hidden and manual skills without changing retrieval", async () => {
     for (const name of ["package-demo", ...manual]) {
       await session.prompt(`/skill:${name} example`);
-      assert.ok(messages.includes(`Body of ${name}`));
+      assert.ok(lastMessage.includes(`Body of ${name}`));
       assert.ok(!prompt.includes(name));
     }
     await checkRetrievalScope();
@@ -593,7 +594,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     assert.deepEqual(listedSkills(prompt), expected);
     await checkRetrievalScope();
     await session.prompt("/skill:project-demo example");
-    assert.ok(messages.includes("Body of project-demo"));
+    assert.ok(lastMessage.includes("Body of project-demo"));
 
     // 其他项目改动全局名单后，本会话下一轮即可看到，当前项目清单仍生效。
     write(config, JSON.stringify({ denylist: ["local-demo"] }));
@@ -663,6 +664,25 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     }
   });
 
+  await t.test("a dangling preference link is a read failure, not a deleted policy", async t => {
+    write(config, JSON.stringify({ denylist: ["local-demo"] }));
+    const opened = globalPreferences(agentDir);
+    await session.reload();
+    await session.prompt("Read the global policy");
+    const visible = catalog.filter(name => name !== "local-demo");
+    assert.deepEqual(listedSkills(prompt), visible);
+
+    rmSync(config);
+    // Windows 用目录联接模拟失效链接，不要求创建文件符号链接的权限。
+    symlinkSync(join(home, "missing"), config, process.platform === "win32" ? "junction" : "file");
+    t.after(() => unlinkSync(config));
+    await session.prompt("Keep the last valid visibility snapshot");
+    assert.deepEqual(listedSkills(prompt), visible);
+    assert.deepEqual((await search({}, 2)).names, ["project-demo", "temporary-demo"]);
+    assert.throws(() => opened.save([{ name: "local-demo", expected: "hidden", preference: undefined }]), /Cannot read/);
+    assert.ok(lstatSync(config).isSymbolicLink());
+  });
+
   await t.test("each consumer pauses only unreadable scopes, reuses real snapshots and recovers without reload", async t => {
     const previous = readFileSync(settings, "utf8");
     const dir = join(agentDir, "config", "skill-visibility");
@@ -711,7 +731,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
         assert.deepEqual(loader.getExtensions().errors, []);
         const name = failed === config ? "local-demo" : "project-demo";
         await session.prompt(`/skill:${name} test`);
-        assert.ok(messages.includes(`Body of ${name}`));
+        assert.ok(lastMessage.includes(`Body of ${name}`));
         if (entry === "visibility") assert.ok(!listedSkills(prompt).includes(name));
         write(failed, failed === config ? validGlobal : validProject);
         await check([...globals, ...projects]);
