@@ -120,14 +120,14 @@ test("Pi: discovery, update consent and management outside the conversation", as
     await visible("Before", ["correct", "quiet", "standard"]);
     assert.deepEqual(await candidates(), ["correct", "quiet", "standard"]);
     const frames = await manage("a", "2", tab, "1", enter, "\x1b[D", "3", "s", enter, "a");
-    assert.match(frames[0], /Resident \(3\).*On Demand \(0\).*Manual \(1\)/);
+    assert.match(frames[0], /Resident \(3\).*On Demand \(0\).*Manual Only \(1\)/);
     assert.match(frames[2], /› correct \[Global\]/);
     assert.match(frames[3], /› private \[Project\]/);
     assert.doesNotMatch(frames[3], /Upstream:|Preference:|1 Resident/);
     assert.match(frames[4], /cannot be Resident/);
     assert.match(frames[5], /› private \[Project\]/);
     assert.match(frames[7], /S Review & save \(3\)/);
-    assert.match(frames[8], /Pending\s+Manual\s+\[Global\] quiet/);
+    assert.match(frames[8], /Pending\s+Manual Only\s+\[Global\] quiet/);
     assert.match(frames[8], /Pending\s+On Demand\s+\[Project\] private/);
     assert.match(frames[10], /Auto-save: ON.*All changes saved/);
     assert.deepEqual(await candidates(), ["correct", "private", "standard"]);
@@ -138,7 +138,7 @@ test("Pi: discovery, update consent and management outside the conversation", as
     assert.deepEqual(warnings(), []);
   });
 
-  await t.test("changed description, Manual preference and more permissive upstream need no consent", async () => {
+  await t.test("changed description, Manual Only preference and more permissive upstream need no consent", async () => {
     skill("correct", false, "Revised");
     skill("quiet", true);
     skill("private", false);
@@ -160,7 +160,7 @@ test("Pi: discovery, update consent and management outside the conversation", as
     const before = dialogs;
     await session.reload();
     assert.equal(warnings().length, 1);
-    assert.equal(warnings()[0], "correct is now Manual because its upstream policy changed. Review in /skill-manager.");
+    assert.equal(warnings()[0], "correct is now Manual Only because its upstream policy changed. Review in /skill-manager.");
     assert.equal(inputHooks, 0);
     await visible("y and n are ordinary prompt text", ["standard"]);
     assert.ok(messages.includes("y and n are ordinary prompt text"));
@@ -179,7 +179,7 @@ test("Pi: discovery, update consent and management outside the conversation", as
     assert.doesNotMatch(draft, /applied!|All changes saved/);
     assert.match((await manage("a"))[1], /Auto-save: ON/);
     assert.match(ignored, /\* › correct \[Global\]/);
-    assert.match(ignored, /Accept All\? \[B\].*On Demand → Manual \(1\)\n› correct \[Global\]/);
+    assert.match(ignored, /Accept All\? \[B\].*On Demand → Manual Only \(1\)\n› correct \[Global\]/);
     assert.doesNotMatch(ignored, /Upstream:|Preference:|! Restore/);
     assert.doesNotMatch(draft, /Accept All\?/);
     assert.equal(readFileSync(config, "utf8"), pending);
@@ -223,7 +223,7 @@ test("Pi: discovery, update consent and management outside the conversation", as
     await session.reload();
     assert.equal(warnings().length, 3);
     await command("/skill-manager n correct");
-    assert.equal(notifications.at(-1)?.message, theme.fg("success", "Manual applied!"));
+    assert.equal(notifications.at(-1)?.message, theme.fg("success", "Manual Only applied!"));
     await session.reload();
     assert.deepEqual(await candidates(), ["private", "standard"]);
     assert.doesNotMatch((await manage())[0], /Accept All\?|\*/);
@@ -250,7 +250,7 @@ test("Pi: discovery, update consent and management outside the conversation", as
     await session.reload();
     const [selected, applied] = await manage("n");
     assert.match(selected, /\* › correct \[Global\]/);
-    assert.match(applied, /Manual applied!/);
+    assert.match(applied, /Manual Only applied!/);
     assert.doesNotMatch(applied, /Accept All\?/);
     assert.match(applied, /\* › correct \[Global\]/);
     assert.deepEqual(await candidates(), ["private", "standard"]);

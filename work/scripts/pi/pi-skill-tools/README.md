@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | Resident（常驻） | 是 | 是 | 是 |
 | On Demand（按需） | 否 | 是 | 是 |
-| Manual（手动） | 否 | 否 | 是 |
+| Manual Only（仅手动调用） | 否 | 否 | 是 |
 
 表中假定两个过滤入口都启用。只启用 Retrieval 时，提示词遵循 Pi 原生规则；只启用 Visibility 时，不提供搜索工具。发现状态不是文件访问权限，也不能清除历史上下文。
 
@@ -37,24 +37,24 @@ pi install ./work/scripts/pi/pi-skill-tools
 
 输入 `/skill-manager` 打开三栏管理界面。它与更新提醒一起由 `extensions/visibility.ts` 注册，原来的包入口和扩展白名单不用改。每栏先列 `[Project]`，再列 `[Global]`，组内按名称排序。所在栏表示生效状态（手动保存时为预览），窄屏只显示当前栏。
 
-- 用 `←` `→` 或 `Tab` 切栏，`↑` `↓` 选择，`PgUp` / `PgDn` 翻页。`Enter` 循环切换合法状态（冲突项改为接受上游），或按 `1` Resident、`2` On Demand、`3` Manual 直接指定。`D` 删除例外，重新跟随上游。
-- `SKILL.md` 顶层 `disable-model-invocation` 省略或为 `false` 时默认 Resident；为 `true` 时默认 Manual，只能选 Manual 或 On Demand。后者显式允许检索，不修改原文件，也不绕过 Pi 原生提示词过滤。
+- 用 `←` `→` 或 `Tab` 切栏，`↑` `↓` 选择，`PgUp` / `PgDn` 翻页。`Enter` 循环切换合法状态（冲突项改为接受上游），或按 `1` Resident、`2` On Demand、`3` Manual Only 直接指定。`D` 删除例外，重新跟随上游。
+- `SKILL.md` 顶层 `disable-model-invocation` 省略或为 `false` 时默认 Resident；为 `true` 时默认 Manual Only，只能选 Manual Only 或 On Demand。后者显式允许检索，不修改原文件，也不绕过 Pi 原生提示词过滤。
 - `*` 只表示当前栏与原栏不同，移回即消失。一般以本次打开时的位置为准；上游引起的冲突以变化前的 On Demand 为准。保存不重置原栏，重新打开才重新确定。
 - `A` 切换自动保存，`C` 查看配置净变化，`S` 审核并保存，`Esc` 退出。审核页区分 `Saved` 和 `Pending`。即使回到原栏后没有 `*`，撤销已保存的移动或更新授权基准仍可能需要保存。退出前可保存或丢弃待保存项。自动保存默认开启，重启或 `/reload` 后恢复开启。
 - `R` 查看只读资源：临时项、无法取得调用标记的项和未加载的项目记录。未知项不参与检索；未加载的全局记录保留但不展示。
 
 ### 上游变更与授权
 
-只有一类更新需要你确认：原本可常驻，你选择了 On Demand，随后上游改成了 Manual。插件暂时按 Manual 处理，不替你授权检索，也不删除原偏好。启动 TUI 或 `/reload` 发现冲突时会显示一次黄色提醒，例如：
+只有一类更新需要你确认：原本可常驻，你选择了 On Demand，随后上游改成了 Manual Only。插件暂时按 Manual Only 处理，不替你授权检索，也不删除原偏好。启动 TUI 或 `/reload` 发现冲突时会显示一次黄色提醒，例如：
 
 ```text
-correct is now Manual because its upstream policy changed. Review in /skill-manager.
+correct is now Manual Only because its upstream policy changed. Review in /skill-manager.
 ```
 
-打开 `/skill-manager`，焦点会落在 Manual 栏中第一个带黄色 `*` 的冲突项。下方只列出尚未处理的项：
+打开 `/skill-manager`，焦点会落在 Manual Only 栏中第一个带黄色 `*` 的冲突项。下方只列出尚未处理的项：
 
 ```text
-Accept All? [B]   On Demand → Manual (2)
+Accept All? [B]   On Demand → Manual Only (2)
 › correct [Global]
   deploy [Global]
 ```
@@ -67,7 +67,7 @@ Accept All? [B]   On Demand → Manual (2)
 
 如果已知具体名称，也可以在 TUI 直接执行 `/skill-manager y correct` 或 `/skill-manager n correct`。这种方式只处理尚有冲突的同名项，立即保存，不进入预览。
 
-每个作用域、每个 Skill 的一轮连续冲突只提醒一次。全局记录跨项目共享，项目记录按项目根目录隔离。忽略、重启或 `/reload` 不会重复提醒。若尚未处理时观察到上游恢复，原偏好自动生效，冲突移出清单；此后再次冲突才会再次提醒。描述或正文变化不计。普通 Skill 被选为 Manual 后上游改成 Manual，仍保留原选择；原生 Manual 已授权 On Demand 后上游放宽，也不会自动常驻。没有偏好的 Skill 始终跟随上游。增删或修改 Skill 后请 `/reload`，插件不监视文件。
+每个作用域、每个 Skill 的一轮连续冲突只提醒一次。全局记录跨项目共享，项目记录按项目根目录隔离。忽略、重启或 `/reload` 不会重复提醒。若尚未处理时观察到上游恢复，原偏好自动生效，冲突移出清单；此后再次冲突才会再次提醒。描述或正文变化不计。普通 Skill 被选为 Manual Only 后上游也改成 Manual Only，仍保留原选择；原生 Manual Only 已授权 On Demand 后上游放宽，也不会自动常驻。没有偏好的 Skill 始终跟随上游。增删或修改 Skill 后请 `/reload`，插件不监视文件。
 
 ### `skill-manager` CLI
 
@@ -78,7 +78,7 @@ export PATH="$PWD/work/scripts/pi/pi-skill-tools/bin:$PATH"
 skill-manager --help
 skill-manager list --on-demand
 skill-manager list correct deploy --descriptions
-skill-manager apply --on-demand correct --manual deploy
+skill-manager apply --on-demand correct --manual-only deploy
 skill-manager apply --resident alpha --default beta
 skill-manager list --conflicts
 skill-manager accept deploy
@@ -87,8 +87,8 @@ skill-manager accept --all
 
 包装脚本在当前工作目录启动一个离线、无会话的 Pi 进程，使用该进程的注册表，不读取管道输入。也可直接使用 Pi 的 print 参数，例如 `pi -p --offline --no-session --skill-manager="list --conflicts"`。直接调用时不要附加提示词或管道输入。CLI 不消费 TUI 的冲突提醒。
 
-- `list [NAME...]`：按名称排序。可选一个筛选器：`--resident`、`--on-demand`、`--manual` 对应管理器的三栏，`--read-only` 对应只读页，`--conflicts` 只列待处理项。`--descriptions` 可与任一筛选器组合。未命中返回 `[]`。
-- `apply`：每个 `--resident`、`--on-demand`、`--manual`、`--default` 后跟一个或多个名称，可组合。`--default` 清除例外。对上游 Manual 使用 `--on-demand` 是明确授权检索，不能用 `--resident` 让它常驻。
+- `list [NAME...]`：按名称排序。可选一个筛选器：`--resident`、`--on-demand`、`--manual-only` 对应管理器的三栏，`--read-only` 对应只读页，`--conflicts` 只列待处理项。`--descriptions` 可与任一筛选器组合。未命中返回 `[]`。
+- `apply`：每个 `--resident`、`--on-demand`、`--manual-only`、`--default` 后跟一个或多个名称，可组合。`--default` 清除例外。对上游 Manual Only 使用 `--on-demand` 是明确授权检索，不能用 `--resident` 让它常驻。
 - `accept NAME...`：仅对仍有冲突的项接受上游；`accept --all` 接受全部剩余冲突。若需保留某项的检索权限，先 `apply --on-demand NAME`，再 `accept --all`。
 
 名称精确匹配，区分大小写，不带 `/skill:`，不含空白且不以 `-` 开头。同一操作的重复名称只处理一次。修改立即保存，作用域由注册来源决定，全局修改影响所有项目。
@@ -98,10 +98,10 @@ skill-manager accept --all
 除帮助文本外，`skill-manager` 的标准输出是一行 JSON，宿主诊断写入标准错误。`list` 返回数组，例如：
 
 ```json
-[{"name":"correct","scope":"global","upstream":"manual","effective":"manual","preference":"on-demand","baseline":"resident","conflict":true,"editable":true,"unloaded":false}]
+[{"name":"correct","scope":"global","upstream":"manual-only","effective":"manual-only","preference":"on-demand","baseline":"resident","conflict":true,"editable":true,"unloaded":false}]
 ```
 
-`scope` 为 `global`、`project` 或 `temporary`。`upstream` 和 `baseline` 为 `resident`、`manual` 或 `null`；`effective` 还可为 `on-demand`。`preference` 为 `on-demand`、`manual`、旧名单的 `hidden` 或 `null`。`null` 表示未知或未设置。`conflict`、`editable`、`unloaded` 分别表示待处理、可编辑、未加载。仅指定 `--descriptions` 时附加 `description`，未加载时为 `null`。
+`scope` 为 `global`、`project` 或 `temporary`。`upstream` 和 `baseline` 为 `resident`、`manual-only` 或 `null`；`effective` 还可为 `on-demand`。`preference` 为 `on-demand`、`manual-only`、旧名单的 `hidden` 或 `null`。`null` 表示未知或未设置。`conflict`、`editable`、`unloaded` 分别表示待处理、可编辑、未加载。仅指定 `--descriptions` 时附加 `description`，未加载时为 `null`。
 
 `apply` 和 `accept` 返回三个数组，例如：
 
@@ -127,7 +127,7 @@ skill-manager accept --all
 
 ### 全局与项目偏好文件
 
-沿用原路径和名称，不复制、删除或批量改写旧清单。用户级 Skill 写入 `config/skill-visibility.json`（默认 `~/.pi/agent/config/skill-visibility.json`）。名单使用实际名称，不带 `/skill:`。保存时保留未加载的名称和其他配置字段：
+沿用原路径和名称，不复制、删除或批量改写旧清单。CLI 中的 `manual-only` 在配置文件中仍写作 `manual`，无需迁移。用户级 Skill 写入 `config/skill-visibility.json`（默认 `~/.pi/agent/config/skill-visibility.json`）。名单使用实际名称，不带 `/skill:`。保存时保留未加载的名称和其他配置字段：
 
 ```json
 {
@@ -143,10 +143,10 @@ skill-manager accept --all
 
 两份清单都用 `discovery` 按名称记录例外。`baseline` 是选择时的上游默认状态，`state` 是偏好，不写临时生效值。冲突提醒的 `notice` 标识只用于去重，未回答仍可处理。所有例外都不常驻，所以相应名称也在 `denylist` 或 `hidden`。选择当前上游默认值即删除例外。请用同一版本的管理器编辑，旧版插件不理解新授权和检索限制，尤其旧版项目写入会丢弃扩展字段。
 
-只有旧名单记录（如示例中的 `break-ui`）时沿用旧隐藏语义：普通声明时 On Demand，原生 Manual 时仍为 Manual，恢复普通声明后又可检索。旧名单没有可靠的原始声明，既不推断授权也不产生更新提醒；用新管理器明确指定后才记录基准。未列出的 Skill 不需要迁移。
+只有旧名单记录（如示例中的 `break-ui`）时沿用旧隐藏语义：普通声明时 On Demand，原生 Manual Only 时仍为 Manual Only，恢复普通声明后又可检索。旧名单没有可靠的原始声明，既不推断授权也不产生更新提醒；用新管理器明确指定后才记录基准。未列出的 Skill 不需要迁移。
 
 - 浏览、只读操作和未确认的手动修改不创建文件。首次保存项目例外才创建项目清单；删除最后一项且无其他自定义字段时删除清单。TUI 不改 Skill 文件或项目 `.gitignore`。默认清单在仓库外，若自行把 Pi 配置目录放进仓库，请自行忽略该目录。
-- Visibility 在每轮开始、Retrieval 在每次查询时独立刷新两份清单，其他会话的保存无需 `/reload`。全局配置损坏会导致 Visibility 加载失败；运行中读取失败则沿用该入口上一次有效的设置。项目清单损坏时新会话报告错误并仅使用全局名单。没有有效快照时无法应用对应的用户偏好，原生 Manual 不会因此获得检索授权。批量保存时两份清单独立写入，失败的部分保留为待重试，不覆盖损坏的数据。若同一项已由其他会话修改，请重新打开管理器再决定。
+- Visibility 在每轮开始、Retrieval 在每次查询时独立刷新两份清单，其他会话的保存无需 `/reload`。全局配置损坏会导致 Visibility 加载失败；运行中读取失败则沿用该入口上一次有效的设置。项目清单损坏时新会话报告错误并仅使用全局名单。没有有效快照时无法应用对应的用户偏好，原生 Manual Only 不会因此获得检索授权。批量保存时两份清单独立写入，失败的部分保留为待重试，不覆盖损坏的数据。若同一项已由其他会话修改，请重新打开管理器再决定。
 - 保存时独占相应清单旁的 `<文件名>.json.lock` 目录，从重读到替换或删除清单都持有锁。若提示清单正忙，等另一保存结束后重试。异常退出可能留下空锁目录，插件不会按时间自动清理。先退出所有可能写入该清单的 Pi 会话和其他写入进程，并确保清理期间不会启动新的写入；然后只对错误指出的空锁目录执行 `rmdir -- "/完整路径/清单.json.lock"`，再重新打开并重试。不要递归删除锁目录或删除清单文件。
 
 ### 对话中何时生效

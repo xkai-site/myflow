@@ -37,7 +37,7 @@ export function createManager(catalog: CatalogSkill[], user: PreferenceFile, pro
     const before = initial[row.scope]?.get(row.name);
     const preference = change ? change.preference : before;
     const current = discovery(row.disableModelInvocation, preference);
-    // 上游收紧时，原栏是收紧前的用户选择，而不是临时生效的 Manual。
+    // 上游收紧时，原栏是收紧前的用户选择，而不是临时生效的 Manual Only。
     const original = typeof before === "object" ? before.state : discovery(row.disableModelInvocation, before).effective;
     return { ...current, preference, editable: editable(row), moved: current.effective !== original };
   }

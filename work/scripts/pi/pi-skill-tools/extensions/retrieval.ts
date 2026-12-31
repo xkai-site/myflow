@@ -1,5 +1,5 @@
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { discovery } from "../src/discovery.ts";
+import { discovery, labels } from "../src/discovery.ts";
 import { preferenceReader } from "../src/preferences.ts";
 import { Type } from "typebox";
 import { DEFAULT_LIMIT, searchSkills, type SkillEntry } from "../src/search.ts";
@@ -23,7 +23,7 @@ export default function retrieval(pi: ExtensionAPI) {
   pi.registerTool({
     name: "skill_select",
     label: "Skill search",
-    description: "Search registered Pi skills by name or task, including skills absent from the system prompt but excluding those set to Manual. Returns matching names, descriptions and file paths.",
+    description: `Search registered Pi skills by name or task, including skills absent from the system prompt but excluding those set to ${labels.manual}. Returns matching names, descriptions and file paths.`,
     promptSnippet: "skill_select(query?, limit?): find registered skills by task or name",
     promptGuidelines: [
       "When no currently listed skill is an obvious fit, or the available skills do not adequately cover the task, use skill_select with concise English keywords describing the task. If results are weak, try a synonym or broader category. Read the relevant skill file before applying it.",

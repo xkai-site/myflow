@@ -19,7 +19,7 @@ function observe(ctx: ExtensionContext, file: PreferenceFile, skills: CatalogSki
     if (conflict && !expected.notice && ctx.mode === "tui") {
       edits.push({ name, expected, preference: { ...expected, notice: randomUUID() } });
       const safe = replaceControlCharacters(name);
-      warnings.push(`${safe} is now Manual because its upstream policy changed. Review in /skill-manager.`);
+      warnings.push(`${safe} is now ${labels.manual} because its upstream policy changed. Review in /skill-manager.`);
     } else if (!conflict && expected.notice) {
       const { baseline, state } = expected;
       edits.push({ name, expected, preference: { baseline, state } });
@@ -62,7 +62,7 @@ export function registerManagement(pi: ExtensionAPI, agentDir: string) {
   });
 
   pi.registerCommand("skill-manager", {
-    description: "Manage Resident, On Demand and Manual skills",
+    description: `Manage skill discovery: ${labels.resident}, ${labels["on-demand"]}, ${labels.manual}`,
     async handler(args, ctx) {
       if (ctx.mode !== "tui") {
         ctx.ui.notify("/skill-manager requires interactive mode.", "warning");

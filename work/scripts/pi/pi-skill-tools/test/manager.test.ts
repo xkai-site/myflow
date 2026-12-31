@@ -25,7 +25,7 @@ function setup(t: TestContext) {
   return { agent, home, open, file, catalog };
 }
 
-test("native Manual can be granted retrieval but never Resident; temporary and unknown stay read-only", t => {
+test("skills marked Manual Only upstream can be granted retrieval but never Resident; temporary and unknown stay read-only", t => {
   const { agent, open } = setup(t);
   const manager = open();
   const [, , manual, unknown, temp] = manager.rows;

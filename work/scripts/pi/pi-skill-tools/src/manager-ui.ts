@@ -240,7 +240,7 @@ export function manageSkills(
         if (conflicts.length) {
           const start = Math.max(0, Math.min(conflictIndex - Math.floor(visible / 2), conflicts.length - visible));
           const count = conflicts.length > visible ? `${start + 1}-${start + visible}/${conflicts.length}` : conflicts.length;
-          const heading = `Accept All? [B]   On Demand → Manual (${count})`;
+          const heading = `Accept All? [B]   ${labels["on-demand"]} → ${labels.manual} (${count})`;
           lines.push(...wrapTextWithAnsi(theme.fg("warning", heading), width));
           for (const skill of conflicts.slice(start, start + visible)) lines.push(label(skill, skill === selected));
         }
@@ -256,7 +256,7 @@ export function manageSkills(
           lines.push(...wrapTextWithAnsi(theme.fg("muted", "Enter/N Accept selected   Y Restore On Demand"), width));
         } else if (selected) {
           const options = selected.disableModelInvocation ? "" : "1 Resident   ";
-          lines.push(...wrapTextWithAnsi(theme.fg("muted", `${options}2 On Demand   3 Manual   D Default`), width));
+          lines.push(...wrapTextWithAnsi(theme.fg("muted", `${options}2 ${labels["on-demand"]}   3 ${labels.manual}   D Default`), width));
         }
         if (error) lines.push(theme.fg("error", error));
         if (applied) lines.push(theme.fg("success", applied));

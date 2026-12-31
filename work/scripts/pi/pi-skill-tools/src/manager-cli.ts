@@ -2,19 +2,23 @@ import { writeFileSync } from "node:fs";
 import { states, type State } from "./discovery.ts";
 import type { Row, SkillManager } from "./manager.ts";
 
-const help = `skill-manager list [NAME...] [--resident|--on-demand|--manual|--read-only|--conflicts] [--descriptions]
-skill-manager apply [--resident NAME...] [--on-demand NAME...] [--manual NAME...] [--default NAME...]
+// CLI 参数和 JSON 使用同一组名称，偏好文件仍使用内部状态值。
+const cliStates = { resident: "resident", "on-demand": "on-demand", manual: "manual-only" } as const;
+
+const help = `skill-manager list [NAME...] [--resident|--on-demand|--manual-only|--read-only|--conflicts] [--descriptions]
+skill-manager apply [--resident NAME...] [--on-demand NAME...] [--manual-only NAME...] [--default NAME...]
 skill-manager accept (NAME... | --all)
 
 Exact names only. JSON output. Changes are saved immediately.
---default follows upstream. --on-demand explicitly grants retrieval even for upstream Manual skills.
+--manual-only excludes a skill from the system prompt and search. Users can still invoke /skill:name.
+--default follows upstream. --on-demand explicitly grants retrieval even for skills marked Manual Only upstream.
 accept follows upstream for unresolved conflicts only. Global changes affect all projects.
 `;
 
 class UsageError extends Error {}
 
 type Selection = State | "default";
-const filters = [...states, "read-only", "conflicts"] as const;
+const filters = [...Object.values(cliStates), "read-only", "conflicts"] as const;
 interface ListRequest {
   command: "list";
   names: Set<string>;
@@ -51,7 +55,7 @@ function parse(input: string): ListRequest | UpdateRequest {
   let state: Selection | undefined;
   for (const [index, arg] of args.entries()) {
     if (arg.startsWith("-")) {
-      state = arg === "--default" ? "default" : states.find(value => arg === `--${value}`);
+      state = arg === "--default" ? "default" : states.find(value => arg === `--${cliStates[value]}`);
       if (!state) throw new UsageError(`Unknown apply option: ${arg}`);
       if (!args[index + 1] || args[index + 1].startsWith("-")) throw new UsageError(`Expected a name after ${arg}`);
     } else {
@@ -73,9 +77,11 @@ function list(manager: SkillManager, { names, filter, descriptions }: ListReques
     .map(row => {
       const { upstream, effective, preference, conflict, editable } = manager.policy(row);
       return {
-        ...target(row), upstream: upstream ?? null, effective: effective ?? null,
-        preference: typeof preference === "object" ? preference.state : preference ?? null,
-        baseline: typeof preference === "object" ? preference.baseline : null,
+        ...target(row),
+        upstream: upstream ? cliStates[upstream] : null,
+        effective: effective ? cliStates[effective] : null,
+        preference: typeof preference === "object" ? cliStates[preference.state] : preference ?? null,
+        baseline: typeof preference === "object" ? cliStates[preference.baseline] : null,
         conflict, editable, unloaded: !!row.unloaded,
         ...(descriptions && { description: row.description ?? null }),
       };

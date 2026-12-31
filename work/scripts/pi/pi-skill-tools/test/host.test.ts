@@ -173,7 +173,8 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
   });
 
   await t.test("register the manager command and print flag without a new tool, legacy interface or PATH change", () => {
-    assert.ok(session.extensionRunner.getCommand("skill-manager"));
+    assert.match(session.extensionRunner.getCommand("skill-manager").description, /Manual Only/);
+    assert.match(session.getToolDefinition("skill_select").description, /Manual Only/);
     assert.ok(session.extensionRunner.getFlags().has("skill-manager"));
     assert.equal(session.getToolDefinition("skill-manager"), undefined);
     assert.equal(session.extensionRunner.getCommand("skill-visibility"), undefined);
@@ -219,12 +220,16 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     assert.deepEqual(JSON.parse(listing.content[0].text), [{ ...global, ...resident }, { ...project, ...resident }]);
     const details = run(["-p", "--no-session", "--offline", "--skill-manager", "list package-demo --resident --descriptions"], 0, "pi");
     assert.deepEqual(details, [{ name: "package-demo", scope: "global", ...resident, description }]);
-    assert.match(run(["apply", "--manual", "default-demo project-demo"], 2).error, /whitespace/);
-    assert.match(run(["apply", "--manual"], 2).error, /Expected a name/);
-    const invalid = run(["apply", "--manual", project.name, "--resident", native.name, "missing"], 1);
+    assert.match(run(["apply", "--manual-only", "default-demo project-demo"], 2).error, /whitespace/);
+    assert.match(run(["apply", "--manual-only"], 2).error, /Expected a name/);
+    const invalid = run(["apply", "--manual-only", project.name, "--resident", native.name, "missing"], 1);
     assert.deepEqual(invalid.applied, []);
     assert.deepEqual(invalid.rejected.map((item: { name: string }) => item.name), [native.name, "missing"]);
     assert.equal(existsSync(projectDir), false);
+    assert.deepEqual(run(["apply", "--manual-only", global.name]).applied, [global]);
+    assert.deepEqual(run(["list", "--manual-only", global.name]), [{
+      ...global, ...resident, effective: "manual-only", preference: "manual-only", baseline: "resident",
+    }]);
     const applied = run(["apply", "--on-demand", global.name, project.name, native.name]);
     assert.deepEqual(applied, { applied: [global, project, native], unchanged: [], rejected: [] });
     assert.deepEqual(session.messages, before);
@@ -239,7 +244,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     const unchanged = readFileSync(config, "utf8");
     const conflicts = run(["list", "--conflicts"]);
     assert.deepEqual(conflicts, [global, project].map(target => ({ ...target, ...resident,
-      upstream: "manual", effective: "manual", preference: "on-demand", baseline: "resident", conflict: true,
+      upstream: "manual-only", effective: "manual-only", preference: "on-demand", baseline: "resident", conflict: true,
     })));
     assert.equal(readFileSync(config, "utf8"), unchanged, "CLI must not consume a TUI notice");
     assert.deepEqual(run(["apply", "--on-demand", global.name]).applied, [global]);
@@ -325,7 +330,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     const before = session.messages.slice();
     rmSync(config);
     const [empty, last, restricted, unchanged, back] = await open(up, "r", enter, esc);
-    assert.match(empty, /Resident \(5\).*On Demand \(0\).*Manual \(2\)/);
+    assert.match(empty, /Resident \(5\).*On Demand \(0\).*Manual Only \(2\)/);
     assert.match(empty, /R Read-only: 1/);
     assert.match(empty, /enabled-demo \[Global\]/);
     assert.doesNotMatch(empty, /not-a-skill|temporary-demo/);
@@ -343,7 +348,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
 
     assert.match(empty, /Enter Move/);
     assert.match(empty, /Auto-save: ON/);
-    assert.match(empty, /1 Resident\s+2 On Demand\s+3 Manual\s+D Default/);
+    assert.match(empty, /1 Resident\s+2 On Demand\s+3 Manual Only\s+D Default/);
     assert.doesNotMatch(empty, /Enter: Hide|Enter: Restore/);
     await t.test("all three columns sort by source then name and use distinct source colors", async t => {
       const root = join(cwd, ".agents");
@@ -371,7 +376,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       ]);
     });
 
-    await t.test("Enter cycles through all states; native Manual skills can opt into On Demand", async () => {
+    await t.test("Enter cycles through all states; skills marked Manual Only upstream can opt into On Demand", async () => {
       const frames = await open("a", enter, enter, enter, "3", "1", left, "2", "d", "a");
       assert.match(frames[2], /│\s+\* › project-demo \[Project\].*│/);
       assert.match(frames[3], /│.*│\s+\* › project-demo \[Project\]/);
@@ -380,7 +385,7 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
       assert.equal(frames[6], frames[1]);
       assert.match(frames[7], /› dual-blocked \[Global\]/);
       assert.doesNotMatch(frames[7], /Upstream:|Preference:|1 Resident/);
-      assert.match(frames[7], /2 On Demand\s+3 Manual\s+D Default/);
+      assert.match(frames[7], /2 On Demand\s+3 Manual Only\s+D Default/);
       assert.match(frames[8], /│\s+\* › dual-blocked \[Global\].*│/);
       assert.equal(frames[9], frames[7]);
       assert.match(frames[10], /Auto-save: ON.*Changes: 0/);
@@ -497,9 +502,9 @@ test("Pi: registered skills, prompt visibility and native invocation", async t =
     await session.reload();
     const preference = readFileSync(config, "utf8");
     const [main, record, backToMain] = await open("r", esc);
-    assert.match(main, /Resident \(4\).*On Demand \(0\).*Manual \(3\)/);
+    assert.match(main, /Resident \(4\).*On Demand \(0\).*Manual Only \(3\)/);
     assert.match(main, /│.*│\s+\* › enabled-demo \[Global\]/);
-    assert.match(main, /Accept All\? \[B\].*On Demand → Manual \(1\)\n› enabled-demo \[Global\]/);
+    assert.match(main, /Accept All\? \[B\].*On Demand → Manual Only \(1\)\n› enabled-demo \[Global\]/);
     assert.doesNotMatch(main, /Upstream:|Preference:|! Restore/);
     assert.doesNotMatch(record, /enabled-demo/);
     assert.equal(backToMain, main);

@@ -40,13 +40,14 @@ test("CLI help and syntax errors never open a manager or run a prefix of a comma
   for (const option of ["help", "--help", "-h"]) {
     const { status, output } = managerCommand(option, open);
     assert.equal(status, 0);
-    assert.match(output, /skill-manager list .*--conflicts/);
-    assert.match(output, /skill-manager apply .*--default/);
+    assert.match(output, /skill-manager list .*--manual-only.*--conflicts/);
+    assert.match(output, /skill-manager apply .*--manual-only NAME.*--default/);
     assert.match(output, /skill-manager accept .*--all/);
   }
-  for (const input of ["", "remove alpha", "list --resident --manual", "list --hidden", "list --default", "apply",
-    "apply alpha", "apply --manual alpha\u00a0beta", "apply --manual", "apply --manual --default alpha", "apply --manual alpha --hide beta",
-    "apply --resident alpha --manual alpha", "accept", "accept --all alpha", "accept --manual", "accept --all --all"]) {
+  for (const input of ["", "remove alpha", "list --resident --manual-only", "list --hidden", "list --default", "apply",
+    "list --manual", "apply --manual alpha", "apply alpha", "apply --manual-only alpha\u00a0beta", "apply --manual-only",
+    "apply --manual-only --default alpha", "apply --manual-only alpha --hide beta", "apply --resident alpha --manual-only alpha",
+    "accept", "accept --all alpha", "accept --manual-only", "accept --all --all"]) {
     const { status, output } = managerCommand(input, open);
     assert.equal(status, 2, input);
     assert.ok(JSON.parse(output).error, input);
@@ -59,8 +60,8 @@ test("CLI list uses effective states, exact names, optional descriptions and no 
     ...target, upstream: "resident", effective: "resident", preference: null, baseline: null,
     conflict: false, editable: true, unloaded: false,
   })));
-  assert.deepEqual(run("list --manual --descriptions"), [{
-    ...native, upstream: "manual", effective: "manual", preference: null, baseline: null,
+  assert.deepEqual(run("list --manual-only --descriptions"), [{
+    ...native, upstream: "manual-only", effective: "manual-only", preference: null, baseline: null,
     conflict: false, editable: true, unloaded: false, description: "About native",
   }]);
   assert.deepEqual(run("list alpha --on-demand"), []);
@@ -72,10 +73,10 @@ test("CLI list uses effective states, exact names, optional descriptions and no 
   } }));
   const before = readFileSync(file, "utf8");
   assert.deepEqual(run("list --conflicts"), [{
-    ...native, upstream: "manual", effective: "manual", preference: "on-demand", baseline: "resident",
+    ...native, upstream: "manual-only", effective: "manual-only", preference: "on-demand", baseline: "resident",
     conflict: true, editable: true, unloaded: false,
   }]);
-  assert.deepEqual(run("list --manual"), run("list --conflicts"));
+  assert.deepEqual(run("list --manual-only"), run("list --conflicts"));
   assert.equal(run("list --on-demand")[0].preference, "hidden");
   assert.equal(readFileSync(file, "utf8"), before);
 });
@@ -87,30 +88,46 @@ test("CLI refuses ambiguous, read-only, missing and illegal targets without writ
   const readOnly = run("list --read-only --descriptions");
   assert.deepEqual(readOnly.map((row: { name: string }) => row.name), ["alpha", "gone", "temp", "unknown"]);
   assert.deepEqual(readOnly[1], {
-    name: "gone", scope: "project", upstream: null, effective: null, preference: "manual", baseline: "resident",
+    name: "gone", scope: "project", upstream: null, effective: null, preference: "manual-only", baseline: "resident",
     conflict: false, editable: false, unloaded: true, description: null,
   });
   assert.equal(readOnly[2].effective, "resident");
   assert.equal(readOnly[3].effective, null);
   const before = projectPreferences(agent, cwd).entries;
-  assert.deepEqual(run("apply --manual beta alpha gone temp unknown missing --resident native", 1), {
+  assert.deepEqual(run("apply --manual-only beta alpha gone temp unknown missing --resident native", 1), {
     ...empty, rejected: [
       { name: "alpha", reason: "Ambiguous scope" }, { name: "gone", reason: "Read-only skill" },
       { name: "temp", reason: "Read-only skill" }, { name: "unknown", reason: "Read-only skill" },
-      { name: "missing", reason: "Unknown skill" }, { name: "native", reason: "Upstream Manual skills cannot be Resident" },
+      { name: "missing", reason: "Unknown skill" }, { name: "native", reason: "Skills marked Manual Only upstream cannot be Resident" },
     ],
   });
   assert.equal(existsSync(file), false);
   assert.deepEqual(projectPreferences(agent, cwd).entries, before);
 });
 
-test("CLI apply deduplicates, clears exceptions and grants only explicit On Demand for native Manual", t => {
+test("CLI uses manual-only for discovery states but preserves manual in stored preferences", t => {
+  const { run, file } = setup(t);
+  run("apply --manual-only alpha --on-demand native");
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).discovery, {
+    alpha: { baseline: "resident", state: "manual" },
+    native: { baseline: "manual", state: "on-demand" },
+  });
+  assert.deepEqual(run("list alpha native"), [
+    { ...alpha, upstream: "resident", effective: "manual-only", preference: "manual-only", baseline: "resident",
+      conflict: false, editable: true, unloaded: false },
+    { ...native, upstream: "manual-only", effective: "on-demand", preference: "on-demand", baseline: "manual-only",
+      conflict: false, editable: true, unloaded: false },
+  ]);
+  assert.deepEqual(run("list --manual-only"), run("list alpha"));
+});
+
+test("CLI apply deduplicates, clears exceptions and grants only explicit On Demand for native Manual Only", t => {
   const { run, open } = setup(t);
-  assert.deepEqual(run("apply --on-demand native alpha alpha --manual beta"), { ...empty, applied: [native, alpha, beta] });
-  assert.deepEqual(run("apply --on-demand native alpha --manual beta"), { ...empty, unchanged: [native, alpha, beta] });
+  assert.deepEqual(run("apply --on-demand native alpha alpha --manual-only beta"), { ...empty, applied: [native, alpha, beta] });
+  assert.deepEqual(run("apply --on-demand native alpha --manual-only beta"), { ...empty, unchanged: [native, alpha, beta] });
   const manager = open();
   assert.deepEqual(manager.rows.slice(0, 3).map(row => manager.policy(row).effective), ["manual", "on-demand", "on-demand"]);
-  assert.deepEqual(run("apply --resident alpha --default beta --manual native"), { ...empty, applied: [alpha, beta, native] });
+  assert.deepEqual(run("apply --resident alpha --default beta --manual-only native"), { ...empty, applied: [alpha, beta, native] });
   assert.deepEqual(run("apply --default alpha beta native"), { ...empty, unchanged: [alpha, beta, native] });
   assert.deepEqual(run("list --resident alpha beta"), run("list alpha beta"));
 });
@@ -133,18 +150,18 @@ test("CLI accepts unresolved names only; bulk acceptance skips individual grants
 test("CLI reports actual partial saves, safe retry and unreadable configuration", t => {
   const { run, file, agent } = setup(t);
   mkdirSync(`${file}.lock`, { recursive: true });
-  const failed = run("apply --manual alpha beta", 1);
+  const failed = run("apply --manual-only alpha beta", 1);
   assert.deepEqual(failed.applied, [beta]);
   assert.equal(failed.rejected.length, 1);
   assert.equal(failed.rejected[0].name, "alpha");
   assert.match(failed.rejected[0].reason, /busy/);
   assert.equal(existsSync(file), false);
   rmSync(`${file}.lock`, { recursive: true });
-  assert.deepEqual(run("apply --manual alpha beta"), { ...empty, applied: [alpha], unchanged: [beta] });
+  assert.deepEqual(run("apply --manual-only alpha beta"), { ...empty, applied: [alpha], unchanged: [beta] });
   write(file, "{");
   assert.match(run("apply --default beta", 1).error, /Cannot read/);
   assert.equal(readFileSync(file, "utf8"), "{");
   rmSync(file);
   assert.equal(globalPreferences(agent).entries.size, 0);
-  assert.equal(run("list beta")[0].effective, "manual");
+  assert.equal(run("list beta")[0].effective, "manual-only");
 });
