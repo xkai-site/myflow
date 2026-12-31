@@ -71,7 +71,9 @@ Accept All? [B]   On Demand → Manual Only (2)
 
 ### `skill-manager` CLI
 
-CLI 和 `/skill-manager` 共用管理器。先安装插件并启用 Visibility。`pi install` 不修改你的 Shell PATH；在 MyFlow 根目录执行以下命令即可在当前 Shell 使用（Windows 用 Git Bash）：
+CLI 和 `/skill-manager` 共用管理器。启用 Visibility 后，Pi 会在默认提示词的 Bash 使用规则中提示 Agent：管理 Skill 发现状态时先运行 `skill-manager --help`，只在用户要求时修改。未向 Agent 提供 Bash 时不显示这条提示。完整帮助按需读取，包含状态对照、命令组合、JSON 示例和退出码。
+
+Pi 会话启动时将插件的 `bin` 目录追加到进程 PATH，不覆盖已有命令，退出或重载时仅移除自己添加的目录。Pi 的 Bash 工具可直接运行 `skill-manager --help`，无需知道插件路径。外部终端的 PATH 不变；如需在外部使用，可在 MyFlow 根目录执行（Windows 用 Git Bash）：
 
 ```sh
 export PATH="$PWD/work/scripts/pi/pi-skill-tools/bin:$PATH"
@@ -84,6 +86,8 @@ skill-manager list --conflicts
 skill-manager accept deploy
 skill-manager accept --all
 ```
+
+例如，将所有 Manual Only 项移到 On Demand：先执行 `skill-manager list --manual-only`，核对作用域和授权范围。若返回 `[]` 则结束；若返回 `alpha`、`beta`，执行 `skill-manager apply --on-demand alpha beta`，再用 `skill-manager list alpha beta` 确认每项的 `effective`。各次调用不是一个事务。自动化时将 JSON 中的每个 `name` 作为独立参数传入，不将输出拼成 Shell 脚本。
 
 包装脚本在当前工作目录启动一个离线、无会话的 Pi 进程，使用该进程的注册表，不读取管道输入。也可直接使用 Pi 的 print 参数，例如 `pi -p --offline --no-session --skill-manager="list --conflicts"`。直接调用时不要附加提示词或管道输入。CLI 不消费 TUI 的冲突提醒。
 
@@ -120,7 +124,7 @@ skill-manager accept --all
 | 已删除 | 迁移方式 |
 | --- | --- |
 | `/skill-visibility` 双栏界面 | 改用 `/skill-manager`。普通 Skill 原 `Hide` 对应 `2` On Demand，原 `Show` 对应 `1` Resident。`D` 清除例外，恢复跟随上游。 |
-| `skill-visibility list/apply`、`pi -p --skill-visibility` | 改用 `skill-manager list/apply` 或 `pi -p --skill-manager`。普通 Skill 的 `--hide` 改用 `--on-demand`，`--restore` 改用 `--default`。新 JSON 契约见上文，不再自动注入 PATH。 |
+| `skill-visibility list/apply`、`pi -p --skill-visibility` | 改用 `skill-manager list/apply` 或 `pi -p --skill-manager`。普通 Skill 的 `--hide` 改用 `--on-demand`，`--restore` 改用 `--default`。新 JSON 契约见上文。Pi 内可直接运行 `skill-manager --help`。 |
 | `visibilityApi().list/apply` 和旧源码导入 | 不再提供旧 API 或对应的公共编程接口。依赖它的自动化需先停用或改造；不要把 `skill_select` 当成完整注册表或管理接口。 |
 
 新界面记忆各栏焦点，移动时临时跟随当前项，不覆盖目标栏的浏览位置。`C` 统计自打开界面以来的净变化，撤回已保存的修改时，在撤回操作保存前仍会列出。`S` 后按 `Enter` 确认，`Esc` 返回。退出确认页按 `D` 只丢弃待保存项。重新开启自动保存时若有待保存项，需先确认。
