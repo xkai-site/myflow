@@ -2,10 +2,12 @@
 
 ## [Unreleased]
 
+## [0.5.0]
+
 ### Added
 
 - `/skill-manager` 统一管理全局和项目 Skill 的 Resident、On Demand、Manual Only（仅手动调用）状态，可恢复上游默认值。原生仅手动调用的 Skill 可明确授权检索，但不能常驻。
-- 新增 `skill-manager list/apply/accept` 和 Pi print 参数 `--skill-manager`，可按状态查询、批量设置偏好或接受剩余冲突。和 TUI 共用管理器。Manual Only 对应 `--manual-only` 和 JSON 值 `manual-only`，配置仍用 `manual`。JSON 结果区分已保存、未变化和失败的项。
+- 可通过 `skill-manager list/apply/accept` 或 `pi -p --skill-manager` 查询状态、批量修改偏好或处理冲突。JSON 结果区分已保存、未变化和失败的项。
 - 已选 On Demand 的普通 Skill 更新为仅手动时，先按上游转为 Manual Only，保留原偏好。每轮冲突只提醒一次。在 `/skill-manager` 按 `Enter` 逐项接受、`Y` 逐项恢复检索，或按 `B` 接受所有剩余项。
 
 ### Changed
@@ -13,9 +15,12 @@
 - 管理器以所在栏表示当前状态，`*` 只标记与原栏不同的项，移回即清除。配置是否保存以审核页为准。
 - `skill_select` 在匹配前应用发现偏好。旧版隐藏名单继续生效，不授予原生仅手动 Skill 检索权限。
 
-### Removed
+### Breaking Changes
 
-- **破坏性变更**：删除 `/skill-visibility`、`skill-visibility list/apply`、`--skill-visibility`、PATH 注入和 `visibilityApi().list/apply`。请改用 `/skill-manager` 或新 CLI。普通 Skill 的 `--hide` 对应 `--on-demand`，`--restore` 对应 `--default`。JSON 输出不兼容旧版，不提供公共管理 API。
+- `/skill-visibility` 改为 `/skill-manager`。旧配置无需迁移。
+- `skill-visibility` 和 `--skill-visibility` 已移除。改用 `skill-manager` 和 `--skill-manager`。插件不再修改 PATH，请自行添加插件的 `bin` 目录或使用 Pi 参数。
+- 普通 Skill 的 `--hide` 改为 `--on-demand`，`--restore` 改为 `--default`。脚本需按新版 JSON 读取结果。Manual Only 对应 `--manual-only` 和 JSON 值 `manual-only`，配置仍用 `manual`。
+- 已移除 `visibilityApi().list/apply`。依赖该接口的自动化请改用 CLI。
 
 ### Fixed
 
