@@ -2,9 +2,7 @@ import "./fixtures/isolate-keyring.cjs";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
+import nodemailer from "nodemailer";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const mail = async (name) => import(pathToFileURL(path.join(root, "src", name)).href);
@@ -74,19 +72,19 @@ try {
 
   const message = { from: "sender@qq.com", to: "a@example.org", subject: "test", text: "plain" };
   // Exercise the default Nodemailer adapter too, without creating a socket or reading the real vault.
-  const nodemailer = require("nodemailer");
+  const signal = new AbortController().signal;
   const previousCreateTransport = nodemailer.createTransport;
   let defaultOptions, defaultClosed = 0;
   nodemailer.createTransport = (transportOptions) => {
     defaultOptions = transportOptions;
     return { async sendMail(payload) {
-      assert.deepEqual(payload, message);
+      assert.deepEqual(payload, { ...message, signal });
       return { accepted: [payload.to], rejected: [] };
     }, close() { defaultClosed++; } };
   };
   try {
     const defaultSender = createQqSmtpSender(options, { credentials, lookup: smtpLookup });
-    await defaultSender.send(message, new AbortController().signal);
+    await defaultSender.send(message, signal);
     assert.equal(defaultOptions.auth.user, "sender@qq.com");
     assert.equal(defaultOptions.auth.pass, "test-auth-value");
     assert.equal(defaultOptions.host, "203.0.113.10");

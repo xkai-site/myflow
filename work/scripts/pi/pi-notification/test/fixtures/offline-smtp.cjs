@@ -4,7 +4,7 @@ const { appendFileSync, readFileSync } = require("node:fs");
 const Module = require("node:module");
 const dns = require("node:dns/promises");
 const os = require("node:os");
-const mail = require("nodemailer");
+const mail = require("./nodemailer.mjs").default;
 
 // Don't load the actual native module, and use the same isolated account as the parent.
 const id = require.resolve("@napi-rs/keyring");
