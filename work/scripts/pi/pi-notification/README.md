@@ -18,9 +18,9 @@ pi install git:github.com/xkai-site/pi-notification
 pi update git:github.com/xkai-site/pi-notification
 ```
 
-**固定版本**：改用 `pi install git:github.com/xkai-site/pi-notification@v0.2.10`。可从[标签列表](https://github.com/xkai-site/pi-notification/tags)选择其他版本，按该标签下的 README 操作。固定后不会跟随新版本。
+**固定版本**：改用 `pi install git:github.com/xkai-site/pi-notification@v0.3.0`。可从[标签列表](https://github.com/xkai-site/pi-notification/tags)选择其他版本，按该标签下的 README 操作。固定后不会跟随新版本。
 
-**邮箱配置注意**：[v0.2.10](https://github.com/xkai-site/pi-notification/tree/v0.2.10) 不支持下文的多邮箱账号、163 邮箱和自定义 SMTP。使用该版时，请按标签下的 QQ 邮箱说明配置凭据。
+**从 [v0.2.10](https://github.com/xkai-site/pi-notification/tree/v0.2.10) 升级**：首次加载前请[核对原 QQ 发件地址](#凭据属于授权目标不属于渠道-id)，旧授权码只绑定一个账号。除内置 `email` 外，邮箱渠道需明确选择服务商。旧对话若只记录了邮箱开启开关，请在 `/notify` 中核对账号后重新开启一次；明确关闭的选择仍然有效。
 
 **本地开发**：在插件源码目录运行 `npm ci --omit=dev --legacy-peer-deps --ignore-scripts`，再用 `pi -e ./extensions/index.ts` 临时加载，或用 `pi install .` 持续引用该目录。不要同时加载 Git 包。
 

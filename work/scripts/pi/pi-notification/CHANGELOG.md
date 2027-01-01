@@ -4,26 +4,32 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0]
+
 ### New Features
 
-- `/notify` 支持添加多个邮箱账号、分别连接和测试，并按渠道 ID 独立路由。除 QQ 邮箱外，可选 163 邮箱或自定义 SMTP（TLS / 强制 STARTTLS）。
+- Add, connect and test multiple mailboxes in `/notify`. Route each rule to the accounts you choose by channel ID. Alongside QQ Mail, you can now use 163 Mail or a custom SMTP server with TLS or mandatory STARTTLS.
+
+### Breaking Changes
+
+- **Check your QQ sender before upgrading.** The existing authorization code stays in place and binds to one QQ sender. The built-in `email` address takes priority, even when disabled, then the first configured QQ address. If neither exists, the first account to use or save the legacy code claims it. Authorize other accounts separately.
+- Only the built-in `email` channel defaults to QQ. For other mail channels, select a provider in `/notify` or set `options.transport` explicitly, then enable the channel. Remove unsupported options and use one plain address per recipient entry; all mail channels now validate these settings before sending.
+- Older sessions that explicitly enabled email without recording the account keep that mailbox off until you verify and re-enable it in `/notify`. Explicitly disabled channels stay off. Sessions that inherited the default still follow it for the same account.
 
 ### Security
 
+- System credentials, Linux credential files and environment overrides are scoped to the SMTP account. Changing the sender, server, connection security or login does not transfer credentials or permission to send. Re-enable the mailbox after verifying the new account.
+- Resuming a session or reloading settings no longer reopens disabled channels when IDs contain `secret`, channel types conflict or snapshots are damaged. Unsafe channels stay off. If the session cannot be recovered safely, notifications stop for that session. Check `/notify` → `Ctrl+O` for details.
+- Disabling or replacing a channel or revoking full-content access cancels affected deliveries. Restoring the settings does not replay those messages.
 - Updated Nodemailer to 11.4.1 to fix SMTP reply handling and address parsing vulnerabilities. Cancelling a send now closes the active SMTP connection without retrying a message whose delivery is uncertain.
-- 修复恢复会话或重读配置时，渠道名称含 `secret`、同名渠道类型冲突或快照异常可能使已关闭的邮箱重新发送的问题。局部异常隔离到对应渠道，无法安全恢复时关闭本对话通知，并在状态与诊断中说明原因。
-- 对话中的邮箱开启确认绑定到实际授权目标。恢复会话或重读配置不会把旧确认转给新账号。旧会话若只有邮箱开启开关、未记录目标，请核对后重新开启一次；明确关闭的选择继续有效。
-- 系统凭据库、启动环境注入和 Linux 本机文件按授权目标隔离。旧 QQ 凭据原地保留并绑定一个 QQ 发件账号；使用多个 QQ 地址的用户请先核对原地址，其他账号需分别授权。更换服务器、认证用户或发件地址不转移旧凭据。
 
 ### Fixed
 
-- 多个 Pi 进程同时保存或恢复通知默认设置时，不再悄悄覆盖彼此的更改；写入冲突会提示稍后重试。
-- 会话中的提醒规则损坏时，仍可关闭通知总开关。异常规则继续隔离，原因可在状态与诊断中查看。
-- 修复输出达到上限后中止时，提醒等级、费用采样和设置状态不一致的问题。
-- 所有邮箱渠道都在配置和启用时检查地址及传输配置，不再到发送时才发现自定义渠道包含非法收件人。只有内置邮箱默认使用 QQ；更改授权目标后需重新开启。
-- 单独保存邮箱时，不再把其他尚未保存的账号写入统一路由。
-- Webhook 所需的环境变量在当前进程恢复后，重读配置即可重新投递，不重置正常渠道的熔断状态。
-- 切换简要/完整或修改其他渠道不再重置未变渠道的熔断状态。关闭或更换渠道、撤销全文许可后，旧请求不会因恢复设置而重新发送。
+- Concurrent saves and resets of notification defaults now report a conflict instead of silently overwriting another Pi instance's changes.
+- Saving one mailbox no longer adds other unsaved accounts to the shared routing list.
+- You can still turn off notifications when a session rule is invalid. Diagnostics identify the affected rule.
+- Notification severity, cost sampling and the settings display now agree when a run is aborted after hitting the output limit.
+- Reloading settings restores Webhook delivery once the required environment variable is available in the running process. Editing another channel or switching between brief and full content no longer resets failure protection for unchanged channels.
 
 ## [0.2.10]
 
