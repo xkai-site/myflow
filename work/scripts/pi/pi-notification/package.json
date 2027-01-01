@@ -47,11 +47,10 @@
   "dependencies": {
     "@napi-rs/keyring": "^2.1.0",
     "marked": "^18.2.1",
-    "nodemailer": "^7.0.13",
+    "nodemailer": "^11.4.1",
     "undici": "8.12.4"
   },
   "devDependencies": {
-    "@earendil-works/pi-tui": "1.11.0",
-    "@types/nodemailer": "^7.0.12"
+    "@earendil-works/pi-tui": "1.11.0"
   }
 }

@@ -28,7 +28,7 @@ const lookup = dns.lookup;
 dns.lookup = (host, options) => host === "smtp.qq.com" ? Promise.resolve([{ address: "203.0.113.10", family: 4 }]) : lookup(host, options);
 Module.syncBuiltinESMExports();
 
-require("nodemailer").createTransport = (options) => {
+require("./nodemailer.mjs").default.createTransport = (options) => {
   assert.equal(options.auth.user, "sender@qq.com");
   assert.equal(options.auth.pass, process.env.PI_NOTIFY_QQ_SMTP_AUTH_CODE);
   assert.ok(options.auth.pass);

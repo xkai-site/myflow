@@ -488,7 +488,7 @@ npm ci --legacy-peer-deps --ignore-scripts
 npm run test:api          # 消息 API 专项（全部用例）
 npm run test:unit         # 配置、状态、渠道及 SDK 定位等轻量测试
 npm run test:unit:serial  # 同一组轻量测试，每次只运行一个文件
-npm run test:integration  # UI、真实 SDK 生命周期和真实 CLI
+npm run test:integration  # UI、真实 SDK 生命周期、真实 CLI 和回环 SMTP
 npm test                  # 轻量组通过后再运行集成组
 ```
 
@@ -511,6 +511,7 @@ CLI 冒烟不允许设置 `PI_SKIP_CLI`，设置后直接报错。旧环境变�
 | `test:webhook` / `test:api` / `test:email` | 签名、消息序列、回环 HTTP 与模拟邮件 |
 | `test:sdk-path` | 临时多安装布局：确认不串用其他安装的 SDK/CLI |
 | 轻量组中的 `test/delivery-process.test.ts` | 真实子进程验证代理失败后不直连、回环白名单、取消、HTTP 重试分类与尝试次数；模拟 SMTP 验证原始地址列表校验、重试跳过已接受的收件人及回执丢失时不重发 |
+| `node --test test/smtp.integration.mjs` | 真实 Nodemailer 连接回环 SMTP，使用虚拟凭据和仅限该测试进程信任的自签名证书，验证 TLS、强制 STARTTLS、回执、超时与取消 |
 | `test:ui` | 使用真实 Pi TUI `Input` 和 `SelectList` 验证键盘操作、焦点与布局 |
 | `test:host` | 使用真实 SDK 验证 `/notify` 自定义界面接线、会话钩子及独立 Usage Entry 对运行/会话成本的影响 |
 | `test:cli` | 使用真实 CLI 验证插件加载、命令派发、`--no-notify` 静默及 print/JSON 输出 |

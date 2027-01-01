@@ -73,7 +73,7 @@ function smtpFailure(code: string): Error & { code: string } {
 }
 
 export interface SmtpTransportLike {
-  sendMail(message: MailMessage): Promise<{ accepted?: unknown[]; rejected?: unknown[] }>;
+  sendMail(message: MailMessage & { signal: AbortSignal }): Promise<{ accepted?: unknown[]; rejected?: unknown[] }>;
   close?(): void;
 }
 export type SmtpTransportFactory = (options: SMTPTransport.Options) => SmtpTransportLike;
@@ -139,7 +139,8 @@ export function createSmtpSender(
         if (signal.aborted) onAbort?.();
         if (signal.aborted) throw new Error(abortCode(signal));
         awaitingReceipt = true;
-        const info = await Promise.race([transport.sendMail(message), aborted]);
+        // Non-pooled transport.close() alone does not stop an in-flight SMTP connection.
+        const info = await Promise.race([transport.sendMail({ ...message, signal }), aborted]);
         const accepted = Array.isArray(info.accepted) && info.accepted.length > 0;
         const rejected = Array.isArray(info.rejected) && info.rejected.length > 0;
         if (accepted === rejected) throw smtpFailure("SMTP_RECEIPT_UNKNOWN");

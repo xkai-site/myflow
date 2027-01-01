@@ -354,7 +354,7 @@ for (const account of [
   const root = fileURLToPath(new URL("..", import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), "pi-notify-production-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const path of ["package.json", "src", "test/fixtures/offline-smtp.cjs", "test/fixtures/loopback-delivery.cjs"]) {
+  for (const path of ["package.json", "src", "test/fixtures/offline-smtp.cjs", "test/fixtures/nodemailer.mjs", "test/fixtures/loopback-delivery.cjs"]) {
     cpSync(join(root, path), join(dir, path), { recursive: true });
   }
   // 复刻 npm ci --omit=dev --legacy-peer-deps 的依赖树，不要求 CI npm 缓存已预热。
