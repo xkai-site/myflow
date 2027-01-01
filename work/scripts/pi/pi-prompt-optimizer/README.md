@@ -1,10 +1,29 @@
 # pi-prompt-optimizer
 
+[Part of Myflow](https://github.com/xkai-site/myflow) · [反馈问题](https://github.com/xkai-site/myflow/issues) · [提交 PR](https://github.com/xkai-site/myflow/pulls)
+
 在 Pi 原生输入框中优化一条文字草稿。优化模型会参考当前分支的近期对话，理解「第二种方案」等指代。优化请求独立于主会话，默认只回填，不发送；也可以在优化中提前指定完成后的投递方式。
 
-## 使用
+## 安装
 
-仅支持 Pi TUI。Pi 1.11.0 是兼容性回归基线，不是精确版本限制。使用本地源码时，进入本目录运行 `npm ci --legacy-peer-deps --ignore-scripts` 安装依赖，再用 `pi -e .` 临时加载，或用 `pi install "$PWD"` 安装本地包后重新加载 Pi。Pi SDK 由宿主提供。
+仅支持 Pi TUI。Pi 1.11.0 是兼容性回归基线，不是精确版本限制。Pi SDK 由宿主提供。
+
+**npm 上的 `pi-prompt-optimizer` 是另一个项目。** 请使用 Myflow 的[官方 Git Package](https://github.com/xkai-site/pi-prompt-optimizer)。分发仓库的 `main` 是最近一次发布，Myflow 的 `main` 可能包含未发布的改动。
+
+```sh
+# 首次安装
+pi install git:github.com/xkai-site/pi-prompt-optimizer
+# 以后只更新此插件
+pi update git:github.com/xkai-site/pi-prompt-optimizer
+```
+
+**固定版本**：改用 `pi install git:github.com/xkai-site/pi-prompt-optimizer@v0.3.0`。可从[标签列表](https://github.com/xkai-site/pi-prompt-optimizer/tags)选择其他版本，按该标签下的 README 操作。固定后不会跟随新版本。
+
+**本地开发**：在插件源码目录运行 `npm ci --legacy-peer-deps --ignore-scripts`，再用 `pi -e .` 临时加载，或用 `pi install .` 持续引用该目录。不要同时加载 Git 包。
+
+安装或更新后重启 Pi 或执行 `/reload`。
+
+## 使用
 
 | 操作 | 效果 |
 | --- | --- |
