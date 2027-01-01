@@ -1,6 +1,6 @@
 # myflow
 
-个人 AI 工作流、独立工具与 Pi 插件集合。本仓库用于集中存放与导航。
+Myflow 集中维护个人 AI 工作流、独立工具与 Pi 插件。请在本仓库[反馈问题](https://github.com/xkai-site/myflow/issues)或[提交 PR](https://github.com/xkai-site/myflow/pulls)，并注明产品及版本。
 
 ## 独立工具
 
@@ -15,9 +15,20 @@
 - [pi-prompt-optimizer](work/scripts/pi/pi-prompt-optimizer/README.md)
 - [pi-skill-tools](work/scripts/pi/pi-skill-tools/README.md)
 
-本机继续使用各插件 README 中的加载方式。远程机器从同名公开 Git 仓库安装已发布版本；安装、更新、版本固定及维护者的 CI/CD 操作见[插件 Git 分发指南](wiki/tech/pi-plugin-release.md)。
+上面的链接指向开发版文档。安装正式版请使用各插件 README 中的官方 Git Package，无需克隆 Myflow。同名分发仓库的 `main` 对应最近一次发布；使用固定版本时请查阅对应标签下的 README。发布与验收流程见[插件 Git 分发指南](wiki/tech/pi-plugin-release.md)。
 
 新增插件沿用同一机制完成注册、测试、版本管理和发布。Agent 使用项目 Skill [MyFlow 插件接入与发布](.agents/skills/myflow-plugin-release/SKILL.md)；在已信任的 MyFlow 项目中也可通过 `/skill:myflow-plugin-release` 调用。
+
+## Product conventions
+
+Myflow is a monorepo. Products share engineering and distribution infrastructure, but each owns its features, versions, documentation and release schedule. Keep existing product names and link back to this repository with “Part of Myflow”.
+
+- **Product sources.** The product directory is the single source of truth for code and public docs. On Myflow `main`, flag changes not yet released. Point users to the docs for their release, not a separately maintained copy. Personal research and historical reports are not product documentation.
+- **Public documentation.** English is authoritative. Use `README.md` for English and `README.zh-CN.md` for the official Chinese translation. Link each to the other. Translations may lag briefly, but keep installation, configuration, security and migration guidance accurate in both.
+- **Runtime text.** Write built-in user-facing messages in English. Preserve user input, Unicode support and existing language behavior. Keep business identifiers and machine contracts (commands, config keys, JSON fields and error codes) independent of wording. Map stable IDs to display text within the product when needed.
+- **Behavioral text.** Review agent prompts and tool descriptions separately: rewording them can change model behavior.
+
+Each product can migrate incrementally. Prefer English for new public docs, user-facing changelog entries and public module comments. Preserve historical entries; no bulk rewrite is required.
 
 ## 维护资料
 

@@ -1,5 +1,7 @@
 # pi-notification
 
+[Part of Myflow](https://github.com/xkai-site/myflow) · [反馈问题](https://github.com/xkai-site/myflow/issues) · [提交 PR](https://github.com/xkai-site/myflow/pulls)
+
 Pi 通知扩展，以 **Pi 1.11.0** 为兼容基线。
 
 - **人类通知**：运行结束、工具失败、压缩失败或等待输入时，发送本机、Webhook 或邮件提醒。
@@ -7,26 +9,22 @@ Pi 通知扩展，以 **Pi 1.11.0** 为兼容基线。
 
 ## 安装与快速上手
 
-远程机器使用 Pi 原生 Git 包，首次安装和后续更新分别执行：
+**正式版**：使用[官方 Git Package](https://github.com/xkai-site/pi-notification)。分发仓库的 `main` 是最近一次发布，Myflow 的 `main` 可能包含[未发布的改动](CHANGELOG.md#unreleased)。
 
 ```sh
+# 首次安装
 pi install git:github.com/xkai-site/pi-notification
+# 以后只更新此插件
 pi update git:github.com/xkai-site/pi-notification
 ```
 
-安装或更新后重启 Pi 或执行 `/reload`。开发机可改用以下本地方式，不要同时加载两份。
+**固定版本**：改用 `pi install git:github.com/xkai-site/pi-notification@v0.2.10`。可从[标签列表](https://github.com/xkai-site/pi-notification/tags)选择其他版本，按该标签下的 README 操作。固定后不会跟随新版本。
 
-在本插件目录执行 PowerShell：
+**邮箱配置注意**：[v0.2.10](https://github.com/xkai-site/pi-notification/tree/v0.2.10) 不支持下文的多邮箱账号、163 邮箱和自定义 SMTP。使用该版时，请按标签下的 QQ 邮箱说明配置凭据。
 
-```powershell
-npm ci --omit=dev --legacy-peer-deps --ignore-scripts
-pi install .
+**本地开发**：在插件源码目录运行 `npm ci --omit=dev --legacy-peer-deps --ignore-scripts`，再用 `pi -e ./extensions/index.ts` 临时加载，或用 `pi install .` 持续引用该目录。不要同时加载 Git 包。
 
-# 或只在本次运行加载
-pi -e ./extensions/index.ts
-```
-
-项目级扩展需要项目已被信任。装好后默认只用本机提醒：执行完成和执行失败会提醒，等待输入默认关闭。
+安装或更新后重启 Pi 或执行 `/reload`。项目级扩展需要项目已被信任。装好后默认只用本机提醒：执行完成和执行失败会提醒，等待输入默认关闭。
 
 打开 `/notify` 进入通知设置。首页显示有效状态，并可直接操作：
 

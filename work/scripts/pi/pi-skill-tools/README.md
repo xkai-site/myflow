@@ -1,5 +1,7 @@
 # pi-skill-tools
 
+[Part of Myflow](https://github.com/xkai-site/myflow) · [反馈问题](https://github.com/xkai-site/myflow/issues) · [提交 PR](https://github.com/xkai-site/myflow/pulls)
+
 用 `/skill-manager` 选择 Skill 何时进入 Agent 上下文。Management 管理偏好和冲突，Visibility 过滤系统提示词，Retrieval 提供 `skill_select` 检索，Feedback 在本地 Session 中记录检索和读取。四个扩展可以独立启停。
 
 | 发现状态 | 系统提示词 | `skill_select` | `/skill:name` |
@@ -14,19 +16,26 @@
 
 使用 Pi 1.8.0 或更新版本。运行时依赖由 Pi 提供，无需在插件目录安装 npm 包。若已使用其他注册 `skill_select` 的扩展，先停用其工具入口，避免重名。
 
-在 MyFlow 根目录执行：
+**正式版**：使用[官方 Git Package](https://github.com/xkai-site/pi-skill-tools)。分发仓库的 `main` 是最近一次发布，Myflow 的 `main` 可能包含未发布的改动。
 
 ```sh
-pi install ./work/scripts/pi/pi-skill-tools
+# 首次安装
+pi install git:github.com/xkai-site/pi-skill-tools
+# 以后只更新此插件
+pi update git:github.com/xkai-site/pi-skill-tools
 ```
 
-默认启用全部四个入口。可以用 `pi config` 分别开关，也可以在 `settings.json` 的 `packages` 中指定扩展。安装、改变扩展选择或增删 Skill 后，重启 Pi 或执行 `/reload`。
+**固定版本**：改用 `pi install git:github.com/xkai-site/pi-skill-tools@v0.6.0`。可从[标签列表](https://github.com/xkai-site/pi-skill-tools/tags)选择其他版本，按该标签下的 README 操作。固定后不会跟随新版本。
+
+**本地开发**：在插件源码目录执行 `pi install .`。Pi 直接引用该目录，请保留路径，不要同时加载 Git 包。
+
+默认启用全部四个入口。可以用 `pi config` 分别开关，也可以在 `settings.json` 的 `packages` 中指定扩展。安装或更新插件、改变扩展选择或增删 Skill 后，重启 Pi 或执行 `/reload`。
 
 **从 0.5.0 升级**：未限制扩展的包条目无需更改。如果原来用 `packages[].extensions` 显式列出旧入口，要继续使用 `/skill-manager`、冲突提醒或 CLI，请在原列表中加上 `extensions/management.ts`。不要删除 `extensions/visibility.ts`，除非你希望提示词遵循 Pi 原生规则。以下示例只关闭 Feedback（`source` 换成实际安装来源）：
 
 ```json
 {
-  "source": "/path/to/pi-skill-tools",
+  "source": "git:github.com/xkai-site/pi-skill-tools",
   "extensions": ["extensions/management.ts", "extensions/retrieval.ts", "extensions/visibility.ts"]
 }
 ```
@@ -71,10 +80,10 @@ Accept All? [B]   On Demand → Manual Only (2)
 
 ### `skill-manager` CLI
 
-CLI 和 `/skill-manager` 共用管理器。只需启用 Management，不依赖 Visibility 或 Retrieval。插件不修改 PATH，也不向 Agent 的提示词或工具列表添加管理入口。在 MyFlow 根目录执行以下命令即可在当前 Shell 使用（Windows 用 Git Bash）：
+CLI 和 `/skill-manager` 共用管理器。只需启用 Management，不依赖 Visibility 或 Retrieval。插件不修改 PATH，也不向 Agent 的提示词或工具列表添加管理入口。用 `pi list` 查看安装路径。将下面的 `/path/to/pi-skill-tools` 换成该目录的绝对路径，即可在当前 Shell 使用（Windows 用 Git Bash）：
 
 ```sh
-export PATH="$PWD/work/scripts/pi/pi-skill-tools/bin:$PATH"
+export PATH="/path/to/pi-skill-tools/bin:$PATH"
 skill-manager --help
 skill-manager list --on-demand
 skill-manager list correct deploy --descriptions

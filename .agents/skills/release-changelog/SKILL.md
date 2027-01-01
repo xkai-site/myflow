@@ -17,7 +17,7 @@ description: Use before releasing a Pi plugin under work/scripts/pi/ or when the
 
 ## 维护 Pi 插件的版本记录
 
-按[插件开发规范](../../../wiki/tech/pi-extension-development.md#维护-changelog)维护插件根目录的 `CHANGELOG.md`：
+按[仓库语言约定](../../../README.md#product-conventions)和[插件开发规范](../../../wiki/tech/pi-extension-development.md#维护-changelog)维护插件根目录的 `CHANGELOG.md`：
 
 - 日常变更写在 `[Unreleased]` 下，不补进旧版本。
 - 准备发布时，将本次交付的条目归到与 `package.json.version` 一致的版本下，保留空的 `[Unreleased]`。
@@ -34,9 +34,9 @@ description: Use before releasing a Pi plugin under work/scripts/pi/ or when the
 
 ### Added
 
-- 支持按插件名筛选更新记录。
+- Filter updates by plugin name.
 
 ### Fixed
 
-- 切换插件后，不再显示上一个插件的更新记录。
+- Switching plugins no longer shows updates for the previous plugin.
 ```

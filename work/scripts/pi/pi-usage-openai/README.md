@@ -1,23 +1,29 @@
 # pi-usage-openai
 
+[Part of Myflow](https://github.com/xkai-site/myflow) · [反馈问题](https://github.com/xkai-site/myflow/issues) · [提交 PR](https://github.com/xkai-site/myflow/pulls)
+
 使用 Pi 原生 `openai-codex` 订阅 OAuth 查询 ChatGPT / Codex 用量（`/usage-openai`），并管理独立后台额度预热（`/usage-openai-warmup`）。**查询用量是只读的，预热后台默认关闭。** 当前 Plus 账号可在确认自动充值关闭后明确授权自动预热。不查询 OpenAI Platform API 用量或账单，不注册模型、工具或登录流程。
 
 ## 安装
 
-要求 **Node.js 24.5.0 或更高版本**。**Pi 1.11.0 是兼容性回归基线，不是生产环境的精确版本要求。** 后台预热需要可定位 SDK 的 Pi npm 宿主，并通过下述运行时检查。只读的 `/usage-openai` 不经过后台兼容性门禁。远程机器可用 Pi 原生 Git Package 安装；以后用同一来源更新：
+要求 **Node.js 24.5.0 或更高版本**。**Pi 1.11.0 是兼容性回归基线，不是生产环境的精确版本要求。** 后台预热需要可定位 SDK 的 Pi npm 宿主，并通过下述运行时检查。只读的 `/usage-openai` 不经过后台兼容性门禁。
+
+**正式版**：使用[官方 Git Package](https://github.com/xkai-site/pi-usage-openai)，由 Pi 安装运行依赖。分发仓库的 `main` 是最近一次发布，Myflow 的 `main` 可能包含[未发布的改动](CHANGELOG.md#unreleased)。
 
 ```sh
+# 首次安装
 pi install git:github.com/xkai-site/pi-usage-openai
+# 以后只更新此插件
 pi update git:github.com/xkai-site/pi-usage-openai
 ```
 
-默认跟随分发仓库的 `main`；需要固定版本时，在安装来源末尾加标签（如 `@v0.1.0`）。安装或更新后重启 Pi 或执行 `/reload`。开发机保留原有本地方式即可，无需重复安装 Git 包。在本插件目录运行 PowerShell：
+**固定版本**：改用 `pi install git:github.com/xkai-site/pi-usage-openai@v0.4.4`。可从[标签列表](https://github.com/xkai-site/pi-usage-openai/tags)选择其他版本，按该标签下的 README 操作。固定后不会跟随新版本。
 
-```powershell
-pi install .
-```
+**版本差异**：查看预热历史时，如果后台正在写入，开发版会重读一次。[v0.4.4](https://github.com/xkai-site/pi-usage-openai/tree/v0.4.4) 不含此修复。
 
-Pi 本地安装引用该源码目录，后续加载仍需保留此路径。本地加载前在插件目录执行 `npm ci --legacy-peer-deps --ignore-scripts` 安装文件锁依赖。Git Package 由 Pi 安装运行依赖。已运行的 Pi 执行 `/reload`，或重启 Pi。
+**本地开发**：在插件源码目录先运行 `npm ci --legacy-peer-deps --ignore-scripts`，再用 `pi install .` 持续引用该目录。不要同时加载 Git 包。
+
+安装或更新后重启 Pi 或执行 `/reload`。若预热后台仍在运行，请按[后台额度预热](#后台额度预热)中的说明关闭旧进程再开启新版。
 
 ## 使用
 
